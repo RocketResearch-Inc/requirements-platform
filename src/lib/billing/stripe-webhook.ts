@@ -1,0 +1,613 @@
+/**
+ * Durable transactional Stripe webhook verification, atomic deduplication,
+ * strict payment-binding verification, and out-of-order state-transition guards.
+ *
+ * LIVE HTTP WEBHOOKS, CHECKOUT, AND TRANSFERS REMAIN UNCONDITIONALLY DISABLED.
+ * Exercised strictly in isolated synthetic unit and PostgreSQL tests.
+ *
+ * Unresolved prerequisites documented before any future live enablement:
+ * 1. Final pricing, platform fee allocation, partial-refund & dispute policy,
+ *    and custody/settlement legal terms.
+ * 2. Dedicated `lastStripeEventCreatedAt` column (or live `stripe.subscriptions.retrieve`
+ *    reconciliation) for multi-event ordering guarantees beyond `updatedAt` comparison.
+ * 3. Cross-checking raw-body signature verification against Stripe's official SDK
+ *    (`stripe.webhooks.constructEvent`) in Stripe test mode.
+ */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { SubscriptionPlanType, SubscriptionStatus } from "../entitlements.ts";
+
+export const MAX_STRIPE_WEBHOOK_BYTES = 256 * 1024;
+
+export interface ParsedStripeSignature {
+  timestampSeconds: number;
+  v1Signatures: string[];
+}
+
+export interface VerifyStripeSignatureOptions {
+  nowSeconds?: number;
+  toleranceSeconds?: number;
+}
+
+export type VerifyStripeSignatureResult =
+  | { ok: true; timestampSeconds: number }
+  | { ok: false; statusCode: 400 | 401; error: string };
+
+export interface StripeWebhookEvent {
+  id: string;
+  type: string;
+  created?: number;
+  livemode?: boolean;
+  data?: {
+    object?: Record<string, unknown>;
+  };
+}
+
+export type WebhookClaimOutcome = "CLAIMED" | "ALREADY_PROCESSED" | "IN_FLIGHT";
+
+export interface SubscriptionTransitionInput {
+  userId?: string;
+  externalSubscriptionId: string;
+  plan?: SubscriptionPlanType;
+  status: SubscriptionStatus;
+  currentPeriodEnd?: Date | null;
+  stripeEventId: string;
+  eventCreatedAt: Date;
+  processedAt: Date;
+}
+
+export type WatermarkDecision =
+  | { action: "APPLY" }
+  | { action: "IGNORE_STALE"; reason: "stale_out_of_order_event" | "terminal_cancelled_subscription" }
+  | { action: "FAIL_CLOSED_AMBIGUOUS"; reason: "ambiguous_equal_timestamp" };
+
+/**
+ * Interim subscription event ordering guard using durable watermark columns
+ * (`lastStripeEventCreatedAt`, `lastStripeEventId`).
+ *
+ * - Strictly older `event.created` -> IGNORE_STALE (no state regression).
+ * - Equal `event.created` from a DIFFERENT `stripeEventId` -> FAIL_CLOSED_AMBIGUOUS (409 rollback;
+ *   refuses to invent an order when two distinct Stripe events share the same 1-second timestamp).
+ * - Terminal `CANCELLED` subscription -> IGNORE_STALE for any non-cancellation event.
+ * - Strictly newer `event.created` -> APPLY and advance watermark atomically in the same DB tx.
+ *
+ * NOTE: This is an interim safeguard, NOT proof of authoritative Stripe reconciliation.
+ * Resolving ambiguous equal-timestamp events authoritatively requires querying Stripe's API
+ * (`stripe.subscriptions.retrieve`) once live integration is approved.
+ */
+export function evaluateSubscriptionWatermark(params: {
+  existing: {
+    status: "ACTIVE" | "PAST_DUE" | "CANCELLED" | string;
+    lastStripeEventCreatedAt: Date | null;
+    lastStripeEventId: string | null;
+  } | null;
+  incomingStatus: "ACTIVE" | "PAST_DUE" | "CANCELLED";
+  incomingEventCreatedAt: Date;
+  incomingStripeEventId: string;
+}): WatermarkDecision {
+  const { existing, incomingStatus, incomingEventCreatedAt, incomingStripeEventId } = params;
+  if (!existing) {
+    return { action: "APPLY" };
+  }
+
+  if (existing.lastStripeEventCreatedAt) {
+    const incomingMs = incomingEventCreatedAt.getTime();
+    const watermarkMs = existing.lastStripeEventCreatedAt.getTime();
+    if (incomingMs < watermarkMs) {
+      return { action: "IGNORE_STALE", reason: "stale_out_of_order_event" };
+    }
+    if (incomingMs === watermarkMs && existing.lastStripeEventId !== incomingStripeEventId) {
+      return { action: "FAIL_CLOSED_AMBIGUOUS", reason: "ambiguous_equal_timestamp" };
+    }
+  }
+
+  if (existing.status === "CANCELLED" && incomingStatus !== "CANCELLED") {
+    return { action: "IGNORE_STALE", reason: "terminal_cancelled_subscription" };
+  }
+
+  return { action: "APPLY" };
+}
+
+export interface RewardFundedTransitionInput {
+  projectId: string;
+  requesterId: string;
+  checkoutSessionId: string;
+  externalPaymentIntentId: string;
+  amountTotalCents: number;
+  currency: string;
+  fundedAt: Date;
+}
+
+export interface RewardRefundTransitionInput {
+  externalPaymentIntentId: string;
+  amountRefundedCents: number;
+  amountCapturedCents: number;
+  currency: string;
+}
+
+export interface RewardDisputeTransitionInput {
+  externalPaymentIntentId: string;
+  amountDisputedCents: number;
+  currency: string;
+}
+
+export interface StripeWebhookTransactionContext {
+  claimEvent(event: {
+    stripeEventId: string;
+    eventType: string;
+    livemode: boolean;
+  }): Promise<WebhookClaimOutcome>;
+  markProcessed(stripeEventId: string, processedAt: Date): Promise<void>;
+  applySubscriptionState(input: SubscriptionTransitionInput): Promise<{ applied: boolean; reason?: string }>;
+  applyRewardFunded(input: RewardFundedTransitionInput): Promise<void>;
+  applyRewardRefunded(input: RewardRefundTransitionInput): Promise<void>;
+  applyRewardDisputed(input: RewardDisputeTransitionInput): Promise<void>;
+}
+
+export interface TransactionalWebhookRunner {
+  runInTransaction<T>(fn: (tx: StripeWebhookTransactionContext) => Promise<T>): Promise<T>;
+  recordFailure?(event: {
+    stripeEventId: string;
+    eventType: string;
+    livemode: boolean;
+    errorMessage: string;
+  }): Promise<void>;
+}
+
+export type ProcessStripeWebhookOutcome =
+  | {
+      ok: true;
+      statusCode: 200;
+      duplicate: boolean;
+      staleIgnored?: boolean;
+      eventId: string;
+      eventType: string;
+      handled: true;
+    }
+  | { ok: false; statusCode: 400 | 401 | 409 | 413 | 500 | 501 | 503; retryable?: boolean; error: string };
+
+export class WebhookBindingError extends Error {
+  readonly statusCode: 400 | 409 | 501;
+  constructor(statusCode: 400 | 409 | 501, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+class RollbackSentinelError extends Error {
+  readonly outcome: Extract<ProcessStripeWebhookOutcome, { ok: false }>;
+  constructor(outcome: Extract<ProcessStripeWebhookOutcome, { ok: false }>) {
+    super(outcome.error);
+    this.outcome = outcome;
+  }
+}
+
+export function parseStripeSignatureHeader(header: string | null | undefined): ParsedStripeSignature | null {
+  if (!header || !header.trim()) return null;
+  let timestampSeconds: number | null = null;
+  const v1Signatures: string[] = [];
+
+  for (const part of header.split(",")) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (key === "t" && /^\d+$/.test(val)) {
+      timestampSeconds = Number.parseInt(val, 10);
+    } else if (key === "v1" && /^[a-f0-9]{64}$/i.test(val)) {
+      v1Signatures.push(val.toLowerCase());
+    }
+  }
+
+  if (timestampSeconds === null || v1Signatures.length === 0) {
+    return null;
+  }
+  return { timestampSeconds, v1Signatures };
+}
+
+export function computeStripeWebhookSignature(
+  rawBody: string | Uint8Array | Buffer,
+  timestampSeconds: number,
+  webhookSecret: string,
+): string {
+  const bodyBuf = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
+  const prefixBuf = Buffer.from(`${timestampSeconds}.`, "utf8");
+  return createHmac("sha256", webhookSecret)
+    .update(Buffer.concat([prefixBuf, bodyBuf]))
+    .digest("hex");
+}
+
+export function verifyStripeWebhookSignature(
+  rawBody: string | Uint8Array | Buffer,
+  signatureHeader: string | null | undefined,
+  webhookSecret: string,
+  options: VerifyStripeSignatureOptions = {},
+): VerifyStripeSignatureResult {
+  if (!webhookSecret || !webhookSecret.trim()) {
+    return { ok: false, statusCode: 401, error: "Stripe webhook secret is not configured." };
+  }
+
+  const parsed = parseStripeSignatureHeader(signatureHeader);
+  if (!parsed) {
+    return { ok: false, statusCode: 400, error: "Missing or malformed Stripe-Signature header." };
+  }
+
+  const nowSeconds = options.nowSeconds ?? Math.floor(Date.now() / 1000);
+  const toleranceSeconds = options.toleranceSeconds ?? 300;
+  if (Math.abs(nowSeconds - parsed.timestampSeconds) > toleranceSeconds) {
+    return { ok: false, statusCode: 401, error: "Stripe webhook timestamp is outside the allowed replay window." };
+  }
+
+  const expectedHex = computeStripeWebhookSignature(rawBody, parsed.timestampSeconds, webhookSecret);
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+
+  const matched = parsed.v1Signatures.some((sigHex) => {
+    const candidate = Buffer.from(sigHex, "hex");
+    return candidate.length === expectedBuf.length && timingSafeEqual(candidate, expectedBuf);
+  });
+
+  if (!matched) {
+    return { ok: false, statusCode: 401, error: "Invalid Stripe webhook signature." };
+  }
+
+  return { ok: true, timestampSeconds: parsed.timestampSeconds };
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+}
+
+function asNonEmptyString(val: unknown): string | null {
+  return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+}
+
+function asPositiveInt(val: unknown): number | null {
+  return typeof val === "number" && Number.isInteger(val) && val > 0 ? val : null;
+}
+
+function readSubscriptionPlan(metadata: Record<string, unknown> | null): SubscriptionPlanType | undefined {
+  const tier = metadata?.tier;
+  if (tier === undefined || tier === "OFFICIAL" || tier === "PRO") return tier;
+  throw new WebhookBindingError(400, "Stripe subscription metadata has an unrecognized tier.");
+}
+
+function mapStripeSubscriptionStatus(raw: string): "ACTIVE" | "PAST_DUE" | "CANCELLED" | null {
+  if (raw === "active" || raw === "trialing") return "ACTIVE";
+  if (raw === "past_due" || raw === "unpaid" || raw === "incomplete") return "PAST_DUE";
+  if (raw === "canceled" || raw === "incomplete_expired") return "CANCELLED";
+  return null;
+}
+
+async function dispatchEventWithinTransaction(
+  event: StripeWebhookEvent,
+  tx: StripeWebhookTransactionContext,
+  now: Date,
+): Promise<{ ok: true; staleIgnored?: boolean } | { ok: false; statusCode: 400 | 409 | 501; error: string }> {
+  const obj = asRecord(event.data?.object);
+  if (!obj) {
+    return { ok: false, statusCode: 400, error: `Stripe event "${event.type}" is missing data.object.` };
+  }
+  const eventCreatedUnix =
+    typeof event.created === "number" && Number.isInteger(event.created) && event.created > 0
+      ? event.created
+      : null;
+
+  try {
+    if (event.type === "checkout.session.completed") {
+      const mode = asNonEmptyString(obj.mode);
+      const meta = asRecord(obj.metadata);
+
+      if (mode === "subscription") {
+        if (eventCreatedUnix === null) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: "checkout.session.completed (subscription) requires a valid integer event.created timestamp.",
+          };
+        }
+        const userId = asNonEmptyString(meta?.userId);
+        const externalSubscriptionId = asNonEmptyString(obj.subscription);
+        if (!userId || !externalSubscriptionId) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: "checkout.session.completed (subscription) missing metadata.userId or subscription id.",
+          };
+        }
+        const subResult = await tx.applySubscriptionState({
+          userId,
+          externalSubscriptionId,
+          plan: readSubscriptionPlan(meta),
+          status: "ACTIVE",
+          stripeEventId: event.id,
+          eventCreatedAt: new Date(eventCreatedUnix * 1000),
+          processedAt: now,
+        });
+        return { ok: true, staleIgnored: !subResult.applied };
+      }
+
+      if (mode === "payment") {
+        const paymentStatus = asNonEmptyString(obj.payment_status);
+        if (paymentStatus !== "paid") {
+          return {
+            ok: false,
+            statusCode: 501,
+            error: `checkout.session.completed payment_status="${paymentStatus ?? "unknown"}" is not settled paid; not marking funded.`,
+          };
+        }
+        const projectId = asNonEmptyString(meta?.projectId);
+        const requesterId = asNonEmptyString(meta?.requesterId);
+        const checkoutSessionId = asNonEmptyString(obj.id);
+        const externalPaymentIntentId = asNonEmptyString(obj.payment_intent);
+        const amountTotalCents = asPositiveInt(obj.amount_total);
+        const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
+
+        if (
+          !projectId ||
+          !requesterId ||
+          !checkoutSessionId ||
+          !externalPaymentIntentId ||
+          amountTotalCents === null ||
+          !currency
+        ) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error:
+              "checkout.session.completed (payment) missing required binding fields (projectId, requesterId, id, payment_intent, amount_total, currency).",
+          };
+        }
+        await tx.applyRewardFunded({
+          projectId,
+          requesterId,
+          checkoutSessionId,
+          externalPaymentIntentId,
+          amountTotalCents,
+          currency,
+          fundedAt: now,
+        });
+        return { ok: true };
+      }
+
+      return {
+        ok: false,
+        statusCode: 501,
+        error: `Unsupported checkout.session.completed mode "${mode ?? "unknown"}".`,
+      };
+    }
+
+    if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
+      if (eventCreatedUnix === null) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: `${event.type} requires a valid integer event.created timestamp for ordering safety.`,
+        };
+      }
+      const externalSubscriptionId = asNonEmptyString(obj.id);
+      const rawStatus =
+        event.type === "customer.subscription.deleted" ? "canceled" : asNonEmptyString(obj.status);
+      const mappedStatus = rawStatus ? mapStripeSubscriptionStatus(rawStatus) : null;
+      if (!externalSubscriptionId || !mappedStatus) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: `${event.type} missing subscription id or recognized status.`,
+        };
+      }
+      const meta = asRecord(obj.metadata);
+      const periodEndUnix = typeof obj.current_period_end === "number" ? obj.current_period_end : null;
+      const subResult = await tx.applySubscriptionState({
+        userId: asNonEmptyString(meta?.userId) ?? undefined,
+        externalSubscriptionId,
+        plan: readSubscriptionPlan(meta),
+        status: mappedStatus,
+        currentPeriodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : undefined,
+        stripeEventId: event.id,
+        eventCreatedAt: new Date(eventCreatedUnix * 1000),
+        processedAt: now,
+      });
+      return { ok: true, staleIgnored: !subResult.applied };
+    }
+
+    if (event.type === "charge.refunded") {
+      const paymentIntentId = asNonEmptyString(obj.payment_intent);
+      const amountRefundedCents = asPositiveInt(obj.amount_refunded);
+      const amountCapturedCents = asPositiveInt(obj.amount_captured ?? obj.amount);
+      const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
+      if (!paymentIntentId || amountRefundedCents === null || amountCapturedCents === null || !currency) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: "charge.refunded missing required payment_intent, amount_refunded, amount, or currency.",
+        };
+      }
+      // Fail closed on partial refunds until partial-refund fee/payout policy is defined.
+      if (amountRefundedCents < amountCapturedCents) {
+        return {
+          ok: false,
+          statusCode: 501,
+          error: `Partial refund (${amountRefundedCents}/${amountCapturedCents} ${currency}) is not yet supported; policy pending.`,
+        };
+      }
+      await tx.applyRewardRefunded({
+        externalPaymentIntentId: paymentIntentId,
+        amountRefundedCents,
+        amountCapturedCents,
+        currency,
+      });
+      return { ok: true };
+    }
+
+    if (event.type === "charge.dispute.created") {
+      const paymentIntentId = asNonEmptyString(obj.payment_intent);
+      const amountDisputedCents = asPositiveInt(obj.amount);
+      const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
+      if (!paymentIntentId || amountDisputedCents === null || !currency) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: "charge.dispute.created missing required payment_intent, amount, or currency.",
+        };
+      }
+      await tx.applyRewardDisputed({
+        externalPaymentIntentId: paymentIntentId,
+        amountDisputedCents,
+        currency,
+      });
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      statusCode: 501,
+      error: `Unhandled Stripe webhook event type "${event.type}"; rolled back and not marked processed.`,
+    };
+  } catch (err) {
+    if (err instanceof WebhookBindingError) {
+      return { ok: false, statusCode: err.statusCode, error: err.message };
+    }
+    throw err;
+  }
+}
+
+export async function processStripeWebhookEvent(params: {
+  rawBody: Uint8Array | Buffer | string;
+  signatureHeader: string | null | undefined;
+  webhookSecret: string | undefined;
+  liveBillingEnabled: boolean;
+  /** Synthetic tests use test-mode events. Requests for live mode are blocked. */
+  expectedLivemode?: boolean;
+  runner: TransactionalWebhookRunner;
+  now?: Date;
+  toleranceSeconds?: number;
+}): Promise<ProcessStripeWebhookOutcome> {
+  if (!params.liveBillingEnabled || params.expectedLivemode === true) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Live Stripe webhooks are disabled. Only explicitly enabled test-mode processing is available.",
+    };
+  }
+  const secret = params.webhookSecret?.trim() ?? "";
+  if (!secret) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Stripe webhook endpoint is not configured (missing STRIPE_WEBHOOK_SECRET).",
+    };
+  }
+
+  const bodyBuf =
+    typeof params.rawBody === "string"
+      ? Buffer.from(params.rawBody, "utf8")
+      : Buffer.from(params.rawBody);
+
+  if (bodyBuf.byteLength > MAX_STRIPE_WEBHOOK_BYTES) {
+    return {
+      ok: false,
+      statusCode: 413,
+      error: `Stripe webhook payload exceeds ${MAX_STRIPE_WEBHOOK_BYTES} bytes.`,
+    };
+  }
+
+  const now = params.now ?? new Date();
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+  const verified = verifyStripeWebhookSignature(bodyBuf, params.signatureHeader, secret, {
+    nowSeconds,
+    toleranceSeconds: params.toleranceSeconds,
+  });
+  if (!verified.ok) {
+    return verified;
+  }
+
+  let event: StripeWebhookEvent;
+  try {
+    const parsed = JSON.parse(bodyBuf.toString("utf8")) as Partial<StripeWebhookEvent>;
+    if (!parsed || typeof parsed.id !== "string" || !parsed.id.trim() || typeof parsed.type !== "string") {
+      return { ok: false, statusCode: 400, error: "Stripe webhook payload missing required id or type." };
+    }
+    event = parsed as StripeWebhookEvent;
+  } catch {
+    return { ok: false, statusCode: 400, error: "Malformed JSON in Stripe webhook body." };
+  }
+
+  const expectedLivemode = params.expectedLivemode ?? false;
+  if (Boolean(event.livemode) !== expectedLivemode) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Stripe event livemode (${Boolean(event.livemode)}) does not match expected mode (${expectedLivemode}).`,
+    };
+  }
+
+  try {
+    return await params.runner.runInTransaction(async (tx) => {
+      const claim = await tx.claimEvent({
+        stripeEventId: event.id,
+        eventType: event.type,
+        livemode: Boolean(event.livemode),
+      });
+
+      if (claim === "ALREADY_PROCESSED") {
+        return {
+          ok: true,
+          statusCode: 200,
+          duplicate: true,
+          eventId: event.id,
+          eventType: event.type,
+          handled: true,
+        };
+      }
+
+      if (claim === "IN_FLIGHT") {
+        throw new RollbackSentinelError({
+          ok: false,
+          statusCode: 409,
+          retryable: true,
+          error: `Stripe webhook event "${event.id}" is already in flight; retry shortly.`,
+        });
+      }
+
+      const dispatched = await dispatchEventWithinTransaction(event, tx, now);
+      if (!dispatched.ok) {
+        throw new RollbackSentinelError({
+          ok: false,
+          statusCode: dispatched.statusCode,
+          error: dispatched.error,
+        });
+      }
+
+      await tx.markProcessed(event.id, now);
+      return {
+        ok: true,
+        statusCode: 200,
+        duplicate: false,
+        ...(dispatched.staleIgnored ? { staleIgnored: true } : {}),
+        eventId: event.id,
+        eventType: event.type,
+        handled: true,
+      };
+    });
+  } catch (err) {
+    if (err instanceof RollbackSentinelError) {
+      return err.outcome;
+    }
+    const message = err instanceof Error ? err.message : "Transient webhook processing error";
+    await params.runner
+      .recordFailure?.({
+        stripeEventId: event.id,
+        eventType: event.type,
+        livemode: Boolean(event.livemode),
+        errorMessage: message.slice(0, 500),
+      })
+      .catch(() => {});
+    return {
+      ok: false,
+      statusCode: 500,
+      retryable: true,
+      error: `Webhook transaction rolled back; safe to retry: ${message}`,
+    };
+  }
+}

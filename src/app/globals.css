@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #07090e;
+  --bg-elevated: #0d111a;
+  --surface: #111725;
+  --border: rgba(148, 163, 184, 0.18);
+  --text: #f3f6fb;
+  --text-muted: #9aa7bd;
+  --spec: #38bdf8;
+  --signal: #34d399;
+  --official: #f59e0b;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+}
+
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--spec);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

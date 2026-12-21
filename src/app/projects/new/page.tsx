@@ -1,0 +1,46 @@
+import { redirect } from "next/navigation";
+import { getCurrentEntitlementUser } from "@/lib/auth";
+import { getConfig } from "@/lib/config";
+import { canBrowsePublic, canOfferBounty } from "@/lib/entitlements";
+import { QuickAddComposer } from "@/components/QuickAddComposer";
+
+export default async function NewProjectPage() {
+  const config = getConfig();
+  const user = await getCurrentEntitlementUser().catch(() => null);
+
+  if (config.allowReadOnlyPreview && !config.enabledSsoProviders.length) redirect("/");
+
+  if (!canBrowsePublic(user, config)) {
+    redirect("/signin?returnTo=/projects/new");
+  }
+
+  const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      <div>
+        <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-3 py-1 font-mono text-xs uppercase text-sky-300">
+          Signal Before Code
+        </span>
+        <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-slate-100">
+          Post Structured Requirements
+        </h1>
+        <p className="mt-2 text-sm text-slate-400">
+          Projects are public by default so the community can upvote shared needs, and privacy settings are available
+          to every account holder.
+          {billingEnabled
+            ? " Only Official Accounts can offer simulated rewards. No money changes hands."
+            : ""}
+        </p>
+      </div>
+
+      <QuickAddComposer
+        isAuthenticated={Boolean(user)}
+        canOfferBounty={canOfferBounty(user, config)}
+        billingEnabled={billingEnabled}
+        uploadsEnabled={config.imageUploadsEnabled}
+        isMockBilling={config.billingProvider === "mock"}
+      />
+    </div>
+  );
+}

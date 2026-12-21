@@ -1,0 +1,471 @@
+import { displayAuthorSelect, publicAuthor, publicPin } from "@/lib/member-display";
+import { ProjectPrint } from "@/components/ProjectPrint";
+import { previewEnabled } from "@/lib/design-preview";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { getCurrentEntitlementUser } from "@/lib/auth";
+import { getConfig } from "@/lib/config";
+import { isEmailAllowedForInstance } from "@/lib/entitlements";
+import { db } from "@/lib/db";
+import { formatBountyDetailLabel, isSimulatedBounty } from "@/lib/bounty-display";
+import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
+import { buildProjectImageUrl, getDemoSampleIllustration } from "@/lib/images-service";
+import { buildInviteSharePath } from "@/lib/invites-service";
+import { resolveProjectDetailAccess } from "@/lib/projects-service";
+import { resolveEffectivePledgeStatus } from "@/lib/service-pledges-service";
+import { filterVisibleSolutionsForViewer } from "@/lib/solutions-service";
+import { PrivateInviteManager } from "@/components/PrivateInviteManager";
+import { ProjectImagesManager } from "@/components/ProjectImagesManager";
+import { ReportButton } from "@/components/ReportButton";
+import { ServicePledgesPanel } from "@/components/ServicePledgesPanel";
+import { SolutionProposalForm } from "@/components/SolutionProposalForm";
+import { SolutionsPanel } from "@/components/SolutionsPanel";
+import { StarButton } from "@/components/StarButton";
+import { VoteButton } from "@/components/VoteButton";
+
+interface ProjectDetailPageProps {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ invite?: string | string[] }>;
+}
+
+export default async function ProjectDetailPage({ params, searchParams }: ProjectDetailPageProps) {
+  const { slug } = await params;
+  const { invite } = await searchParams;
+  const inviteToken = typeof invite === "string" ? invite : undefined;
+  const config = getConfig();
+  const user = await getCurrentEntitlementUser().catch(() => null);
+  const signInPath = `/signin?returnTo=${encodeURIComponent(`/projects/${encodeURIComponent(slug)}`)}`;
+  if (config.restrictedBeta && !user) redirect(signInPath);
+
+  const project = await db.project.findUnique({
+    where: { slug },
+    include: {
+      author: {
+        select: { ...displayAuthorSelect, pinnedSolutionId: true },
+      },
+      requirements: {
+        orderBy: { order: "asc" },
+      },
+      bounty: {
+        select: { amountCents: true, currency: true, status: true, provider: true },
+      },
+      invites: {
+        orderBy: { createdAt: "desc" },
+      },
+      acceptedSolution: {
+        select: { authorId: true },
+      },
+      solutions: {
+        orderBy: { createdAt: "desc" },
+        include: {
+          author: { select: { ...displayAuthorSelect, pinnedSolutionId: true } },
+          responses: true,
+          comments: {
+            orderBy: { createdAt: "asc" },
+            include: { author: { select: { name: true, username: true } } },
+          },
+        },
+      },
+      servicePledges: {
+        orderBy: { createdAt: "desc" },
+        include: {
+          donor: { select: { id: true, name: true, username: true } },
+        },
+      },
+      images: {
+        orderBy: { order: "asc" },
+        select: { id: true, altText: true, mimeType: true, byteSize: true },
+      },
+      votes: user
+        ? {
+            where: { userId: user.id },
+            select: { userId: true },
+          }
+        : false,
+      stars: user
+        ? {
+            where: { userId: user.id },
+            select: { userId: true },
+          }
+        : false,
+      _count: {
+        select: { solutions: true, stars: true },
+      },
+    },
+  });
+
+  const outcome = resolveProjectDetailAccess({
+    user,
+    project: project
+      ? {
+          ...project,
+          acceptedSolutionAuthorId: project.acceptedSolution?.authorId ?? null,
+        }
+      : null,
+    config,
+    inviteToken,
+  });
+
+  if (!outcome.ok) {
+    if (outcome.statusCode === 401 || (!user && inviteToken && config.enabledSsoProviders.length)) {
+      // Give any unauthenticated token URL the same sign-in path. The verified
+      // account is checked on return. Never echo the private URL into OAuth.
+      redirect(signInPath);
+    }
+    notFound();
+  }
+
+  const record = outcome.project;
+  const viewerHasVoted = Boolean(project && Array.isArray(project.votes) && project.votes.length > 0);
+  const viewerHasStarred = Boolean(project && Array.isArray(project.stars) && project.stars.length > 0);
+  const showFundedBounty =
+    record.bounty && (record.bounty.status === "FUNDED" || record.bounty.status === "RELEASED");
+  const isRequester = Boolean(user && user.id === record.authorId);
+  const viewerLatestSolutionStatus =
+    user && project
+      ? (project.solutions.find((s) => s.authorId === user.id)?.status ?? null)
+      : null;
+
+  const filteredSolutions = project ? filterVisibleSolutionsForViewer(project.solutions, user, record) : [];
+  const participantIds = [
+    ...new Set([record.authorId, ...filteredSolutions.map((s) => s.authorId)]),
+  ];
+  // Strictly PUBLIC requester-accepted counts only — never leaks private project activity!
+  const publicAcceptedRows =
+    participantIds.length > 0
+      ? await db.solution
+          .groupBy({
+            by: ["authorId"],
+            where: {
+              authorId: { in: participantIds },
+              status: "ACCEPTED",
+              project: { visibility: "PUBLIC" },
+            },
+            _count: { _all: true },
+          })
+          .catch(() => [])
+      : [];
+  const publicAcceptedByUser = new Map<string, number>(
+    publicAcceptedRows.map((row) => [row.authorId, row._count._all]),
+  );
+  const authorCompletionBadge = resolveEarnedCompletionBadge(
+    publicAcceptedByUser.get(record.authorId) ?? 0,
+  );
+
+  // Only link to a participant’s current, public, accepted work. This page
+  // has already checked access and filtered proposals for the viewer.
+  const pinIds = [record.author, ...filteredSolutions.map((s) => s.author)]
+    .flatMap((author) => author.pinnedSolutionId ? [author.pinnedSolutionId] : []);
+  const pins = pinIds.length ? await db.solution.findMany({
+    where: {
+      id: { in: pinIds }, authorId: { in: participantIds }, status: "ACCEPTED",
+      project: { visibility: "PUBLIC", status: "ACCEPTED" },
+    },
+    select: {
+      id: true, authorId: true, status: true, summary: true,
+      project: { select: { visibility: true, slug: true, title: true } },
+    },
+  }) : [];
+  const pinsById = new Map(pins.map((pin) => [pin.id, pin]));
+  const now = new Date();
+  const author = publicAuthor(record.author, now);
+  const authorPin = publicPin(record.author, pinsById.get(record.author.pinnedSolutionId ?? ""), now);
+
+  const requirementTitleMap = new Map(record.requirements.map((r) => [r.id, r.title]));
+  const visibleSolutions = filteredSolutions.map((sol) => ({
+    id: sol.id,
+    authorId: sol.authorId,
+    authorLabel: sol.author.username ?? sol.author.name ?? "member",
+    authorAccountTier: publicAuthor(sol.author, now).accountTier,
+    proBadge: publicAuthor(sol.author, now).proBadge,
+    pinnedWork: publicPin(sol.author, pinsById.get(sol.author.pinnedSolutionId ?? ""), now),
+    authorPublicAcceptedCount: publicAcceptedByUser.get(sol.authorId) ?? 0,
+    summary: sol.summary,
+    approach: sol.approach,
+    deliverableUrl: sol.deliverableUrl,
+    repositoryUrl: sol.repositoryUrl,
+    deliverableNotes: sol.deliverableNotes,
+    status: sol.status,
+    createdAt: sol.createdAt.toISOString(),
+    responses: sol.responses.map((r) => ({
+      requirementItemId: r.requirementItemId,
+      requirementTitle: requirementTitleMap.get(r.requirementItemId) ?? "Requirement",
+      status: r.status,
+      notes: r.notes,
+    })),
+    comments: sol.comments.map((c) => ({
+      id: c.id,
+      authorLabel: c.author.username ?? c.author.name ?? "member",
+      body: c.body,
+      createdAt: c.createdAt.toISOString(),
+    })),
+  }));
+
+  const visiblePledges = project
+    ? project.servicePledges.map((p) => ({
+        id: p.id,
+        donorId: p.donorId,
+        donorLabel: p.donor.username ?? p.donor.name ?? "member",
+        serviceName: p.serviceName,
+        scopeSummary: p.scopeSummary,
+        quotaLabel: p.quotaLabel,
+        delegationNotes: p.delegationNotes,
+        status: resolveEffectivePledgeStatus(p),
+        expiresAt: p.expiresAt ? p.expiresAt.toISOString() : null,
+        createdAt: p.createdAt.toISOString(),
+      }))
+    : [];
+
+  const visibleImages = project
+    ? project.images.map((img) => ({
+        id: img.id,
+        url: buildProjectImageUrl(record.slug, img.id, inviteToken),
+        altText: img.altText,
+        mimeType: img.mimeType,
+        byteSize: img.byteSize,
+      }))
+    : [];
+
+  const readOnly = config.allowReadOnlyPreview && !config.enabledSsoProviders.length;
+  const preview = previewEnabled(config.appUrl);
+  const isSyntheticDemo =
+    config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");
+  const sampleVisual = getDemoSampleIllustration(record.slug, isSyntheticDemo);
+
+  return (
+    <div className="project-detail mx-auto max-w-4xl space-y-6">
+      <nav aria-label="Breadcrumb" className="detail-crumb">
+        <Link href="/explore">← Back to Explore</Link>
+        <span aria-hidden="true">/</span>
+        {record.tags[0] ? (
+          <Link href={`/explore?tag=${encodeURIComponent(record.tags[0])}`}>#{record.tags[0]}</Link>
+        ) : (
+          <span>{record.visibility === "PRIVATE" ? "Private Spec" : "Public Spec"}</span>
+        )}
+        <span aria-hidden="true">/</span>
+        <span className="detail-crumb-current">{record.status}</span>
+      </nav>
+      <div className="project-overview flex items-start justify-between gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6">
+        {preview && <ProjectPrint topic={record.tags[0]} />}
+        <div className="overview-copy flex items-start gap-4">
+          <VoteButton
+            projectTitle={record.title}
+            slug={record.slug}
+            initialCount={record.voteCount}
+            initialVoted={viewerHasVoted}
+            isPublic={record.visibility === "PUBLIC"}
+            isAuthenticated={Boolean(user)}
+            canVote={outcome.permissions.canVote}
+            readOnly={readOnly}
+            returnTo={`/projects/${record.slug}`}
+          />
+
+          <div className="space-y-2">
+            {(record.visibility === "PRIVATE" || (showFundedBounty && record.bounty) || record.status !== "OPEN") && (
+              <div className="flex flex-wrap items-center gap-2">
+                {record.visibility === "PRIVATE" && (
+                  <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-300">
+                    PRIVATE · INVITE-ONLY
+                  </span>
+                )}
+                {showFundedBounty && record.bounty && (
+                  <span
+                    title={
+                      isSimulatedBounty(record.bounty)
+                        ? "Simulated local mock billing — no real money transferred"
+                        : "Funded reward"
+                    }
+                    className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                      isSimulatedBounty(record.bounty)
+                        ? "border border-dashed border-amber-400/60 bg-amber-400/10 text-amber-200"
+                        : "border border-amber-400/40 bg-amber-400/15 text-amber-300"
+                    }`}
+                  >
+                    {formatBountyDetailLabel(record.bounty)}
+                  </span>
+                )}
+                {record.status !== "OPEN" && (
+                  <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] text-slate-400">
+                    {record.status}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-100">{record.title}</h1>
+            <p className="text-sm leading-relaxed text-slate-300">{record.description}</p>
+
+            <div className="project-meta flex flex-wrap items-center gap-3 pt-1 font-mono text-xs text-slate-500">
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <span>Posted by @{record.author.username ?? record.author.name ?? "member"}</span>
+                {author.accountTier === "OFFICIAL" && (
+                  <span
+                    title="Official account, separate from earned completion history"
+                    className="rounded border border-amber-400/35 bg-amber-400/10 px-1.5 py-0.5 text-[10px] text-amber-300"
+                  >
+                    Official
+                  </span>
+                )}
+                {author.proBadge && <span className="text-xs text-sky-300">Pro Supporter</span>}
+                {authorPin && <Link className="text-xs underline" href={authorPin.href}>Pinned work · {authorPin.title}</Link>}
+                {authorCompletionBadge.level !== "NONE" && (
+                  <span
+                    title={authorCompletionBadge.description}
+                    className="rounded border border-emerald-400/35 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] text-emerald-300"
+                  >
+                    {authorCompletionBadge.shortLabel}
+                  </span>
+                )}
+              </span>
+              <span>{record._count.solutions} proposed solutions</span>
+              {record.tags.map((t) => (
+                <Link
+                  key={t}
+                  href={`/explore?tag=${encodeURIComponent(t)}`}
+                  className="rounded border border-slate-800 bg-[#0d111a] px-1.5 py-0.5 text-[11px] text-slate-400 hover:text-sky-300"
+                >
+                  #{t}
+                </Link>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {!readOnly && <StarButton
+            slug={record.slug}
+            inviteToken={inviteToken}
+            initialStarred={viewerHasStarred}
+            initialCount={record._count.stars}
+            isAuthenticated={Boolean(user)}
+            returnTo={
+              inviteToken
+                ? `/projects/${record.slug}?invite=${encodeURIComponent(inviteToken)}`
+                : `/projects/${record.slug}`
+            }
+          />}
+          {outcome.permissions.canEdit && (
+            <Link
+              href={`/projects/${encodeURIComponent(record.slug)}/edit`}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:border-sky-400/50"
+            >
+              Edit Requirements
+            </Link>
+          )}
+          {user && user.id !== record.authorId && (
+            <ReportButton targetType="PROJECT" targetId={record.id} inviteToken={inviteToken} />
+          )}
+        </div>
+      </div>
+
+      {sampleVisual && (
+        <figure className="sample-illustration-card overflow-hidden rounded-2xl border border-dashed border-amber-400/45 bg-[#111725]">
+          <img
+            src={sampleVisual.src}
+            alt={sampleVisual.altText}
+            className="max-h-[420px] w-full object-cover"
+          />
+          <figcaption className="sample-illustration-caption px-4 py-2.5 font-mono text-xs text-amber-200">
+            {sampleVisual.provenanceLabel}
+          </figcaption>
+        </figure>
+      )}
+
+      <ProjectImagesManager
+        slug={record.slug}
+        canManage={outcome.permissions.canEdit}
+        canReport={Boolean(user)}
+        inviteToken={inviteToken}
+        uploadsEnabled={config.imageUploadsEnabled}
+        initialImages={visibleImages}
+      />
+
+      <section className="requirement-list rounded-2xl border border-slate-800 bg-[#111725] p-6">
+        <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-400">
+          Structured Requirements ({record.requirements.length})
+        </h2>
+        <ul className="mt-4 space-y-2.5">
+          {record.requirements.map((item) => (
+            <li
+              key={item.id}
+              className="flex items-start gap-3 rounded-xl border border-slate-800 bg-[#0d111a] px-4 py-3"
+            >
+              <span
+                className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold ${
+                  item.priority === "MUST_HAVE"
+                    ? "border border-sky-400/40 bg-sky-400/15 text-sky-300"
+                    : "border border-slate-700 bg-slate-800 text-slate-400"
+                }`}
+              >
+                {item.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+              </span>
+              <div>
+                <div className="text-sm font-medium text-slate-100">{item.title}</div>
+                {item.details && <p className="mt-1 text-xs text-slate-400">{item.details}</p>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="deliverable rounded-2xl border border-dashed border-sky-400/35 bg-[#0d111a] p-6">
+        <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-300">
+          Desired Deliverable
+        </h2>
+        <p className="mt-2 text-sm text-slate-100">{record.deliverable}</p>
+      </section>
+
+      <ServicePledgesPanel
+        slug={record.slug}
+        inviteToken={inviteToken}
+        projectStatus={record.status}
+        currentUserId={user?.id ?? null}
+        isAuthenticated={Boolean(user)}
+        pledges={visiblePledges}
+      />
+
+      <SolutionsPanel
+        slug={record.slug}
+        inviteToken={inviteToken}
+        projectStatus={record.status}
+        hasFundedBounty={Boolean(record.bounty && record.bounty.status === "FUNDED")}
+        bountyProvider={record.bounty?.provider ?? null}
+        currentUserId={user?.id ?? null}
+        isRequester={isRequester}
+        solutions={visibleSolutions}
+      />
+
+      {!readOnly && (record.status === "OPEN" || record.status === "EVALUATING") && !isRequester && (
+        <SolutionProposalForm
+          slug={record.slug}
+          inviteToken={inviteToken}
+          viewerLatestSolutionStatus={viewerLatestSolutionStatus}
+          requirements={record.requirements.map((r) => ({
+            id: r.id,
+            title: r.title,
+            priority: r.priority,
+          }))}
+          isAuthenticated={Boolean(user)}
+        />
+      )}
+
+      {outcome.permissions.canManageInvites && project && (
+        <PrivateInviteManager
+          slug={record.slug}
+          appUrl={config.appUrl}
+          restrictedBeta={config.restrictedBeta}
+          initialInvites={project.invites.map((inv) => ({
+            id: inv.id,
+            email: inv.email,
+            sharePath: buildInviteSharePath(record.slug, inv.token, config.restrictedBeta),
+            expiresAt: inv.expiresAt ? inv.expiresAt.toISOString() : null,
+            revokedAt: inv.revokedAt ? inv.revokedAt.toISOString() : null,
+            createdAt: inv.createdAt.toISOString(),
+            unavailableInBeta: config.restrictedBeta === true
+              && (!inv.email || !isEmailAllowedForInstance(inv.email, config)),
+          }))}
+        />
+      )}
+    </div>
+  );
+}

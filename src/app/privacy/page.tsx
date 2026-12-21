@@ -1,0 +1,125 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { GOOGLE_MINIMAL_AUTH_PARAMS, shouldShortCircuitAnonymousSession } from "@/lib/auth-policy";
+import { getConfig } from "@/lib/config";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  return {
+    title: `Privacy notice — ${config.appName}`,
+    description: "What sign-in, project visibility, account settings and browser storage mean for your data.",
+    ...(config.allowReadOnlyPreview || config.restrictedBeta ? { robots: { index: false, follow: false } } : {}),
+  };
+}
+
+export default function PrivacyPolicyPage() {
+  const config = getConfig();
+  const preview = shouldShortCircuitAnonymousSession(config);
+  const google = !config.allowReadOnlyPreview && config.enabledSsoProviders.includes("google");
+  return (
+    <article className="mx-auto max-w-3xl space-y-7 rounded-2xl border border-slate-800 bg-[#111725] p-6 text-sm leading-relaxed text-slate-300 sm:p-8">
+      <header className="space-y-2 border-b border-slate-800 pb-5">
+        <h1 className="text-2xl font-bold text-slate-100">{config.appName} privacy notice</h1>
+        {preview && !config.restrictedBeta && <p>This read-only preview allows anonymous browsing. Sign-in is disabled.</p>}
+      </header>
+
+      <section className="space-y-2">
+        <h2 className="text-lg font-semibold text-slate-100">Who can see your work</h2>
+        <p>
+          {config.restrictedBeta
+            ? config.selfEnrollBeta
+              ? "Anyone with a verified Google account who confirms they are 18 or older and agrees to the content rules may join. Only signed-in members who have completed enrollment can browse public projects."
+              : "Only signed-in beta members who complete enrollment may browse public projects. This instance checks your verified Google email against a configured list at sign-in and when loading sessions."
+            : preview ? "The feed is public in this preview." : "You must sign in to browse the feed."}{" "}
+          {config.requireAuthToBrowse
+            ? "Public project pages also require sign-in on this instance."
+            : "Anyone with a public project link can open the project, including its images and accepted proposal, without signing in."}{" "}
+          Public work can show your username or display name, public acceptance count, votes in aggregate,
+          Official status and any pinned public solution. The Pro Supporter badge is visible by default for active
+          Pro and Official members. You can hide it in your account. Official status remains separate.
+          Featuring a project labels it as sponsored.
+        </p>
+        <p>
+          Private projects stay out of the feed and public completion counts. The requester, administrators,
+          accepted solution author and active invitees can view them. Email invitations require a matching
+          verified account.{" "}
+          {config.restrictedBeta
+            ? "Private invitations require the invited email address. The result of an invitation can tell the requester whether an address is eligible. Older unrestricted links do not grant access."
+            : "Anyone with a valid unrestricted share link can view the project without signing in. Keep these links private. The token travels in the URL and may appear in browser history or request logs."}{" "}
+          Revoking a link does not remove copies someone has already saved.
+        </p>
+        <p>
+          Before acceptance, a proposal and its discussion are visible to its author, the requester and administrators
+          with project access. An accepted proposal and its discussion become visible to everyone who can view that project.
+          Check links, comments and attachments before submitting. Switching a project to public changes its audience.
+        </p>
+      </section>
+
+      <section className="space-y-2">
+        <h2 className="text-lg font-semibold text-slate-100">Google Sign-In and sessions</h2>
+        <p>
+          Google Sign-In is {google ? "enabled" : "disabled"} here. When you choose Google, the app requests{" "}
+          <code>{GOOGLE_MINIMAL_AUTH_PARAMS.scope}</code> with <code>access_type={GOOGLE_MINIMAL_AUTH_PARAMS.access_type}</code>.
+          It asks for no offline access or Google product permissions such as Gmail, Calendar or Drive.
+          Google handles authentication and returns an identifier, email and verification status, and may provide
+          your name and picture URL. Your name may appear on your posts when you have no username.
+        </p>
+        <p>
+          The app uses the Google subject identifier to link your login, requires a verified email for Google sign-in,
+          and uses email for account identification, workspace access rules and targeted invitations.
+          Verified accounts can vote. The account link stores the provider, account identifiers, type and scope.
+          The app processes OAuth tokens during sign-in and clears the access, refresh and ID token fields
+          before it saves a new account link. This describes new writes only.
+        </p>
+        <p>
+          Authentication uses cookies, including an HTTP-only session cookie.{" "}
+          {config.authDevLogin
+            ? "Local development login uses a JWT session. Only use fictional accounts in this mode."
+            : "The app stores a session token, account ID and expiry in its database."}{" "}
+          The session response can include your ID, name, email, image URL and session expiry.
+          Signing out ends this browser session. You can also{" "}
+          <a className="underline" href="https://myaccount.google.com/permissions" rel="noreferrer" target="_blank">
+            manage Google access
+          </a>. Neither action deletes your posts or account.
+        </p>
+      </section>
+
+      <section className="space-y-2">
+        <h2 className="text-lg font-semibold text-slate-100">What the app keeps</h2>
+        <p>
+          Database records include your profile, account roles and subscription details, projects and requirements,
+          invitations and tokens, proposals, comments, votes, stars, service pledges, reports and moderation actions.
+          Feed guide dismissal, badge choice, pinned solution and saved searches are tied to your account.
+          Search terms and tags can appear in URLs. Authorized watchlist downloads include your email and details
+          of starred projects you can still access, which may include private work.
+        </p>
+        <p>
+          {config.imageUploadsEnabled
+            ? "Uploaded files are stored on the server and served through project access checks."
+            : "Image uploads are disabled here."}{" "}
+          This site does not process payments or payouts.
+          {config.restrictedBeta && process.env.NODE_ENV === "production"
+            ? "For write limits, the database stores request times and a keyed hash of the action, account ID and network identifier. The latter can include an IP address when a trusted proxy is configured. Expired counters are removed on the next check for that action."
+            : "Write limits use temporary in-process identifiers, which may include IP information depending on proxy configuration."}
+        </p>
+        <p>
+          Before sending you to sign in, the composer saves draft text and settings in this tab’s{" "}
+          <code>sessionStorage</code>. A draft can be restored in the same tab and is cleared after successful publication.
+          It is not tied to an account. On shared devices close the tab or clear site data when you finish.
+          Theme preferences use <code>localStorage</code>.
+        </p>
+      </section>
+
+      <section className="space-y-2" id="report">
+        <h2 className="text-lg font-semibold">Reporting and account requests</h2>
+        {config.restrictedBeta && <p>Enrollment requires you to confirm you are at least 18 and agree to use only non-sensitive content. The service records the time and version of this agreement.</p>}
+        <p>Reports are linked to your account and go to workspace moderators. Read the <Link href="/moderation" className="underline">moderation policy</Link> before submitting a report.</p>
+        <p>Contact your workspace administrator for details of this installation’s operator, data retention, access and deletion procedures. A watchlist download covers only that list.</p>
+      </section>
+      <footer className="flex justify-between gap-3">
+        <Link className="underline" href="/signin">Sign In</Link>
+        <Link className="underline" href="/">{config.appName} Feed</Link>
+      </footer>
+    </article>
+  );
+}

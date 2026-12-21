@@ -1,0 +1,351 @@
+/**
+ * Prisma/PostgreSQL implementation of `TransactionalWebhookRunner`.
+ *
+ * Enforces inside ONE PostgreSQL ACID transaction:
+ * - Atomic event claim (`INSERT ... ON CONFLICT ("stripeEventId") DO NOTHING`) + `FOR UPDATE` row lock.
+ * - Strict reward payment binding verification (provider === STRIPE, requester account match,
+ *   checkout session ID match, exact-cent total === amountCents + platformFeeCents, currency match).
+ * - Out-of-order subscription event guard (locks subscription row `FOR UPDATE`, refuses to let a
+ *   strictly older `event.created` timestamp regress a newer subscription state or revive a
+ *   terminal `CANCELLED` subscription from a stale event).
+ * - Strict `STRIPE`-only refund/dispute matching (rejects unknown/non-Stripe/currency-mismatched rows).
+ *
+ * NOTE: Live HTTP webhook route remains unconditionally disabled (503). Before live enablement,
+ * add a dedicated `lastStripeEventCreatedAt` column (or live `stripe.subscriptions.retrieve`
+ * reconciliation) rather than relying solely on `updatedAt` wall-clock timestamps.
+ */
+
+import { randomBytes } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import { getEffectiveAccountTier, type SubscriptionPlanType } from "../entitlements.ts";
+import {
+  WebhookBindingError,
+  evaluateSubscriptionWatermark,
+  type RewardDisputeTransitionInput,
+  type RewardFundedTransitionInput,
+  type RewardRefundTransitionInput,
+  type StripeWebhookTransactionContext,
+  type SubscriptionTransitionInput,
+  type TransactionalWebhookRunner,
+  type WebhookClaimOutcome,
+} from "./stripe-webhook.ts";
+
+export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWebhookRunner {
+  return {
+    async runInTransaction<T>(fn: (tx: StripeWebhookTransactionContext) => Promise<T>): Promise<T> {
+      return prisma.$transaction(async (ptx) => {
+        const ctx: StripeWebhookTransactionContext = {
+          async claimEvent({ stripeEventId, eventType, livemode }): Promise<WebhookClaimOutcome> {
+            const generatedId = `whe_${randomBytes(12).toString("hex")}`;
+            const inserted = await ptx.$queryRaw<Array<{ id: string }>>`
+              INSERT INTO "StripeWebhookEvent" (
+                "id", "stripeEventId", "eventType", "status", "livemode", "attemptCount", "createdAt", "updatedAt"
+              )
+              VALUES (
+                ${generatedId}, ${stripeEventId}, ${eventType}, 'PROCESSING'::"WebhookEventStatus", ${livemode}, 1, NOW(), NOW()
+              )
+              ON CONFLICT ("stripeEventId") DO NOTHING
+              RETURNING "id"
+            `;
+            if (inserted.length > 0) {
+              return "CLAIMED";
+            }
+
+            const existing = await ptx.$queryRaw<Array<{ status: string }>>`
+              SELECT "status"::text AS "status"
+              FROM "StripeWebhookEvent"
+              WHERE "stripeEventId" = ${stripeEventId}
+              FOR UPDATE
+            `;
+            const status = existing[0]?.status;
+            if (status === "PROCESSED" || status === "IGNORED") {
+              return "ALREADY_PROCESSED";
+            }
+            if (status === "FAILED") {
+              const reclaimed = await ptx.$executeRaw`
+                UPDATE "StripeWebhookEvent"
+                SET "status" = 'PROCESSING'::"WebhookEventStatus",
+                    "attemptCount" = "attemptCount" + 1,
+                    "lastError" = NULL,
+                    "updatedAt" = NOW()
+                WHERE "stripeEventId" = ${stripeEventId}
+                  AND "status" = 'FAILED'::"WebhookEventStatus"
+              `;
+              return reclaimed > 0 ? "CLAIMED" : "IN_FLIGHT";
+            }
+            return "IN_FLIGHT";
+          },
+
+          async markProcessed(stripeEventId: string, processedAt: Date): Promise<void> {
+            await ptx.stripeWebhookEvent.update({
+              where: { stripeEventId },
+              data: {
+                status: "PROCESSED",
+                processedAt,
+                lastError: null,
+              },
+            });
+          },
+
+          async applySubscriptionState(
+            input: SubscriptionTransitionInput,
+          ): Promise<{ applied: boolean; reason?: string }> {
+            // Lock existing subscription row FOR UPDATE so distinct concurrent events serialize
+            const locked = await ptx.$queryRaw<
+              Array<{
+                id: string;
+                userId: string;
+                provider: string;
+                plan: SubscriptionPlanType;
+                status: string;
+                lastStripeEventCreatedAt: Date | null;
+                lastStripeEventId: string | null;
+              }>
+            >`
+              SELECT "id", "userId", "provider"::text AS "provider", "plan"::text AS "plan",
+                     "status"::text AS "status", "lastStripeEventCreatedAt", "lastStripeEventId"
+              FROM "Subscription"
+              WHERE "externalId" = ${input.externalSubscriptionId}
+              FOR UPDATE
+            `;
+            const existing = locked[0] ?? null;
+
+            if (existing && existing.provider !== "STRIPE") {
+              throw new WebhookBindingError(
+                400,
+                `Subscription "${input.externalSubscriptionId}" belongs to non-STRIPE provider "${existing.provider}".`,
+              );
+            }
+            if (existing && input.userId && existing.userId !== input.userId) {
+              throw new WebhookBindingError(
+                400,
+                `Subscription "${input.externalSubscriptionId}" user binding mismatch.`,
+              );
+            }
+            if (existing && input.plan && existing.plan !== input.plan) {
+              throw new WebhookBindingError(
+                400,
+                `Subscription "${input.externalSubscriptionId}" plan binding mismatch.`,
+              );
+            }
+
+            // Durable transactional watermark guard (interim safeguard; fails closed on equal timestamps)
+            const decision = evaluateSubscriptionWatermark({
+              existing,
+              incomingStatus: input.status,
+              incomingEventCreatedAt: input.eventCreatedAt,
+              incomingStripeEventId: input.stripeEventId,
+            });
+            if (decision.action === "IGNORE_STALE") {
+              return { applied: false, reason: decision.reason };
+            }
+            if (decision.action === "FAIL_CLOSED_AMBIGUOUS") {
+              throw new WebhookBindingError(
+                409,
+                `Ambiguous equal event.created timestamp (${input.eventCreatedAt.toISOString()}) for distinct event "${input.stripeEventId}" on subscription "${input.externalSubscriptionId}"; refusing to invent ordering without authoritative Stripe API reconciliation.`,
+              );
+            }
+
+            const targetUserId = existing?.userId ?? input.userId;
+            if (!targetUserId) {
+              throw new WebhookBindingError(
+                400,
+                `Cannot reconcile subscription "${input.externalSubscriptionId}": no matching user found.`,
+              );
+            }
+            const plan = existing?.plan ?? input.plan;
+            if (!plan) {
+              throw new WebhookBindingError(
+                400,
+                `Cannot reconcile subscription "${input.externalSubscriptionId}": no recognized plan found.`,
+              );
+            }
+
+            // Serialize tier recomputation across this user's distinct subscriptions.
+            const lockedUser = await ptx.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "User" WHERE "id" = ${targetUserId} FOR UPDATE
+            `;
+            if (lockedUser.length === 0) {
+              throw new WebhookBindingError(
+                400,
+                `Cannot reconcile subscription "${input.externalSubscriptionId}": no matching user found.`,
+              );
+            }
+
+            if (existing) {
+              await ptx.subscription.update({
+                where: { id: existing.id },
+                data: {
+                  status: input.status,
+                  lastStripeEventCreatedAt: input.eventCreatedAt,
+                  lastStripeEventId: input.stripeEventId,
+                  ...(input.currentPeriodEnd !== undefined
+                    ? { currentPeriodEnd: input.currentPeriodEnd }
+                    : {}),
+                },
+              });
+            } else {
+              await ptx.subscription.create({
+                data: {
+                  userId: targetUserId,
+                  provider: "STRIPE",
+                  plan,
+                  externalId: input.externalSubscriptionId,
+                  status: input.status,
+                  currentPeriodEnd: input.currentPeriodEnd ?? null,
+                  lastStripeEventCreatedAt: input.eventCreatedAt,
+                  lastStripeEventId: input.stripeEventId,
+                },
+              });
+            }
+
+            const activeSubscriptions = await ptx.subscription.findMany({
+              where: { userId: targetUserId, status: "ACTIVE" },
+              select: { plan: true, status: true, currentPeriodEnd: true },
+            });
+            await ptx.user.update({
+              where: { id: targetUserId },
+              data: { accountTier: getEffectiveAccountTier(activeSubscriptions, input.processedAt) },
+            });
+            return { applied: true };
+          },
+
+          async applyRewardFunded(input: RewardFundedTransitionInput): Promise<void> {
+            const bounty = await ptx.bounty.findUnique({
+              where: { projectId: input.projectId },
+              include: { project: { select: { id: true, authorId: true, status: true } } },
+            });
+            if (!bounty) {
+              throw new WebhookBindingError(400, `No reward record found for project "${input.projectId}".`);
+            }
+            if (bounty.provider !== "STRIPE") {
+              throw new WebhookBindingError(
+                400,
+                `Refusing to fund non-STRIPE reward (${bounty.provider}) from Stripe webhook.`,
+              );
+            }
+            if (bounty.project.authorId !== input.requesterId) {
+              throw new WebhookBindingError(
+                400,
+                `Reward requester mismatch for project "${input.projectId}".`,
+              );
+            }
+            if (bounty.currency.toLowerCase() !== input.currency.toLowerCase()) {
+              throw new WebhookBindingError(
+                400,
+                `Reward currency mismatch: expected "${bounty.currency}", got "${input.currency}".`,
+              );
+            }
+            const expectedTotalCents = bounty.amountCents + bounty.platformFeeCents;
+            if (input.amountTotalCents !== expectedTotalCents) {
+              throw new WebhookBindingError(
+                400,
+                `Reward total mismatch: expected ${expectedTotalCents} cents, got ${input.amountTotalCents} cents.`,
+              );
+            }
+            if (
+              bounty.externalPaymentIntentId &&
+              bounty.externalPaymentIntentId !== input.checkoutSessionId &&
+              bounty.externalPaymentIntentId !== input.externalPaymentIntentId
+            ) {
+              throw new WebhookBindingError(
+                400,
+                `Checkout session binding mismatch for project "${input.projectId}".`,
+              );
+            }
+
+            if (bounty.status === "UNFUNDED") {
+              await ptx.bounty.update({
+                where: { id: bounty.id },
+                data: {
+                  status: "FUNDED",
+                  externalPaymentIntentId: input.externalPaymentIntentId,
+                  fundedAt: input.fundedAt,
+                },
+              });
+              await ptx.project.updateMany({
+                where: { id: input.projectId, status: "DRAFT" },
+                data: { status: "OPEN" },
+              });
+            }
+          },
+
+          async applyRewardRefunded(input: RewardRefundTransitionInput): Promise<void> {
+            const bounty = await ptx.bounty.findUnique({
+              where: { externalPaymentIntentId: input.externalPaymentIntentId },
+            });
+            if (!bounty) {
+              throw new WebhookBindingError(
+                400,
+                `No reward found for refunded payment_intent "${input.externalPaymentIntentId}".`,
+              );
+            }
+            if (bounty.provider !== "STRIPE") {
+              throw new WebhookBindingError(400, "Refusing to refund non-STRIPE reward via Stripe webhook.");
+            }
+            if (bounty.currency.toLowerCase() !== input.currency.toLowerCase()) {
+              throw new WebhookBindingError(400, "Refund currency does not match reward currency.");
+            }
+            if (bounty.status === "RELEASED") {
+              throw new WebhookBindingError(
+                409,
+                "Cannot automatically refund an already-RELEASED reward; requires manual payout reversal reconciliation.",
+              );
+            }
+            if (bounty.status === "FUNDED" || bounty.status === "DISPUTED") {
+              await ptx.bounty.update({
+                where: { id: bounty.id },
+                data: { status: "REFUNDED" },
+              });
+            }
+          },
+
+          async applyRewardDisputed(input: RewardDisputeTransitionInput): Promise<void> {
+            const bounty = await ptx.bounty.findUnique({
+              where: { externalPaymentIntentId: input.externalPaymentIntentId },
+            });
+            if (!bounty) {
+              throw new WebhookBindingError(
+                400,
+                `No reward found for disputed payment_intent "${input.externalPaymentIntentId}".`,
+              );
+            }
+            if (bounty.provider !== "STRIPE") {
+              throw new WebhookBindingError(400, "Refusing to dispute non-STRIPE reward via Stripe webhook.");
+            }
+            if (bounty.currency.toLowerCase() !== input.currency.toLowerCase()) {
+              throw new WebhookBindingError(400, "Dispute currency does not match reward currency.");
+            }
+            if (bounty.status === "FUNDED") {
+              await ptx.bounty.update({
+                where: { id: bounty.id },
+                data: { status: "DISPUTED" },
+              });
+            }
+          },
+        };
+
+        return fn(ctx);
+      });
+    },
+
+    async recordFailure({ stripeEventId, eventType, livemode, errorMessage }): Promise<void> {
+      await prisma.stripeWebhookEvent.upsert({
+        where: { stripeEventId },
+        create: {
+          stripeEventId,
+          eventType,
+          status: "FAILED",
+          livemode,
+          attemptCount: 1,
+          lastError: errorMessage,
+        },
+        update: {
+          status: "FAILED",
+          attemptCount: { increment: 1 },
+          lastError: errorMessage,
+        },
+      });
+    },
+  };
+}

@@ -1,0 +1,220 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { BETA_RULES_VERSION } from "@/lib/beta-access";
+import { pendingBetaUserId, enrollBeta, getCurrentEntitlementUser, signIn, signOut } from "@/lib/auth";
+import { getConfig, type SsoProviderId } from "@/lib/config";
+import { sanitizeReturnPath } from "@/lib/validation";
+
+const PROVIDER_LABELS: Record<Exclude<SsoProviderId, "dev-credentials">, string> = {
+  google: "Sign In",
+  github: "Sign In with GitHub",
+  "microsoft-entra-id": "Sign In with Microsoft",
+  oidc: "Sign In with Workplace Account",
+};
+
+const PROVIDER_ARIA_LABELS: Record<Exclude<SsoProviderId, "dev-credentials">, string> = {
+  google: "Sign In with Google",
+  github: "Sign In with GitHub",
+  "microsoft-entra-id": "Sign In with Microsoft",
+  oidc: "Sign In with Workplace Account",
+};
+
+interface SignInPageProps {
+  searchParams: Promise<{ returnTo?: string | string[]; draft?: string; resume?: string; error?: string | string[] }>;
+}
+
+export default async function SignInPage({ searchParams }: SignInPageProps) {
+  const config = getConfig();
+  const user = await getCurrentEntitlementUser().catch(() => null);
+  const pending = config.restrictedBeta && !user ? await pendingBetaUserId() : null;
+  const params = await searchParams;
+  const returnTo = sanitizeReturnPath(params.returnTo, "/");
+  if (user && params.resume === "1") redirect(returnTo);
+  const localExamples = config.authDevLogin && process.env.REQCORE_LOCAL_EXAMPLES === "1" && config.appUrl === "http://localhost:3000";
+  const providerReturn = config.restrictedBeta && !user ? `/signin?resume=1&returnTo=${encodeURIComponent(returnTo)}` : returnTo;
+  const hasDraft = params.draft === "1";
+
+  const oauthProviders = (config.allowReadOnlyPreview || pending ? [] : config.enabledSsoProviders).filter(
+    (p): p is Exclude<SsoProviderId, "dev-credentials"> => p !== "dev-credentials",
+  );
+
+  return (
+    <div className="mx-auto max-w-md rounded-2xl border border-slate-800 bg-[#111725] p-7 shadow-2xl">
+      <h1 className="text-2xl font-bold text-slate-100">Sign in to {config.appName}</h1>
+      <p className="mt-1.5 text-sm text-slate-400">
+        Sign in to browse the {config.appName} Feed, post public or private requirements, vote equally, and propose solutions.
+      </p>
+
+      {config.restrictedBeta && (
+        <p className="mt-3 text-sm text-sky-200">
+          {config.selfEnrollBeta ? `Join ${config.appName} with a verified Google account.` : "Restricted beta. Use your invited Google email."}
+          {" "}Adults 18+ only. Sign in only if you meet this requirement.
+        </p>
+      )}
+
+      {pending && (
+        <div className="mt-5 space-y-4 text-sm text-slate-200">
+          <h2 className="font-semibold">Before you join {config.appName}</h2>
+          <form className="space-y-4" action={async (data: FormData) => {
+            "use server";
+            const ok = await enrollBeta(pending, data);
+            redirect(ok ? returnTo : "/signin?error=enrollment");
+          }}>
+            <input type="hidden" name="rulesVersion" value={BETA_RULES_VERSION} />
+            <label className="block"><input required type="checkbox" name="adult" value="yes" /> I am at least 18 years old.</label>
+            <label className="block"><input required type="checkbox" name="content" value="yes" /> I agree to post only non-sensitive content, including in private projects and linked material. I will leave out credentials, confidential information and sensitive personal details.</label>
+            <p>All members can see public work. Read our <Link className="underline" href="/privacy">privacy notice</Link> and <Link className="underline" href="/moderation">moderation policy</Link>.</p>
+            <button className="w-full rounded-lg bg-sky-300 p-3 font-bold text-slate-950">Join {config.appName}</button>
+          </form>
+          <form action={async () => {
+            "use server";
+            await signOut({ redirectTo: "/signin" });
+          }}>
+            <button className="underline">Decline and sign out</button>
+          </form>
+        </div>
+      )}
+
+      {params.error && (
+        <p role="alert" className="mt-4 text-sm text-rose-300">
+          Sign-in didn’t finish. Try again with the verified account you used here before.
+        </p>
+      )}
+
+      {user && (
+        <div
+          role="status"
+          className="mt-4 space-y-3 rounded-lg border border-sky-400/35 bg-sky-400/10 p-3.5 text-xs text-sky-100"
+        >
+          <p>
+            Signed in as <span className="font-mono font-semibold">{user.email}</span> ({user.accountTier}).
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/account"
+              className="rounded-md bg-gradient-to-r from-sky-400 to-emerald-400 px-3 py-1.5 font-bold text-slate-950"
+            >
+              My Projects &amp; Solutions
+            </Link>
+            <form
+              action={async () => {
+                "use server";
+                await signOut({ redirectTo: "/signin" });
+              }}
+            >
+              <button
+                type="submit"
+                className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 font-semibold text-slate-200 hover:border-rose-400/50"
+              >
+                Sign out
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {hasDraft && (
+        <div className="mt-4 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-300">
+          Use this same tab to review your saved draft after sign-in. You may need to select attachments again.
+        </div>
+      )}
+
+      {!pending && <p className="mt-3 text-xs text-slate-300">
+        <Link href="/moderation" className="underline">Moderation policy and reporting guidelines</Link>
+      </p>}
+
+      <div className="mt-6 space-y-2.5">
+        {oauthProviders.map((providerId) => (
+          <form
+            key={providerId}
+            action={async () => {
+              "use server";
+              await signIn(providerId, { redirectTo: providerReturn });
+            }}
+          >
+            <button
+              type="submit"
+              aria-label={providerId === "oidc" ? `Sign In with ${config.oidcDisplayName}` : PROVIDER_ARIA_LABELS[providerId]}
+              className="w-full rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:brightness-105"
+            >
+              {providerId === "oidc" ? `Sign In (${config.oidcDisplayName})` : PROVIDER_LABELS[providerId]}
+            </button>
+            {providerId === "google" && (
+              <p className="mt-1.5 text-center text-[11px] text-slate-400">
+                Use your verified Google account.
+                Your name may appear on public posts. See our{" "}
+                <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
+                  Privacy Policy
+                </Link>
+                .
+              </p>
+            )}
+          </form>
+        ))}
+
+        {oauthProviders.length === 0 && !pending && !localExamples && (
+          <div className="rounded-lg border border-slate-800 bg-[#0d111a] p-4 text-xs leading-relaxed text-slate-400">
+            {config.allowReadOnlyPreview && !config.authDevLogin ? (
+              <>
+                <div className="font-semibold text-slate-200">Read-Only Preview Mode</div>
+                <p className="mt-1">
+                  You can browse public requirements without signing in. Posting is unavailable.
+                </p>
+              </>
+            ) : (
+              <>
+                Sign-in is temporarily unavailable. Please try again later.
+              </>
+            )}
+          </div>
+        )}
+
+        {localExamples && (
+          <form
+            className="space-y-3"
+            action={async (data: FormData) => {
+              "use server";
+              await signIn("dev-credentials", { email: String(data.get("role")), redirectTo: returnTo });
+            }}
+          >
+            <p className="text-sm text-slate-300">Local examples only. Choose a role to explore this workspace.</p>
+            <button name="role" value="fixture-requester" className="w-full rounded-lg bg-sky-300 p-3 font-bold text-slate-950">
+              Explore as requester
+            </button>
+            <button name="role" value="fixture-builder" className="w-full rounded-lg bg-emerald-300 p-3 font-bold text-slate-950">
+              Explore as builder
+            </button>
+          </form>
+        )}
+        {config.authDevLogin && !localExamples && (
+          <form
+            className="mt-4 space-y-2 border-t border-slate-800 pt-4"
+            action={async (formData: FormData) => {
+              "use server";
+              const email = String(formData.get("email") ?? "");
+              await signIn("dev-credentials", { email, redirectTo: returnTo });
+            }}
+          >
+            <label htmlFor="dev-email" className="block font-mono text-xs text-slate-400">
+              Local Dev Login (AUTH_DEV_LOGIN=true)
+            </label>
+            <input
+              id="dev-email"
+              name="email"
+              type="email"
+              required
+              placeholder="requester@example.invalid"
+              className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-4 py-2 text-sm font-bold text-slate-950"
+            >
+              Sign in (Local Dev)
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

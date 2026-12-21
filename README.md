@@ -1,0 +1,49 @@
+# Requirements Platform
+
+A self-contained Next.js application for publishing project requirements, voting, proposing solutions against individual criteria and recording acceptance. The same code supports private projects, account preferences, saved filters, watchlist export, moderation and optional membership features. This repository includes all source needed by the application.
+
+## License and release status
+
+The first-party platform is available under the [MIT License](LICENSE). You can run, modify, sell and redistribute it for any purpose. Include the copyright and permission notice in copies or substantial portions. [Third-party software](THIRD_PARTY.md) retains its own terms. The package’s `private` flag prevents accidental npm publication.
+
+**Runtime qualification is deferred.** The instructions below describe the intended setup. A fresh install, database migrations, full test suite, production build and browser workflows still need verification for this revision.
+
+Optional hosted reference — [getreqs.io](https://getreqs.io/) currently serves a read-only preview. Self-hosting requires no connection to it.
+
+## Try a fresh installation
+
+Use Node 22.18.0 or a compatible newer 22.x, pnpm 11.5.0 and a new disposable PostgreSQL database. The SQL targets PostgreSQL and uses PL/pgSQL. Give the installer its own isolated database and schema. Do not point the examples at shared, existing or production data. The migration lineage and function names here are **fresh-install-only**. Forks with existing data must retain their own migration history and plan an independent transition.
+
+1. Start in a clean checkout without inherited service or provider settings. Supply a fresh isolated database connection through DATABASE_URL and a local-only random AUTH_SECRET via your development environment. Keep both outside Git. Set the following non-secret variables in the same shell.
+
+```sh
+export PLATFORM_MODE=self-hosted APP_NAME=Requirements
+export APP_URL=http://127.0.0.1:3000 AUTH_URL=http://127.0.0.1:3000
+export AUTH_DEV_LOGIN=true REQUIRE_AUTH_TO_BROWSE=true
+export BILLING_PROVIDER=disabled LIVE_BILLING_ENABLED=false IMAGE_UPLOADS_ENABLED=false
+export NEXT_TELEMETRY_DISABLED=1
+pnpm install --frozen-lockfile
+pnpm db:generate
+pnpm db:deploy
+```
+
+2. For this loopback-only demo, run the following in a SQL client connected to the new test database. Development login allows impersonation of an existing email. Keep this mode isolated and never expose it over a network.
+
+```sql
+INSERT INTO "User" ("id","email","name","emailVerified","updatedAt") VALUES
+  ('fixture-requester','requester@example.invalid','Requester',now(),now()),
+  ('fixture-builder','builder@example.invalid','Builder',now(),now());
+```
+
+3. Run `pnpm dev` and visit http://127.0.0.1:3000/signin. Use the requester email, create a project, then use a separate session as the builder to submit a solution. Return to the requester to accept it. Stop the development server before building.
+4. Run `pnpm test` and `pnpm typecheck` serially. For raw migration and concurrency checks, run `node scripts/qualify-local-postgres.mjs --pg-bin /absolute/postgresql/bin` as a non-root user with a local PostgreSQL toolchain. It creates a separate cluster using Unix sockets. This exercise does not establish Prisma deployment history.
+5. Set AUTH_DEV_LOGIN=false. Run `pnpm build` to create standalone output. For a local production-mode rehearsal, copy `public` into `.next/standalone/` and `.next/static` into `.next/standalone/.next/`, then run `HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js`. To sign in and obtain healthy status in production configure an actual supported identity provider in an authorized environment. No provider credentials are bundled.
+
+## Configure an installation
+
+- Keep PLATFORM_MODE explicit. The historical hosted default uses simulated billing in development. Use self-hosted and BILLING_PROVIDER=disabled for an independent workspace. Live charges, webhooks and payouts are unavailable. Image uploads default off. Keep them off until storage, privacy and recovery are verified.
+- Use HTTPS with matching APP_URL and AUTH_URL. Review proxy trust, database privileges and private response caching. Configure AUTH_GOOGLE_ID and AUTH_GOOGLE_SECRET for Google with callback /api/auth/callback/google. See src/lib/config.ts for other SSO providers and readiness checks. Keep credentials in an external secret store. Never use development login with customer data.
+- The feed requires sign-in outside anonymous preview. REQUIRE_AUTH_TO_BROWSE also protects public detail pages. Review unrestricted invite links before use. Hosted production defaults to restricted access. REQCORE_ACCESS_MODE=restricted-beta requires Google and an explicit BETA_ALLOWED_EMAILS list. The optional self-enroll-beta mode requires a trusted ingress, separate REQCORE_ORIGIN_KEY and REQCORE_NOTICE_KEY, Google sign-in and enrollment checks. The edge and notification transports are operator responsibilities. A deliberate public mode is separate.
+- Customize src/lib/site.ts, APP_NAME, src/app/privacy and src/app/moderation with your operator, contact, retention and reporting terms before opening registration. The generic copy describes application behavior. Review provider-specific disclosures independently. Keep private configuration out of client imports.
+- Extend src/lib/entitlements.ts for access decisions, src/lib/feed-query.ts for filtering, src/lib/auth-policy.ts for identity policy and src/lib/moderation-notices.ts for the protected queue integration. Keep route enforcement and UI tests together. For a fork, pin an exact source revision and layer your own branding through explicit files. Preserve license notices.
+- Check /api/health, then verify actual sign-in, isolated sessions, invitation revocation, reports, expiry and restore. Health checks alone cannot establish authorization, delivery or data durability.

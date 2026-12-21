@@ -1,0 +1,165 @@
+import { site } from "@/lib/site";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { Plus } from "lucide-react";
+import { ComposerModalButton, ComposerModalHost } from "@/components/ComposerModal";
+import { DesignPreview } from "@/components/DesignPreview";
+import { ThemeToggle } from "@/components/ThemeToggle";
+import { buildSiteMetadata } from "@/lib/account-summary";
+import { getCurrentEntitlementUser, signOut } from "@/lib/auth";
+import { getConfig } from "@/lib/config";
+import { defaultLook, previewEnabled } from "@/lib/design-preview";
+import { canOfferBounty } from "@/lib/entitlements";
+import { THEME_INIT_SCRIPT } from "@/lib/theme-mode";
+import "./globals.css";
+import "./design-preview.css";
+
+export function generateMetadata(): Metadata {
+  return buildSiteMetadata(getConfig());
+}
+
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const config = getConfig();
+  const user = await getCurrentEntitlementUser().catch(() => null);
+  const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
+  const showSyntheticDemoBanner =
+    config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");
+  const showReadOnlyPreviewBanner =
+    !showSyntheticDemoBanner && config.allowReadOnlyPreview && config.enabledSsoProviders.length === 0;
+
+  return (
+    <html lang="en" data-look={defaultLook} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-screen antialiased">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-sky-400 focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-slate-950"
+        >
+          Skip to main content
+        </a>
+
+        {config.restrictedBeta && (
+          <div className="bg-slate-900 p-2 text-center text-sm text-sky-100">
+            18+ only · All members can see public projects. Keep sensitive information out of posts and links.
+            {" "}<Link className="underline" href="/moderation#how-to-report">Report a concern</Link>
+          </div>
+        )}
+
+        {showSyntheticDemoBanner && (
+          <div
+            role="note"
+            className="border-b border-amber-400/30 bg-amber-400/10 px-4 py-1.5 text-center font-mono text-[11px] text-amber-200"
+          >
+            {config.authDevLogin ? "LOCAL DEVELOPMENT LOGIN" : "MOCK BILLING"} · No real charges or payouts.
+          </div>
+        )}
+
+        {showReadOnlyPreviewBanner && (
+          <div
+            role="note"
+            className="border-b border-sky-400/30 bg-sky-400/10 px-4 py-1.5 text-center font-mono text-[11px] text-sky-200"
+          >
+            READ-ONLY PREVIEW · Sign-in, posting and payments are disabled.
+          </div>
+        )}
+
+        {previewEnabled(config.appUrl) && <DesignPreview />}
+
+        <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-md">
+          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
+            <Link href="/" className="brand-lockup flex items-center gap-2.5 font-bold tracking-tight text-slate-100">
+              <span
+                aria-hidden="true"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-sky-400 to-emerald-400 font-mono text-xs font-extrabold text-slate-950"
+              >
+                {site.mark}
+              </span>
+              <span className="shrink-0">{config.appName}</span>
+              <span className="brand-tagline hidden border-l border-slate-700/70 pl-2.5 text-xs font-medium tracking-normal text-slate-400 md:inline">
+                {site.tagline}
+              </span>
+              {config.platformMode === "self-hosted" && (
+                <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 font-mono text-[11px] uppercase text-sky-300">
+                  Self-Hosted
+                </span>
+              )}
+            </Link>
+
+            <nav aria-label="Primary" className="flex items-center gap-3 text-sm text-slate-300">
+              <Link href="/" className="font-medium text-slate-300 hover:text-slate-100">
+                {config.appName} Feed
+              </Link>
+              <ThemeToggle />
+              {!showReadOnlyPreviewBanner && <ComposerModalButton className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-1.5 font-semibold text-slate-950">
+                <Plus size={15} aria-hidden="true" />
+                Post Requirements
+              </ComposerModalButton>}
+              {user ? (
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/account"
+                    className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
+                  >
+                    My Account
+                  </Link>
+                  <form
+                    action={async () => {
+                      "use server";
+                      await signOut({ redirectTo: "/" });
+                    }}
+                  >
+                    <button
+                      type="submit"
+                      className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-400 hover:border-rose-400/50 hover:text-rose-200"
+                    >
+                      Sign out
+                    </button>
+                  </form>
+                </div>
+              ) : showReadOnlyPreviewBanner ? null : (
+                  <Link
+                    href="/signin"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-1.5 font-medium text-slate-100 hover:border-sky-400/50"
+                  >
+                    Sign In
+                  </Link>
+              )}
+            </nav>
+          </div>
+        </header>
+
+        <main id="main-content" tabIndex={-1} className="mx-auto max-w-6xl px-6 py-8">
+          {children}
+        </main>
+
+        <footer className="border-t border-slate-800/70 py-5 text-xs text-slate-400">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6">
+            <span>{config.appName} — {site.tagline}</span>
+            <nav aria-label="Legal and privacy" className="flex flex-wrap items-center gap-4">
+              {user?.role === "ADMIN" && (
+                <Link href="/admin/moderation" className="hover:text-slate-200 hover:underline">Review flags</Link>
+              )}
+              <Link href="/moderation" className="hover:text-slate-200 hover:underline">Moderation policy</Link>
+              <Link href="/privacy" className="hover:text-slate-200 hover:underline">
+                Privacy Policy
+              </Link>
+              {!user && !showReadOnlyPreviewBanner && (
+                <Link href="/signin" className="hover:text-slate-200 hover:underline">Sign In</Link>
+              )}
+            </nav>
+          </div>
+        </footer>
+
+        <ComposerModalHost
+          isAuthenticated={Boolean(user)}
+          canOfferBounty={canOfferBounty(user, config)}
+          billingEnabled={billingEnabled}
+          uploadsEnabled={config.imageUploadsEnabled}
+          isMockBilling={config.billingProvider === "mock"}
+        />
+      </body>
+    </html>
+  );
+}

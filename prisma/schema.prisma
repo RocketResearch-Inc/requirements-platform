@@ -1,0 +1,612 @@
+// Requirements — Prisma PostgreSQL Schema
+// Supports Auth.js v5 SSO, public/private requirement projects, community voting,
+// proposed solution evaluation, Official Account subscriptions, and paid bounties.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum AccountTier {
+  FREE
+  PRO
+  OFFICIAL
+}
+
+enum SubscriptionPlan {
+  PRO
+  OFFICIAL
+}
+
+enum BillingProviderType {
+  MOCK
+  STRIPE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum ProjectVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum ProjectStatus {
+  DRAFT
+  OPEN
+  EVALUATING
+  ACCEPTED
+  CANCELLED
+}
+
+enum RequirementPriority {
+  MUST_HAVE
+  NICE_TO_HAVE
+}
+
+enum SolutionStatus {
+  SUBMITTED
+  SHORTLISTED
+  CHANGES_REQUESTED
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+enum RequirementCoverageStatus {
+  MET
+  PARTIAL
+  PROPOSED
+}
+
+enum BountyStatus {
+  UNFUNDED
+  FUNDED
+  RELEASED
+  REFUNDED
+  DISPUTED
+}
+
+enum PayoutStatus {
+  PENDING_ONBOARDING
+  PROCESSING
+  PAID
+  FAILED
+}
+
+enum ServicePledgeStatus {
+  PLEDGED
+  DELEGATED_DIRECTLY
+  WITHDRAWN
+  EXPIRED
+}
+
+enum WebhookEventStatus {
+  PROCESSING
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+enum AbuseReportTargetType {
+  PROJECT
+  SOLUTION
+  COMMENT
+  IMAGE
+  PLEDGE
+}
+
+enum AbuseReportReason {
+  SPAM
+  MALICIOUS_LINK
+  ILLEGAL_OR_HARMFUL
+  CREDENTIALS_OR_PII_EXPOSURE
+  HARASSMENT
+  COPYRIGHT_OR_IMPERSONATION
+}
+
+enum AbuseReportStatus {
+  OPEN
+  REVIEWED_DISMISSED
+  ACTION_TAKEN
+}
+
+enum ModerationActionType {
+  DISMISS_REPORT
+  RECORD_ACTION
+}
+
+// ---------------------------------------------------------------------------
+// Auth.js v5 + User Accounts
+// ---------------------------------------------------------------------------
+
+model User {
+  id                     String      @id @default(cuid())
+  email                  String      @unique
+  emailVerified          DateTime?
+  passwordHash           String?
+  name                   String?
+  username               String?     @unique
+  image                  String?
+  bio                    String?
+  role                        UserRole    @default(USER)
+  accountTier                 AccountTier @default(FREE)
+  stripeCustomerId            String?     @unique
+  stripeConnectAccountId      String?     @unique
+  payoutsEnabled              Boolean     @default(false)
+  feedInstructionsDismissedAt DateTime?
+  showProBadge                Boolean     @default(true)
+  pinnedSolutionId            String?
+  createdAt                   DateTime    @default(now())
+  updatedAt                   DateTime    @updatedAt
+
+  // Auth.js relations
+  betaRemoval BetaRemoval?
+  betaEnrollment BetaEnrollment?
+  accounts Account[]
+  sessions Session[]
+
+  // Platform relations
+  subscriptions   Subscription[]
+  projects        Project[]         @relation("ProjectAuthor")
+  votes           ProjectVote[]
+  stars           ProjectStar[]
+  invitesCreated  ProjectInvite[]   @relation("InviteCreator")
+  invitesReceived ProjectInvite[]   @relation("InviteRecipient")
+  solutions       Solution[]        @relation("SolutionAuthor")
+  solutionNotes   SolutionComment[]
+  payouts         Payout[]          @relation("PayoutRecipient")
+  servicePledges  ServicePledge[]   @relation("PledgeDonor")
+  uploadedImages  ProjectImage[]    @relation("ImageUploader")
+  abuseReports    AbuseReport[]        @relation("AbuseReporter")
+  reviewedReports AbuseReport[]        @relation("AbuseReviewer")
+  moderationLogs  ModerationAuditLog[] @relation("ModerationActor")
+  savedFilters    SavedFilter[]
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Subscription {
+  id                       String              @id @default(cuid())
+  userId                   String
+  plan                     SubscriptionPlan
+  provider                 BillingProviderType
+  externalId               String?             @unique
+  status                   SubscriptionStatus  @default(ACTIVE)
+  currentPeriodEnd         DateTime?
+  lastStripeEventCreatedAt DateTime?
+  lastStripeEventId        String?
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([userId, plan, status])
+}
+
+// ---------------------------------------------------------------------------
+// Projects, Structured Requirements, Privacy & Community Voting
+// ---------------------------------------------------------------------------
+
+model Project {
+  id                 String            @id @default(cuid())
+  slug               String            @unique
+  authorId           String
+  title              String
+  description        String            @db.Text
+  deliverable        String            @db.Text
+  tags               String[]          @default([])
+  visibility         ProjectVisibility @default(PUBLIC)
+  status             ProjectStatus     @default(OPEN)
+  voteCount          Int               @default(0)
+  acceptedSolutionId String?           @unique
+  featuredUntil      DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  author           User              @relation("ProjectAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  requirements     RequirementItem[]
+  votes            ProjectVote[]
+  stars            ProjectStar[]
+  invites          ProjectInvite[]
+  solutions        Solution[]        @relation("ProjectSolutions")
+  acceptedSolution Solution?         @relation("AcceptedSolution", fields: [acceptedSolutionId], references: [id], onDelete: SetNull)
+  bounty           Bounty?
+  servicePledges   ServicePledge[]
+  images           ProjectImage[]
+  abuseReports     AbuseReport[]
+
+  @@index([visibility, status, createdAt])
+  @@index([visibility, voteCount])
+  @@index([visibility, featuredUntil])
+  @@index([authorId])
+}
+
+model RequirementItem {
+  id        String              @id @default(cuid())
+  projectId String
+  order     Int
+  title     String
+  details   String?             @db.Text
+  priority  RequirementPriority @default(MUST_HAVE)
+
+  project   Project                       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  responses SolutionRequirementResponse[]
+
+  @@index([projectId, order])
+}
+
+model ProjectVote {
+  userId    String
+  projectId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([userId, projectId])
+  @@index([projectId])
+}
+
+model ProjectInvite {
+  id            String    @id @default(cuid())
+  projectId     String
+  createdById   String
+  email         String?
+  invitedUserId String?
+  token         String    @unique
+  expiresAt     DateTime?
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy   User    @relation("InviteCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  invitedUser User?   @relation("InviteRecipient", fields: [invitedUserId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([invitedUserId])
+}
+
+// ---------------------------------------------------------------------------
+// Proposed Solutions & Evaluation
+// ---------------------------------------------------------------------------
+
+model Solution {
+  id               String         @id @default(cuid())
+  projectId        String
+  authorId         String
+  summary          String         @db.Text
+  approach         String?        @db.Text
+  deliverableUrl   String?
+  repositoryUrl    String?
+  deliverableNotes String?        @db.Text
+  status           SolutionStatus @default(SUBMITTED)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  project           Project                       @relation("ProjectSolutions", fields: [projectId], references: [id], onDelete: Cascade)
+  author            User                          @relation("SolutionAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  acceptedByProject Project?                      @relation("AcceptedSolution")
+  responses         SolutionRequirementResponse[]
+  comments          SolutionComment[]
+  payout            Payout?
+
+  @@index([projectId, status])
+  @@index([authorId])
+}
+
+model SolutionRequirementResponse {
+  id                String                    @id @default(cuid())
+  solutionId        String
+  requirementItemId String
+  status            RequirementCoverageStatus @default(MET)
+  notes             String?                   @db.Text
+
+  solution        Solution        @relation(fields: [solutionId], references: [id], onDelete: Cascade)
+  requirementItem RequirementItem @relation(fields: [requirementItemId], references: [id], onDelete: Cascade)
+
+  @@unique([solutionId, requirementItemId])
+}
+
+model SolutionComment {
+  id         String   @id @default(cuid())
+  solutionId String
+  authorId   String
+  body       String   @db.Text
+  createdAt  DateTime @default(now())
+
+  solution Solution @relation(fields: [solutionId], references: [id], onDelete: Cascade)
+  author   User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([solutionId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Paid Bounties & Implementer Payouts (Hosted Mode)
+// ---------------------------------------------------------------------------
+
+model Bounty {
+  id                      String              @id @default(cuid())
+  projectId               String              @unique
+  amountCents             Int
+  currency                String              @default("usd")
+  platformFeeCents        Int                 @default(0)
+  status                  BountyStatus        @default(UNFUNDED)
+  provider                BillingProviderType @default(MOCK)
+  externalPaymentIntentId String?             @unique
+  fundedAt                DateTime?
+  releasedAt              DateTime?
+  createdAt               DateTime            @default(now())
+  updatedAt               DateTime            @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  payout  Payout?
+}
+
+model Payout {
+  id                 String       @id @default(cuid())
+  bountyId           String       @unique
+  recipientId        String
+  solutionId         String       @unique
+  amountCents        Int
+  currency           String       @default("usd")
+  status             PayoutStatus @default(PENDING_ONBOARDING)
+  externalTransferId String?      @unique
+  paidAt             DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  bounty    Bounty   @relation(fields: [bountyId], references: [id], onDelete: Cascade)
+  recipient User     @relation("PayoutRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  solution  Solution @relation(fields: [solutionId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, status])
+}
+
+// ---------------------------------------------------------------------------
+// Personal Stars / Bookmarks (Separate from Community Votes)
+// ---------------------------------------------------------------------------
+
+model ProjectStar {
+  userId    String
+  projectId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([userId, projectId])
+  @@index([projectId])
+  @@index([userId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Custody Service Pledges (Direct Donor <-> Implementer Delegation Only)
+// SAFETY: No secret, token, or credential column exists by design.
+// ---------------------------------------------------------------------------
+
+model ServicePledge {
+  id              String              @id @default(cuid())
+  projectId       String
+  donorId         String
+  serviceName     String
+  scopeSummary    String              @db.Text
+  quotaLabel      String
+  delegationNotes String?             @db.Text
+  status          ServicePledgeStatus @default(PLEDGED)
+  expiresAt       DateTime?
+  delegatedAt     DateTime?
+  withdrawnAt     DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  donor   User    @relation("PledgeDonor", fields: [donorId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+  @@index([donorId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Project Image Attachments (Metadata in Postgres; Files Stored Outside public/)
+// ---------------------------------------------------------------------------
+
+model ProjectImage {
+  id           String   @id @default(cuid())
+  projectId    String
+  uploadedById String
+  storageKey   String   @unique
+  mimeType     String
+  byteSize     Int
+  altText      String
+  order        Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedBy User    @relation("ImageUploader", fields: [uploadedById], references: [id], onDelete: Cascade)
+
+  @@index([projectId, order])
+  @@index([uploadedById])
+}
+
+// ---------------------------------------------------------------------------
+// Durable Transactional Billing Webhook Event Ledger
+// ---------------------------------------------------------------------------
+
+model StripeWebhookEvent {
+  id            String             @id @default(cuid())
+  stripeEventId String             @unique
+  eventType     String
+  status        WebhookEventStatus @default(PROCESSING)
+  livemode      Boolean            @default(false)
+  attemptCount  Int                @default(1)
+  lastError     String?            @db.Text
+  processedAt   DateTime?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([status, createdAt])
+  @@index([eventType, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Persistent Abuse Reporting & Admin Moderation Queue
+// ---------------------------------------------------------------------------
+
+model AbuseReport {
+  id             String                @id @default(cuid())
+  reporterId     String
+  targetType     AbuseReportTargetType
+  targetId       String
+  projectId      String?
+  reason         AbuseReportReason
+  details        String                @db.Text
+  status         AbuseReportStatus     @default(OPEN)
+  reviewedById   String?
+  resolutionNote String?               @db.Text
+  reviewedAt     DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  reporter       User                 @relation("AbuseReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reviewedBy     User?                @relation("AbuseReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  project        Project?             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  moderationLogs ModerationAuditLog[]
+  notice         ModerationNotice?
+
+  @@index([status, createdAt])
+  @@index([reporterId, targetType, targetId])
+  @@index([projectId, status])
+}
+
+// ---------------------------------------------------------------------------
+// Append-Only Admin Moderation Audit Log
+// ---------------------------------------------------------------------------
+
+model ModerationAuditLog {
+  id         String                @id @default(cuid())
+  actorId    String
+  reportId   String?
+  action     ModerationActionType
+  targetType AbuseReportTargetType
+  targetId   String
+  reason     String                @db.Text
+  createdAt  DateTime              @default(now())
+
+  actor  User         @relation("ModerationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  report AbuseReport? @relation(fields: [reportId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
+  @@index([reportId])
+}
+
+// ---------------------------------------------------------------------------
+// Pro Membership Utility: Saved Multi-Tag & Query Feed Filters
+// ---------------------------------------------------------------------------
+
+model SavedFilter {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  query     String?
+  tags      String[] @default([])
+  sort      String   @default("trending")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+// Cross-replica throttling. No raw account, email or IP identifiers.
+model WriteRateLimitCounter {
+  bucket      String
+  keyHash     String
+  hitsMs      BigInt[]
+  expiresAtMs BigInt
+
+  @@id([bucket, keyHash])
+  @@index([bucket, expiresAtMs])
+}
+
+model BetaRemoval {
+  userId      String   @id
+  requestedAt DateTime @db.Timestamptz(3)
+  revokedAt   DateTime @default(now()) @db.Timestamptz(3)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model BetaEnrollment {
+  userId       String   @id
+  rulesVersion String
+  acceptedAt   DateTime @default(now()) @db.Timestamptz(3)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ModerationNotice {
+  reportId    String      @id
+  report      AbuseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  attempts    Int         @default(0)
+  availableAt DateTime    @default(now()) @db.Timestamptz(3)
+  leaseId     String?     @db.Uuid
+  acceptedAt  DateTime?   @db.Timestamptz(3)
+
+  @@index([acceptedAt, availableAt])
+  @@index([leaseId])
+}

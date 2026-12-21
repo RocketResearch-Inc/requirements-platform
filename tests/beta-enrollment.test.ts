@@ -1,0 +1,114 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { BETA_RULES_VERSION, fromBetaEdge } from "../src/lib/beta-access.ts";
+import { loadConfig, validateRuntimeReadiness } from "../src/lib/config.ts";
+import { canAccessProject } from "../src/lib/entitlements.ts";
+import { evaluateSignInPolicy } from "../src/lib/auth-policy.ts";
+
+const url = "https://beta.example.invalid";
+const key = "x".repeat(43);
+const env = {
+  NODE_ENV: "production", REQCORE_ACCESS_MODE: "self-enroll-beta", APP_URL: url, AUTH_URL: url,
+  DATABASE_URL: "postgresql://example.invalid/unused", AUTH_GOOGLE_ID: "fixture", AUTH_GOOGLE_SECRET: "fixture",
+  AUTH_SECRET: "fixture", REQCORE_ORIGIN_KEY: key, REQCORE_NOTICE_KEY: "n".repeat(43), BILLING_PROVIDER: "disabled",
+};
+const config = loadConfig(env);
+
+test("self-enrollment opens Google sign-up while keeping anonymous details and legacy shares closed", () => {
+  assert.equal(validateRuntimeReadiness(config, env).ready, true);
+  assert.equal(config.selfEnrollBeta && config.restrictedBeta && config.requireAuthToBrowse, true);
+  assert.equal(config.imageUploadsEnabled || config.authDevLogin || config.liveBillingEnabled, false);
+  const input = { provider: "google", email: "new@example.org", emailVerifiedClaim: true };
+  assert.equal(evaluateSignInPolicy(input, config).allowed, true);
+  assert.equal(evaluateSignInPolicy({ ...input, emailVerifiedClaim: false }, config).allowed, false);
+  assert.equal(evaluateSignInPolicy({ ...input, provider: "github" }, config).allowed, false);
+  assert.throws(() => loadConfig({ ...env, BETA_ALLOWED_EMAILS: "one@example.org" }));
+  assert.throws(() => loadConfig({ ...env, ALLOWED_EMAIL_DOMAINS: "example.org" }));
+  assert.equal(validateRuntimeReadiness(config, { ...env, REQCORE_ORIGIN_KEY: undefined }).ready, false);
+  for (const candidate of [undefined, "short", key]) {
+    assert.equal(validateRuntimeReadiness(config, { ...env, REQCORE_NOTICE_KEY: candidate }).ready, false);
+  }
+  const project = { id: "p", authorId: "owner", status: "OPEN", visibility: "PUBLIC" } as const;
+  assert.equal(canAccessProject(null, project, config), false);
+  assert.equal(canAccessProject(null, { ...project, visibility: "PRIVATE" }, config,
+    { invites: [{ token: "old" }], inviteToken: "old" }), false);
+});
+
+test("protected origin needs a matching host and valid edge key", () => {
+  const headers = new Headers({ host: new URL(url).host, "x-reqcore-origin-key": key });
+  assert.equal(fromBetaEdge(headers, url, key), true);
+  for (const candidate of [undefined, "", "short", "z".repeat(43), "x".repeat(44)]) {
+    assert.equal(fromBetaEdge(headers, url, candidate), false);
+  }
+  headers.set("host", "example.invalid");
+  assert.equal(fromBetaEdge(headers, url, key), false);
+  headers.delete("x-reqcore-origin-key");
+  assert.equal(fromBetaEdge(headers, url, key), false);
+});
+
+// Exercise the real entitlement loader and enrollment boundaries in isolation.
+const stub = "data:text/javascript," + encodeURIComponent(`
+  export const fake = {};
+  export const getConfig = () => fake.config;
+  export const db = {};
+  export function PrismaAdapter() { return { getSessionAndUser: async () => ({user: fake.user}) }; }
+  export class AuthError extends Error {}
+  export default (options) => {
+    if (options.adapter) fake.adapter = options.adapter;
+    return {auth: async () => ({user: fake.user})};
+  };
+`);
+const { fake, db } = await import(stub);
+fake.config = config;
+const hooks = registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith("next-auth") || ["@auth/prisma-adapter", "./config.ts", "./db.ts"].includes(specifier)) {
+    return { url: stub, shortCircuit: true };
+  }
+  return next(specifier, context);
+}});
+const auth = await import("../src/lib/auth.ts");
+hooks.deregister();
+
+test("only current, account-bound acknowledgment unlocks reads and writes, and removal revokes them", async () => {
+  fake.user = { id: "member", role: "USER", email: "member@example.org", emailVerified: new Date(), subscriptions: [] };
+  db.user = { findUnique: async () => fake.user };
+  let enrolled = false;
+  let removed = false;
+  let writes = 0;
+  db.$queryRaw = async (_query: unknown, id: string, other: string, version: string) => {
+    assert.deepEqual([id, other, version], ["member", "member", BETA_RULES_VERSION]);
+    return [{ enrolled, removed }];
+  };
+  db.$executeRaw = async (query: TemplateStringsArray, ...args: string[]) => {
+    assert.match(query.join("?"), /NOT EXISTS .*"BetaRemoval"/);
+    assert.deepEqual(args, [BETA_RULES_VERSION, "member", "member"]);
+    enrolled = true;
+    writes++;
+    return 1;
+  };
+  assert.equal(await auth.getCurrentEntitlementUser(), null);
+  assert.equal(await auth.pendingBetaUserId(), "member");
+  const data = new FormData();
+  data.set("rulesVersion", BETA_RULES_VERSION);
+  for (const missing of ["adult", "content"]) {
+    data.set("adult", "yes");
+    data.set("content", "yes");
+    data.delete(missing);
+    assert.equal(await auth.enrollBeta("member", data), false);
+  }
+  data.set("content", "yes");
+  data.set("rulesVersion", "old");
+  assert.equal(await auth.enrollBeta("member", data), false);
+  data.set("rulesVersion", BETA_RULES_VERSION);
+  assert.equal(await auth.enrollBeta("other", data), false);
+  assert.equal(writes, 0);
+  assert.equal(await auth.enrollBeta("member", data), true);
+  assert.equal((await auth.getCurrentEntitlementUser())?.id, "member");
+  assert.equal(await auth.pendingBetaUserId(), null);
+  removed = true;
+  assert.equal(await auth.getCurrentEntitlementUser(), null);
+  assert.equal(await fake.adapter.getSessionAndUser("reqcore-beta-v1-fixture"), null);
+  assert.equal(await auth.enrollBeta("member", data), false);
+  assert.equal(writes, 1);
+});
