@@ -28,7 +28,7 @@ export default function PrivacyPolicyPage() {
         <p>
           {config.restrictedBeta
             ? config.selfEnrollBeta
-              ? "Anyone with a verified Google account who confirms they are 18 or older and agrees to the content rules may join. Only signed-in members who have completed enrollment can browse public projects."
+              ? "When enrollment is open, joining requires a verified Google account, confirmation that you are at least 18, and agreement to the content rules and current beta terms. We record the version and acceptance time. Only signed-in members who have completed enrollment can browse public projects."
               : "Only signed-in beta members who complete enrollment may browse public projects. This instance checks your verified Google email against a configured list at sign-in and when loading sessions."
             : preview ? "The feed is public in this preview." : "You must sign in to browse the feed."}{" "}
           {config.requireAuthToBrowse
@@ -44,7 +44,9 @@ export default function PrivacyPolicyPage() {
           accepted solution author and active invitees can view them. Email invitations require a matching
           verified account.{" "}
           {config.restrictedBeta
-            ? "Private invitations require the invited email address. The result of an invitation can tell the requester whether an address is eligible. Older unrestricted links do not grant access."
+            ? config.selfEnrollBeta
+              ? "Owners can issue a one-use code for a Google address without checking membership. We keep a keyed address identifier and a code digest. The code expires after 72 hours. Accepting in Account discloses your verified email to the owner and creates an account-bound grant. A replacement code cancels a pending code for the same project and address."
+              : "Private invitations require the invited email address. The result of an invitation can tell the requester whether an address is eligible. Older unrestricted links do not grant access."
             : "Anyone with a valid unrestricted share link can view the project without signing in. Keep these links private. The token travels in the URL and may appear in browser history or request logs."}{" "}
           Revoking a link does not remove copies someone has already saved.
         </p>
@@ -103,10 +105,11 @@ export default function PrivacyPolicyPage() {
             : "Write limits use temporary in-process identifiers, which may include IP information depending on proxy configuration."}
         </p>
         <p>
+          {config.restrictedBeta ? "The beta composer does not read or save tab drafts. Clear site data after using a shared device." : <>
           Before sending you to sign in, the composer saves draft text and settings in this tab’s{" "}
           <code>sessionStorage</code>. A draft can be restored in the same tab and is cleared after successful publication.
           It is not tied to an account. On shared devices close the tab or clear site data when you finish.
-          Theme preferences use <code>localStorage</code>.
+          </>}{" "}Theme preferences use <code>localStorage</code>.
         </p>
       </section>
 

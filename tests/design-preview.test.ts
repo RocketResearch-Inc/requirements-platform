@@ -46,6 +46,19 @@ test("Town Square is the primary default look while preserving all other 6 selec
   }
 });
 
+test("both composer surfaces disable tab draft storage for restricted beta", () => {
+  const layout = read("src/app/layout.tsx");
+  const newProject = read("src/app/projects/new/page.tsx");
+  const modal = read("src/components/ComposerModal.tsx");
+  const composer = read("src/components/QuickAddComposer.tsx");
+
+  assert.match(layout, /<ComposerModalHost\s+draftStorageEnabled=\{!config\.restrictedBeta\}/);
+  assert.match(newProject, /<QuickAddComposer\s+draftStorageEnabled=\{!config\.restrictedBeta\}/);
+  assert.match(modal, /draftStorageEnabled=\{draftStorageEnabled\}/);
+  assert.match(composer, /if \(!draftStorageEnabled\) return;[\s\S]*?loadRequirementDraft\(\)/);
+  assert.match(composer, /if \(!isAuthenticated && !draftStorageEnabled\) \{[\s\S]*?router\.push\("\/signin\?returnTo=\/projects\/new"\);\s+return;[\s\S]*?saveRequirementDraft\(/);
+});
+
 test("layout defaults to Town Square + Requirements branding, Explore home, popup composer, and system dark/light theme", () => {
   const layout = read("src/app/layout.tsx");
   const home = read("src/app/page.tsx");

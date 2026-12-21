@@ -10,7 +10,7 @@
  * - No live OAuth credentials are configured or hardcoded here.
  */
 
-import { BETA_RULES_VERSION, acceptedBetaRules, betaState } from "./beta-access.ts";
+import { acceptedBetaRules, betaEnrollmentVersion, betaState } from "./beta-access.ts";
 import NextAuth, { AuthError } from "next-auth";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import Google from "next-auth/providers/google";
@@ -123,10 +123,13 @@ const basePrismaAdapter = PrismaAdapter(db);
 const tokenMinimizingAdapter: Adapter = {
   ...basePrismaAdapter,
   async getSessionAndUser(sessionToken) {
-    if (!sessionMatchesAccessMode(sessionToken, getConfig())) return null;
+    const config = getConfig();
+    if (!sessionMatchesAccessMode(sessionToken, config)) return null;
+    const version = betaEnrollmentVersion(config);
+    if (config.restrictedBeta && !version) return null;
     const record = await basePrismaAdapter.getSessionAndUser!(sessionToken);
-    if (!record || !isAdmittedAccount(record.user, getConfig())) return null;
-    if (getConfig().restrictedBeta && (await betaState(db, record.user.id)).removed) return null;
+    if (!record || !isAdmittedAccount(record.user, config)) return null;
+    if (config.restrictedBeta && version && (await betaState(db, record.user.id, version)).removed) return null;
     return record;
   },
   async linkAccount(account) {
@@ -171,6 +174,7 @@ const { handlers, auth, signIn: authSignIn, signOut } = NextAuth({
   callbacks: {
     async signIn({ user, account, profile }) {
       const config = getConfig();
+      if (config.selfEnrollBeta && !betaEnrollmentVersion(config)) return false;
       const provider = account?.provider ?? "unknown";
       const email = provider === "google" ? getVerifiedGoogleEmail(profile, user.email) : user.email;
 
@@ -218,7 +222,9 @@ export async function getCurrentEntitlementUser(): Promise<EntitlementUser | nul
   if (!userId) return null;
 
   if (config.restrictedBeta) {
-    const state = await betaState(db, userId);
+    const version = betaEnrollmentVersion(config);
+    if (!version) return null;
+    const state = await betaState(db, userId, version);
     if (state.removed || !state.enrolled) return null;
   }
   const user = await db.user.findUnique({
@@ -255,21 +261,30 @@ export async function getCurrentEntitlementUser(): Promise<EntitlementUser | nul
 // An authenticated Google session can finish enrollment. All project reads and
 // writes still require getCurrentEntitlementUser, including direct API calls.
 export async function pendingBetaUserId(): Promise<string | null> {
-  if (!getConfig().restrictedBeta) return null;
+  const config = getConfig();
+  if (!config.restrictedBeta) return null;
+  const version = betaEnrollmentVersion(config);
+  if (!version) return null;
   const id = (await auth())?.user?.id;
   if (!id) return null;
-  const state = await betaState(db, id);
+  const state = await betaState(db, id, version);
   return state.removed || state.enrolled ? null : id;
 }
 
 export async function enrollBeta(expectedUserId: string, form: FormData): Promise<boolean> {
-  if (!acceptedBetaRules(form) || !expectedUserId || await pendingBetaUserId() !== expectedUserId) return false;
-  const count = await db.$executeRaw`
-    INSERT INTO "BetaEnrollment" ("userId", "rulesVersion")
-    SELECT id, ${BETA_RULES_VERSION} FROM "User" WHERE id = ${expectedUserId}
-      AND "emailVerified" IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM "BetaRemoval" WHERE "userId" = ${expectedUserId})
-    ON CONFLICT ("userId") DO UPDATE SET "rulesVersion" = EXCLUDED."rulesVersion", "acceptedAt" = now()
-  `;
-  return count === 1;
+  const version = betaEnrollmentVersion(getConfig());
+  if (!version || !acceptedBetaRules(form, version) || !expectedUserId || await pendingBetaUserId() !== expectedUserId) return false;
+  return db.$transaction(async (tx) => {
+    // Take the same lock as the removal trigger in a separate statement.
+    // The subsequent INSERT sees removals committed during the wait.
+    await tx.$queryRaw`SELECT 1 AS locked FROM reqcore_lock_beta_removal(${expectedUserId}::text)`;
+    const count = await tx.$executeRaw`
+      INSERT INTO "BetaEnrollment" ("userId", "rulesVersion")
+      SELECT id, ${version} FROM "User" WHERE id = ${expectedUserId}
+        AND "emailVerified" IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM "BetaRemoval" WHERE "userId" = ${expectedUserId})
+      ON CONFLICT ("userId") DO UPDATE SET "rulesVersion" = EXCLUDED."rulesVersion", "acceptedAt" = now()
+    `;
+    return count === 1;
+  }, { isolationLevel: "ReadCommitted" });
 }

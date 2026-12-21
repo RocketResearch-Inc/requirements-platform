@@ -34,6 +34,7 @@ interface ComposerModalHostProps {
   canOfferBounty: boolean;
   billingEnabled: boolean;
   uploadsEnabled: boolean;
+  draftStorageEnabled: boolean;
   isMockBilling?: boolean;
 }
 
@@ -42,6 +43,7 @@ export function ComposerModalHost({
   canOfferBounty,
   billingEnabled,
   uploadsEnabled,
+  draftStorageEnabled,
   isMockBilling = false,
 }: ComposerModalHostProps) {
   const [open, setOpen] = useState(false);
@@ -137,6 +139,7 @@ export function ComposerModalHost({
             canOfferBounty={canOfferBounty}
             billingEnabled={billingEnabled}
             uploadsEnabled={uploadsEnabled}
+            draftStorageEnabled={draftStorageEnabled}
             isMockBilling={isMockBilling}
             inModal
             onPublished={handleClose}

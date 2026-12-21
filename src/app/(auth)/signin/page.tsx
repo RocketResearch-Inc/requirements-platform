@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { BETA_RULES_VERSION } from "@/lib/beta-access";
+import { betaEnrollmentVersion } from "@/lib/beta-access";
 import { pendingBetaUserId, enrollBeta, getCurrentEntitlementUser, signIn, signOut } from "@/lib/auth";
 import { getConfig, type SsoProviderId } from "@/lib/config";
 import { sanitizeReturnPath } from "@/lib/validation";
@@ -26,15 +26,16 @@ interface SignInPageProps {
 export default async function SignInPage({ searchParams }: SignInPageProps) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
-  const pending = config.restrictedBeta && !user ? await pendingBetaUserId() : null;
+  const version = betaEnrollmentVersion(config);
+  const pending = config.restrictedBeta && version && !user ? await pendingBetaUserId() : null;
   const params = await searchParams;
   const returnTo = sanitizeReturnPath(params.returnTo, "/");
   if (user && params.resume === "1") redirect(returnTo);
   const localExamples = config.authDevLogin && process.env.REQCORE_LOCAL_EXAMPLES === "1" && config.appUrl === "http://localhost:3000";
   const providerReturn = config.restrictedBeta && !user ? `/signin?resume=1&returnTo=${encodeURIComponent(returnTo)}` : returnTo;
-  const hasDraft = params.draft === "1";
+  const hasDraft = !config.restrictedBeta && params.draft === "1";
 
-  const oauthProviders = (config.allowReadOnlyPreview || pending ? [] : config.enabledSsoProviders).filter(
+  const oauthProviders = (config.allowReadOnlyPreview || pending || !version ? [] : config.enabledSsoProviders).filter(
     (p): p is Exclude<SsoProviderId, "dev-credentials"> => p !== "dev-credentials",
   );
 
@@ -45,14 +46,18 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
         Sign in to browse the {config.appName} Feed, post public or private requirements, vote equally, and propose solutions.
       </p>
 
-      {config.restrictedBeta && (
+      {config.selfEnrollBeta && !version && (
+        <p className="mt-3 text-sm text-sky-200">Beta enrollment is currently closed.</p>
+      )}
+
+      {config.restrictedBeta && version && (
         <p className="mt-3 text-sm text-sky-200">
           {config.selfEnrollBeta ? `Join ${config.appName} with a verified Google account.` : "Restricted beta. Use your invited Google email."}
           {" "}Adults 18+ only. Sign in only if you meet this requirement.
         </p>
       )}
 
-      {pending && (
+      {pending && version && (
         <div className="mt-5 space-y-4 text-sm text-slate-200">
           <h2 className="font-semibold">Before you join {config.appName}</h2>
           <form className="space-y-4" action={async (data: FormData) => {
@@ -60,9 +65,15 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
             const ok = await enrollBeta(pending, data);
             redirect(ok ? returnTo : "/signin?error=enrollment");
           }}>
-            <input type="hidden" name="rulesVersion" value={BETA_RULES_VERSION} />
+            <input type="hidden" name="rulesVersion" value={version} />
             <label className="block"><input required type="checkbox" name="adult" value="yes" /> I am at least 18 years old.</label>
             <label className="block"><input required type="checkbox" name="content" value="yes" /> I agree to post only non-sensitive content, including in private projects and linked material. I will leave out credentials, confidential information and sensitive personal details.</label>
+            {config.selfEnrollBeta && (
+              <label className="block">
+                <input required type="checkbox" name="terms" value="yes" /> I agree to the{" "}
+                <Link className="underline" href="/terms">beta terms</Link>.
+              </label>
+            )}
             <p>All members can see public work. Read our <Link className="underline" href="/privacy">privacy notice</Link> and <Link className="underline" href="/moderation">moderation policy</Link>.</p>
             <button className="w-full rounded-lg bg-sky-300 p-3 font-bold text-slate-950">Join {config.appName}</button>
           </form>
@@ -141,7 +152,8 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
             </button>
             {providerId === "google" && (
               <p className="mt-1.5 text-center text-[11px] text-slate-400">
-                Use your verified Google account.
+                Use your verified Google account. Signing in can create a profile and session before enrollment.
+                {config.selfEnrollBeta && <> Read the <Link className="underline" href="/terms">terms</Link>. </>}
                 Your name may appear on public posts. See our{" "}
                 <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
                   Privacy Policy
@@ -152,7 +164,7 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
           </form>
         ))}
 
-        {oauthProviders.length === 0 && !pending && !localExamples && (
+        {oauthProviders.length === 0 && !pending && !localExamples && version && (
           <div className="rounded-lg border border-slate-800 bg-[#0d111a] p-4 text-xs leading-relaxed text-slate-400">
             {config.allowReadOnlyPreview && !config.authDevLogin ? (
               <>

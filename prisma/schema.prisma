@@ -167,6 +167,7 @@ model User {
   projects        Project[]         @relation("ProjectAuthor")
   votes           ProjectVote[]
   stars           ProjectStar[]
+  pendingProjectInvites PendingProjectInvite[]
   invitesCreated  ProjectInvite[]   @relation("InviteCreator")
   invitesReceived ProjectInvite[]   @relation("InviteRecipient")
   solutions       Solution[]        @relation("SolutionAuthor")
@@ -262,6 +263,7 @@ model Project {
   requirements     RequirementItem[]
   votes            ProjectVote[]
   stars            ProjectStar[]
+  pendingInvites   PendingProjectInvite[]
   invites          ProjectInvite[]
   solutions        Solution[]        @relation("ProjectSolutions")
   acceptedSolution Solution?         @relation("AcceptedSolution", fields: [acceptedSolutionId], references: [id], onDelete: SetNull)
@@ -300,6 +302,23 @@ model ProjectVote {
 
   @@id([userId, projectId])
   @@index([projectId])
+}
+
+model PendingProjectInvite {
+  id          String   @id
+  projectId   String
+  createdById String
+  addressTag  String
+  codeHash    String   @unique
+  accessDays  Int
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  claimUntil  DateTime @db.Timestamptz(3)
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, addressTag])
+  @@index([claimUntil])
+  @@index([createdById])
 }
 
 model ProjectInvite {

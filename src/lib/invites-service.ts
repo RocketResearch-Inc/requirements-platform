@@ -5,7 +5,8 @@
  * - Invite-by-email (also resolves existing userId when present)
  * - Revocable cryptographic share links (?invite=<token>)
  * - Optional expiration window (1–365 days)
- * - Instant revocation
+ * - Revocation checked on subsequent reads
+ * - Self-enrollment uses the separate pending claim service instead
  */
 
 import {
@@ -117,7 +118,7 @@ export async function listProjectInvites(params: {
     statusCode: 200,
     invites: invites.map((inv) => ({
       ...inv,
-      sharePath: buildInviteSharePath(project.slug, inv.token, config.restrictedBeta),
+      sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(project.slug, inv.token, config.restrictedBeta),
     })),
   };
 }
@@ -169,27 +170,23 @@ export async function createProjectInvite(params: {
     };
   }
 
+  if (config.selfEnrollBeta) {
+    return { ok: false, statusCode: 400, error: "Use the invitation code flow." };
+  }
   const now = params.now ?? new Date();
   const invitedUserId = email ? await repo.findUserIdByEmail(email) : null;
-  const expiresAt = validation.data.expiresInDays
-    ? new Date(now.getTime() + validation.data.expiresInDays * 24 * 60 * 60 * 1000)
-    : null;
-  const token = generateInviteToken();
-
+  const days = validation.data.expiresInDays;
+  const expiresAt = days ? new Date(now.getTime() + days * 86400000) : null;
   const invite = await repo.createInvite({
-    projectId: project.id,
-    createdById: user.id,
-    email,
-    invitedUserId,
-    token,
-    expiresAt,
+    projectId: project.id, createdById: user.id, email, invitedUserId,
+    token: generateInviteToken(), expiresAt,
   });
 
   return {
     ok: true,
     statusCode: 201,
     invite,
-    sharePath: buildInviteSharePath(project.slug, invite.token, config.restrictedBeta),
+    sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(project.slug, invite.token, config.restrictedBeta),
   };
 }
 

@@ -145,6 +145,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <Link href="/privacy" className="hover:text-slate-200 hover:underline">
                 Privacy Policy
               </Link>
+              {config.selfEnrollBeta && <>
+                <Link href="/about" className="hover:underline">About</Link>
+                <Link href="/terms" className="hover:underline">Terms</Link>
+              </>}
               {!user && !showReadOnlyPreviewBanner && (
                 <Link href="/signin" className="hover:text-slate-200 hover:underline">Sign In</Link>
               )}
@@ -153,6 +157,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         </footer>
 
         <ComposerModalHost
+          draftStorageEnabled={!config.restrictedBeta}
           isAuthenticated={Boolean(user)}
           canOfferBounty={canOfferBounty(user, config)}
           billingEnabled={billingEnabled}

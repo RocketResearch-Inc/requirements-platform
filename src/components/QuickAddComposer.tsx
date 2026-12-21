@@ -33,6 +33,7 @@ interface QuickAddComposerProps {
   canOfferBounty: boolean;
   billingEnabled: boolean;
   uploadsEnabled: boolean;
+  draftStorageEnabled: boolean;
   isMockBilling?: boolean;
   inModal?: boolean;
   onPublished?: () => void;
@@ -108,6 +109,7 @@ export function QuickAddComposer({
   canOfferBounty,
   billingEnabled,
   uploadsEnabled,
+  draftStorageEnabled,
   isMockBilling = false,
   inModal = false,
   onPublished,
@@ -139,6 +141,7 @@ export function QuickAddComposer({
   const [createdResult, setCreatedResult] = useState<PublishedProjectResult | null>(null);
 
   useEffect(() => {
+    if (!draftStorageEnabled) return;
     let saved;
     try {
       saved = loadRequirementDraft();
@@ -161,7 +164,7 @@ export function QuickAddComposer({
       setRestoredDraft(true);
       setBountyResetNotice(reconciled.bountyResetNotice);
     }
-  }, [isAuthenticated, canOfferBounty, billingEnabled]);
+  }, [draftStorageEnabled, isAuthenticated, canOfferBounty, billingEnabled]);
 
   useEffect(() => {
     const target = pendingFocusRef.current;
@@ -335,6 +338,12 @@ export function QuickAddComposer({
     setError(null);
     setFieldErrors({});
 
+    if (!isAuthenticated && !draftStorageEnabled) {
+      onPublished?.();
+      router.push("/signin?returnTo=/projects/new");
+      return;
+    }
+
     // Flush any typed requirement text left in the input so users never lose it.
     const mergedRequirements = flushPendingRequirement(requirements, newReqTitle);
     if (mergedRequirements.length !== requirements.length) {
@@ -444,10 +453,12 @@ export function QuickAddComposer({
         imageUploadWarning,
       };
 
-      try {
-        clearRequirementDraft();
-      } catch {
-        // Publication succeeded even if this tab blocks storage access.
+      if (draftStorageEnabled) {
+        try {
+          clearRequirementDraft();
+        } catch {
+          // Publication succeeded even if this tab blocks storage access.
+        }
       }
       resetComposerFields();
       setRestoredDraft(false);
@@ -973,7 +984,9 @@ export function QuickAddComposer({
         <span className="text-xs text-slate-400">
           {isAuthenticated
             ? "Signed in — press Ctrl/Cmd+Enter or click Publish."
-            : "Continue to save a draft in this tab, then review it after signing in."}
+            : draftStorageEnabled
+              ? "Continue to save a draft in this tab, then review it after signing in."
+              : "Sign in to post requirements."}
         </span>
         <button
           type="submit"
@@ -984,7 +997,9 @@ export function QuickAddComposer({
             ? "Publishing..."
             : isAuthenticated
               ? "Publish Requirements"
-              : "Save Draft & Sign in to Review"}
+              : draftStorageEnabled
+                ? "Save Draft & Sign in to Review"
+                : "Sign In"}
         </button>
       </div>
     </form>

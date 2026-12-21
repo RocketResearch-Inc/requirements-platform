@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export interface InviteSummaryItem {
   id: string;
@@ -10,6 +10,8 @@ export interface InviteSummaryItem {
   revokedAt: string | null;
   createdAt: string;
   unavailableInBeta?: boolean;
+  pending?: boolean;
+  accessDays?: number;
 }
 
 interface PrivateInviteManagerProps {
@@ -17,6 +19,7 @@ interface PrivateInviteManagerProps {
   appUrl: string;
   initialInvites: InviteSummaryItem[];
   restrictedBeta?: boolean;
+  selfEnrollBeta?: boolean;
 }
 
 export function PrivateInviteManager({
@@ -24,6 +27,7 @@ export function PrivateInviteManager({
   appUrl,
   initialInvites,
   restrictedBeta = false,
+  selfEnrollBeta = false,
 }: PrivateInviteManagerProps) {
   const [invites, setInvites] = useState<InviteSummaryItem[]>(initialInvites);
   const [email, setEmail] = useState("");
@@ -32,29 +36,50 @@ export function PrivateInviteManager({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [issued, setIssued] = useState<{ id: string; code: string; email: string } | null>(null);
+  const [clock, setClock] = useState<number | null>(null);
+  useEffect(() => {
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   async function handleCreateInvite(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     setMessage(null);
 
-    const parsedDays = expiresInDays.trim() ? Number.parseInt(expiresInDays, 10) : undefined;
+    setIssued(null);
+    const parsedDays = expiresInDays.trim() ? Number(expiresInDays) : undefined;
     try {
       const res = await fetch(`/api/projects/${encodeURIComponent(slug)}/invites`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(selfEnrollBeta ? { delivery: "code" } : {}),
           ...(email.trim() ? { email: email.trim() } : {}),
           ...(parsedDays && Number.isInteger(parsedDays) ? { expiresInDays: parsedDays } : {}),
         }),
       });
       const json = (await res.json()) as {
+        pending?: { id: string; code: string; claimUntil: string; createdAt: string; accessDays: number; retired: string[] };
         invite?: Omit<InviteSummaryItem, "sharePath">;
         sharePath?: string;
         error?: string;
         errors?: string[];
       };
 
+      if (selfEnrollBeta && res.ok && json.pending) {
+        const item = json.pending;
+        setIssued({ id: item.id, code: item.code, email: email.trim() });
+        setInvites(prev => [{ id: item.id, email: null, createdAt: item.createdAt,
+          expiresAt: item.claimUntil, sharePath: "/signin", pending: true, accessDays: item.accessDays,
+          revokedAt: null }, ...prev.filter(inv => !item.retired.includes(inv.id))]);
+        setEmail("");
+        setMessage("Code created. No mail was sent. Save the code now and refresh to see the latest list.");
+        return;
+      }
       if (!res.ok || !json.invite || !json.sharePath) {
         setError(json.error ?? json.errors?.join(" ") ?? "Could not create invite.");
         return;
@@ -93,7 +118,8 @@ export function PrivateInviteManager({
             : inv,
         ),
       );
-      setMessage("Invite revoked immediately.");
+      setIssued(current => current?.id === inviteId ? null : current);
+      setMessage("This invite was revoked. Other grants may still give access.");
     } catch {
       setError("Network error while revoking invite.");
     }
@@ -103,7 +129,7 @@ export function PrivateInviteManager({
     const fullUrl = `${appUrl.replace(/\/+$/, "")}${sharePath}`;
     try {
       await navigator.clipboard.writeText(fullUrl);
-      setMessage("Copied private invite URL to clipboard.");
+      setMessage(sharePath === "/signin" ? "Sign-up link copied. This link grants no project access." : "Link copied.");
     } catch {
       setMessage(`Share URL: ${fullUrl}`);
     }
@@ -116,7 +142,9 @@ export function PrivateInviteManager({
           <h2 className="text-base font-bold text-slate-100">Private Access &amp; Invites</h2>
           <p className="text-xs text-slate-400">
             Private projects stay out of public feeds and voting.{" "}
-            {restrictedBeta
+            {selfEnrollBeta
+              ? "Enter their Google email, then privately share the sign-up link and one-use code. They have 72 hours to join and accept in Account. Access starts on acceptance and defaults to 14 days. Reissuing cancels the old pending code."
+              : restrictedBeta
               ? "Enter the recipient’s Google account email. The invite requires a verified account with that address. Copy and send the link yourself."
               : "An email invite requires the matching verified account. Leave the email blank to create a link anyone can open. Copy and send the link yourself."}
           </p>
@@ -143,6 +171,18 @@ export function PrivateInviteManager({
         </div>
       )}
 
+      {issued && (
+        <div className="mb-4 rounded border border-sky-600 p-3">
+          <p>For {issued.email} · reference {issued.id.slice(-8)}. This code is shown only now.</p>
+          <code className="block break-all select-all">{issued.code}</code>
+          <button type="button" className="underline" onClick={() => setIssued(null)}>Hide code</button>
+        </div>
+      )}
+      {selfEnrollBeta && (
+        <button type="button" className="mb-3 underline" onClick={() => copyShareUrl("/signin")}>
+          Copy sign-up link
+        </button>
+      )}
       <form onSubmit={handleCreateInvite} className="grid gap-3 sm:grid-cols-[1fr_140px_auto]">
         <input
           type="email"
@@ -168,7 +208,7 @@ export function PrivateInviteManager({
           disabled={busy}
           className="rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-60"
         >
-          {busy ? "Creating..." : "Create Invite"}
+          {busy ? "Creating..." : selfEnrollBeta ? "Create code" : "Create Invite"}
         </button>
       </form>
 
@@ -178,6 +218,7 @@ export function PrivateInviteManager({
         ) : (
           invites.map((inv) => {
             const isRevoked = Boolean(inv.revokedAt);
+            const expired = !!inv.expiresAt && clock !== null && Date.parse(inv.expiresAt) <= clock;
             return (
               <div
                 key={inv.id}
@@ -185,7 +226,7 @@ export function PrivateInviteManager({
               >
                 <div className="space-y-0.5">
                   <div className="font-semibold text-slate-200">
-                    {inv.email ? `Invited: ${inv.email}` : restrictedBeta ? "Older invite link" : "Shareable invite link"}
+                    {inv.pending ? `Pending · ${inv.id.slice(-8)} · ${inv.accessDays} days of access` : inv.email ? `Invited: ${inv.email}` : restrictedBeta ? "Older invite link" : "Shareable invite link"}
                     {isRevoked && (
                       <span className="ml-2 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] text-rose-300">
                         REVOKED
@@ -193,19 +234,20 @@ export function PrivateInviteManager({
                     )}
                   </div>
                   <div className="font-mono text-[11px] text-slate-500">
-                    {inv.unavailableInBeta ? "This invitation requires an email address" : inv.sharePath}
-                    {inv.expiresAt ? ` · expires ${inv.expiresAt.slice(0, 10)}` : ""}
+                    {expired ? "Expired" : inv.unavailableInBeta ? (selfEnrollBeta ? "Inactive. Revoke and reissue after the recipient joins." : "Inactive for this cohort.") : inv.sharePath}
+                    {inv.expiresAt ? ` · expires ${inv.expiresAt}` : ""}
                   </div>
                 </div>
                 {!isRevoked && (
                   <div className="flex items-center gap-2">
-                    {!inv.unavailableInBeta && (
+                    {(!inv.expiresAt || clock !== null) && !expired && !inv.unavailableInBeta && !inv.pending && (
                       <button
                         type="button"
-                        onClick={() => copyShareUrl(inv.sharePath)}
+                        onClick={() => inv.expiresAt && Date.parse(inv.expiresAt) <= Date.now()
+                          ? setError("This invitation has expired.") : copyShareUrl(inv.sharePath)}
                         className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 font-semibold text-slate-200 hover:border-sky-400/50"
                       >
-                        Copy Link
+                        {selfEnrollBeta ? "Copy account link" : "Copy Link"}
                       </button>
                     )}
                     <button
@@ -213,7 +255,7 @@ export function PrivateInviteManager({
                       onClick={() => handleRevoke(inv.id)}
                       className="rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 font-semibold text-rose-300 hover:bg-rose-500/20"
                     >
-                      Revoke
+                      {inv.pending ? "Cancel code" : "Revoke"}
                     </button>
                   </div>
                 )}

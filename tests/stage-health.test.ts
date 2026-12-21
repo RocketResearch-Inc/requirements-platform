@@ -67,9 +67,30 @@ for (const [name, result, configReady, expected] of [
           assert.ok(query.includes(`has_column_privilege('"ModerationNotice"', '${column}', '${action}')`));
         }
       }
+      assert.ok(query.includes(`has_any_column_privilege('"PendingProjectInvite"', 'UPDATE')`));
       assert.match(query, /NOT atthasdef/);
     } finally {
       hooks.deregister();
     }
   });
 }
+
+test("a stalled health check fails closed without piling up queries or accepting a late success", async () => {
+  let calls = 0;
+  let release!: () => void;
+  let clock = 0;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  const probe = createCachedHealthProbe(async () => {
+    if (++calls === 1) await stalled;
+  }, 3000, () => clock, 10);
+  assert.deepEqual(await Promise.all([probe.check(), probe.check()]), ["error", "error"]);
+  clock += 5000;
+  assert.equal(await probe.check(), "error");
+  assert.equal(calls, 1);
+  release();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(await probe.check(), "error");
+  clock += 3001;
+  assert.equal(await probe.check(), "ok");
+  assert.equal(calls, 2);
+});

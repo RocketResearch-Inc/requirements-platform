@@ -1,7 +1,8 @@
+import { invitationAddressTag, invitationDigest, readInvitationBody } from "../src/lib/invitation-proof.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadConfig } from "../src/lib/config.ts";
-import type { EntitlementUser } from "../src/lib/entitlements.ts";
+import { canAccessProject, type EntitlementUser } from "../src/lib/entitlements.ts";
 import {
   createProjectInvite,
   listProjectInvites,
@@ -122,4 +123,45 @@ test("an out-of-cohort admin cannot use invite creation to check recipient eligi
     assert.equal(denied.statusCode, 401);
   }
   assert.deepEqual(lookedUpEmails, []);
+});
+
+test("self-enrollment denies direct grants and legacy unbound grants", async () => {
+  const config = loadConfig({ PLATFORM_MODE: "hosted", REQCORE_ACCESS_MODE: "self-enroll-beta" });
+  const { repo, records } = makeRepo();
+  const email = "returning@example.invalid";
+  repo.findUserIdByEmail = async () => assert.fail("recipient lookup");
+  assert.equal((await createProjectInvite({ user: owner, project, config, repo, now, rawBody: { email } })).ok, false);
+  assert.equal(records.size, 0);
+  const original = { ...owner, id: "first", email };
+  const grant = { token: "test", email, invitedUserId: "first", expiresAt: new Date(now.getTime() + 86400000), revokedAt: null };
+  assert.equal(canAccessProject(original, project, config, { invites: [grant], now }), true);
+  assert.equal(canAccessProject(original, project, config, { invites: [grant], now: grant.expiresAt }), false);
+  assert.equal(canAccessProject(original, project, config, { invites: [{ ...grant, revokedAt: now }], now }), false);
+  for (const invitedUserId of ["first", null]) {
+    assert.equal(canAccessProject({ ...original, id: "replacement" }, project, config,
+      { invites: [{ ...grant, invitedUserId }], now }), false);
+  }
+});
+
+test("invitation tags preserve aliases, normalize case and expire on key change", () => {
+  const key = "x".repeat(32);
+  const tag = invitationAddressTag("person@example.invalid", key);
+  assert.equal(invitationAddressTag(" PERSON@EXAMPLE.INVALID ", key), tag);
+  assert.notEqual(invitationAddressTag("person+alias@example.invalid", key), tag);
+  assert.notEqual(invitationAddressTag("person@example.invalid", "y".repeat(32)), tag);
+  assert.throws(() => invitationAddressTag("person@example.invalid", undefined));
+  for (const code of [null, {}, "", "x".repeat(42), "x".repeat(44), "/".repeat(43)]) {
+    assert.equal(invitationDigest(code), null);
+  }
+  assert.match(invitationDigest("x".repeat(43))!, /^[0-9a-f]{64}$/);
+});
+
+test("invite request bodies are bounded JSON objects", async () => {
+  const read = (body: string, type = "application/json") => readInvitationBody(
+    new Request("https://fixture.invalid/", { method: "POST", headers: { "Content-Type": type }, body }));
+  assert.deepEqual(await read('{"action":"inspect"}'), { action: "inspect" });
+  assert.equal(await read("{}", "text/plain"), null);
+  for (const input of ["", "null", "[]", "{", JSON.stringify({ text: "é".repeat(1024) })]) {
+    assert.equal(await read(input), null);
+  }
 });

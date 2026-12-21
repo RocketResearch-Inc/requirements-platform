@@ -1,3 +1,4 @@
+import { ClaimInvitation } from "@/components/ClaimInvitation";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ProMembershipPanel } from "@/components/ProMembershipPanel";
@@ -17,7 +18,34 @@ import { canOfferBounty, isProMemberActive } from "@/lib/entitlements";
 import { buildSavedFilterHref } from "@/lib/pro-membership-service";
 import { resolveEffectivePledgeStatus } from "@/lib/service-pledges-service";
 
-export default async function AccountPage() {
+const sharesPerPage = 50;
+
+async function enrolledShares(userId: string, email: string | null, page: number) {
+  if (!email) return [];
+  const active = {
+    invitedUserId: userId, email: { equals: email, mode: "insensitive" as const },
+    revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+  };
+  // Page projects before selecting a grant. Duplicate grants cannot crowd out other projects.
+  const projects = await db.project.findMany({
+    where: { visibility: "PRIVATE", authorId: { not: userId }, invites: { some: active } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    skip: (page - 1) * sharesPerPage, take: sharesPerPage + 1,
+    select: {
+      id: true, slug: true, title: true, status: true, visibility: true, authorId: true,
+      author: { select: { name: true, username: true } },
+      invites: {
+        where: active, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
+        select: { id: true, email: true, invitedUserId: true, revokedAt: true, expiresAt: true },
+      },
+    },
+  });
+  return projects.flatMap(({ invites, ...project }) => invites.map(inv => ({ ...inv, project })));
+}
+
+export default async function AccountPage({ searchParams }: {
+  searchParams: Promise<{ sharedPage?: string | string[] }>;
+}) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
 
@@ -25,6 +53,9 @@ export default async function AccountPage() {
     redirect("/signin?returnTo=/account");
   }
 
+  const { sharedPage } = await searchParams;
+  const page = config.selfEnrollBeta && typeof sharedPage === "string" && /^[1-9][0-9]{0,5}$/.test(sharedPage)
+    ? Number(sharedPage) : 1;
   const normalizedEmail = user.email?.trim().toLowerCase() ?? null;
 
   const [myProjects, candidateInvites, mySolutions, myStars, myPledges, publicAcceptedCount, mySavedFilters, pinOptions] =
@@ -42,7 +73,7 @@ export default async function AccountPage() {
       },
       take: 100,
     }),
-    db.projectInvite.findMany({
+    config.selfEnrollBeta ? enrolledShares(user.id, normalizedEmail, page) : db.projectInvite.findMany({
       where: {
         revokedAt: null,
         OR: [
@@ -172,8 +203,9 @@ export default async function AccountPage() {
       : Promise.resolve([]),
   ]);
 
+  const moreShares = config.selfEnrollBeta && candidateInvites.length > sharesPerPage;
   const sharedPrivateInvites = selectActiveSharedPrivateProjects(
-    config.restrictedBeta ? candidateInvites.filter((invite) => invite.email) : candidateInvites, user,
+    config.restrictedBeta ? candidateInvites.slice(0, sharesPerPage).filter((invite) => invite.email && (!config.selfEnrollBeta || invite.invitedUserId)) : candidateInvites, user,
   );
   const visibleSolutions = selectVisibleAccountSolutions(
     mySolutions.map((sol) => ({
@@ -289,6 +321,8 @@ export default async function AccountPage() {
         </div>
       </section>
 
+      {config.selfEnrollBeta && <ClaimInvitation email={user.email} />}
+
       <ProMembershipPanel
         key={user.id}
         isProActive={isProActive}
@@ -394,10 +428,10 @@ export default async function AccountPage() {
         )}
       </section>
 
-      {sharedPrivateInvites.length > 0 && (
-        <section className="space-y-3">
+      {(sharedPrivateInvites.length > 0 || page > 1 || moreShares) && (
+        <section id="shared" className="space-y-3">
           <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Private Projects Shared With Me ({sharedPrivateInvites.length})
+            Private Projects Shared With Me ({sharedPrivateInvites.length} on this page)
           </h2>
           <div className="space-y-2.5">
             {sharedPrivateInvites.map((inv) => (
@@ -430,6 +464,8 @@ export default async function AccountPage() {
               </article>
             ))}
           </div>
+          {page > 1 && <Link className="mr-4 underline" href={`/account?sharedPage=${page - 1}#shared`}>Previous projects</Link>}
+          {moreShares && <Link className="underline" href={`/account?sharedPage=${page + 1}#shared`}>More projects</Link>}
         </section>
       )}
 

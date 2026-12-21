@@ -35,6 +35,7 @@ export default async function NewProjectPage() {
       </div>
 
       <QuickAddComposer
+        draftStorageEnabled={!config.restrictedBeta}
         isAuthenticated={Boolean(user)}
         canOfferBounty={canOfferBounty(user, config)}
         billingEnabled={billingEnabled}

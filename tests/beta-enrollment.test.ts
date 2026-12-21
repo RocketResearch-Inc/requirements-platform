@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { BETA_RULES_VERSION, fromBetaEdge } from "../src/lib/beta-access.ts";
+import {
+  BETA_RULES_VERSION, BETA_TERMS_VERSION, acceptedBetaRules, betaEnrollmentVersion, fromBetaEdge,
+} from "../src/lib/beta-access.ts";
 import { loadConfig, validateRuntimeReadiness } from "../src/lib/config.ts";
 import { canAccessProject } from "../src/lib/entitlements.ts";
 import { evaluateSignInPolicy } from "../src/lib/auth-policy.ts";
@@ -11,12 +13,14 @@ const key = "x".repeat(43);
 const env = {
   NODE_ENV: "production", REQCORE_ACCESS_MODE: "self-enroll-beta", APP_URL: url, AUTH_URL: url,
   DATABASE_URL: "postgresql://example.invalid/unused", AUTH_GOOGLE_ID: "fixture", AUTH_GOOGLE_SECRET: "fixture",
-  AUTH_SECRET: "fixture", REQCORE_ORIGIN_KEY: key, REQCORE_NOTICE_KEY: "n".repeat(43), BILLING_PROVIDER: "disabled",
+  AUTH_SECRET: "f".repeat(32), REQCORE_ORIGIN_KEY: key, REQCORE_NOTICE_KEY: "n".repeat(43), BILLING_PROVIDER: "disabled",
+  REQCORE_APPROVED_BETA_TERMS_VERSION: BETA_TERMS_VERSION,
 };
 const config = loadConfig(env);
 
 test("self-enrollment opens Google sign-up while keeping anonymous details and legacy shares closed", () => {
   assert.equal(validateRuntimeReadiness(config, env).ready, true);
+  assert.equal(validateRuntimeReadiness(config, { ...env, AUTH_SECRET: "short" }).ready, false);
   assert.equal(config.selfEnrollBeta && config.restrictedBeta && config.requireAuthToBrowse, true);
   assert.equal(config.imageUploadsEnabled || config.authDevLogin || config.liveBillingEnabled, false);
   const input = { provider: "google", email: "new@example.org", emailVerifiedClaim: true };
@@ -33,6 +37,22 @@ test("self-enrollment opens Google sign-up while keeping anonymous details and l
   assert.equal(canAccessProject(null, project, config), false);
   assert.equal(canAccessProject(null, { ...project, visibility: "PRIVATE" }, config,
     { invites: [{ token: "old" }], inviteToken: "old" }), false);
+});
+
+test("readiness requires approval of the exact current self-enrollment terms version", () => {
+  for (const candidate of [undefined, "", "old", ` ${BETA_TERMS_VERSION}`]) {
+    const candidateEnv = { ...env, REQCORE_APPROVED_BETA_TERMS_VERSION: candidate };
+    assert.equal(betaEnrollmentVersion(config, candidateEnv), null);
+    assert.equal(validateRuntimeReadiness(config, candidateEnv).ready, false);
+  }
+  assert.equal(betaEnrollmentVersion(config, env), BETA_TERMS_VERSION);
+  assert.equal(betaEnrollmentVersion({ selfEnrollBeta: false }, {}), BETA_RULES_VERSION);
+  const form = new FormData();
+  form.set("adult", "yes");
+  form.set("content", "yes");
+  form.set("rulesVersion", BETA_RULES_VERSION);
+  assert.equal(acceptedBetaRules(form, BETA_RULES_VERSION), true);
+  assert.equal(acceptedBetaRules(form, BETA_TERMS_VERSION), false);
 });
 
 test("protected origin needs a matching host and valid edge key", () => {
@@ -56,6 +76,7 @@ const stub = "data:text/javascript," + encodeURIComponent(`
   export class AuthError extends Error {}
   export default (options) => {
     if (options.adapter) fake.adapter = options.adapter;
+    if (options.callbacks) fake.callback = options.callbacks.signIn;
     return {auth: async () => ({user: fake.user})};
   };
 `);
@@ -70,42 +91,83 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
 const auth = await import("../src/lib/auth.ts");
 hooks.deregister();
 
-test("only current, account-bound acknowledgment unlocks reads and writes, and removal revokes them", async () => {
+test("only current, account-bound acknowledgment unlocks reads and writes, and removal revokes them", async (t) => {
+  const previous = process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
+  t.after(() => {
+    if (previous === undefined) delete process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
+    else process.env.REQCORE_APPROVED_BETA_TERMS_VERSION = previous;
+  });
+  delete process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
   fake.user = { id: "member", role: "USER", email: "member@example.org", emailVerified: new Date(), subscriptions: [] };
   db.user = { findUnique: async () => fake.user };
-  let enrolled = false;
+  let enrolledVersion = BETA_RULES_VERSION;
   let removed = false;
   let writes = 0;
   db.$queryRaw = async (_query: unknown, id: string, other: string, version: string) => {
-    assert.deepEqual([id, other, version], ["member", "member", BETA_RULES_VERSION]);
-    return [{ enrolled, removed }];
+    assert.deepEqual([id, other, version], ["member", "member", BETA_TERMS_VERSION]);
+    return [{ enrolled: version === enrolledVersion, removed }];
+  };
+  let removeWhileWaiting = false;
+  db.$transaction = async (fn: (tx: unknown) => Promise<boolean>, options: unknown) => {
+    assert.deepEqual(options, { isolationLevel: "ReadCommitted" });
+    let locked = false;
+    return fn({
+      async $queryRaw(query: TemplateStringsArray, id: string) {
+        assert.match(query.join("?"), /FROM reqcore_lock_beta_removal/);
+        assert.equal(id, "member");
+        locked = true;
+        if (removeWhileWaiting) removed = true;
+        return [{ locked: 1 }];
+      },
+      async $executeRaw(...args: unknown[]) {
+        assert.equal(locked, true);
+        return removed ? 0 : db.$executeRaw(...args);
+      },
+    });
   };
   db.$executeRaw = async (query: TemplateStringsArray, ...args: string[]) => {
     assert.match(query.join("?"), /NOT EXISTS .*"BetaRemoval"/);
-    assert.deepEqual(args, [BETA_RULES_VERSION, "member", "member"]);
-    enrolled = true;
+    assert.deepEqual(args, [BETA_TERMS_VERSION, "member", "member"]);
+    enrolledVersion = args[0];
     writes++;
     return 1;
   };
+  const data = new FormData();
+  data.set("rulesVersion", BETA_TERMS_VERSION);
+  data.set("adult", "yes");
+  data.set("content", "yes");
+  data.set("terms", "yes");
+  assert.equal(await auth.getCurrentEntitlementUser(), null);
+  assert.equal(await auth.pendingBetaUserId(), null);
+  assert.equal(await auth.enrollBeta("member", data), false);
+  assert.equal(await fake.adapter.getSessionAndUser("reqcore-beta-v1-fixture"), null);
+  const google = { user: fake.user, account: { provider: "google" },
+    profile: { email: fake.user.email, email_verified: true } };
+  assert.equal(await fake.callback(google), false);
+  process.env.REQCORE_APPROVED_BETA_TERMS_VERSION = BETA_TERMS_VERSION;
+  assert.equal(await fake.callback(google), true);
   assert.equal(await auth.getCurrentEntitlementUser(), null);
   assert.equal(await auth.pendingBetaUserId(), "member");
-  const data = new FormData();
-  data.set("rulesVersion", BETA_RULES_VERSION);
-  for (const missing of ["adult", "content"]) {
-    data.set("adult", "yes");
-    data.set("content", "yes");
+  for (const missing of ["adult", "content", "terms"]) {
     data.delete(missing);
     assert.equal(await auth.enrollBeta("member", data), false);
+    data.set(missing, "yes");
   }
-  data.set("content", "yes");
-  data.set("rulesVersion", "old");
-  assert.equal(await auth.enrollBeta("member", data), false);
   data.set("rulesVersion", BETA_RULES_VERSION);
+  assert.equal(await auth.enrollBeta("member", data), false);
+  data.set("rulesVersion", BETA_TERMS_VERSION);
   assert.equal(await auth.enrollBeta("other", data), false);
   assert.equal(writes, 0);
+  removeWhileWaiting = true;
+  assert.equal(await auth.enrollBeta("member", data), false);
+  assert.equal(writes, 0);
+  removed = removeWhileWaiting = false;
   assert.equal(await auth.enrollBeta("member", data), true);
   assert.equal((await auth.getCurrentEntitlementUser())?.id, "member");
   assert.equal(await auth.pendingBetaUserId(), null);
+  delete process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
+  assert.equal(await auth.getCurrentEntitlementUser(), null);
+  process.env.REQCORE_APPROVED_BETA_TERMS_VERSION = BETA_TERMS_VERSION;
   removed = true;
   assert.equal(await auth.getCurrentEntitlementUser(), null);
   assert.equal(await fake.adapter.getSessionAndUser("reqcore-beta-v1-fixture"), null);

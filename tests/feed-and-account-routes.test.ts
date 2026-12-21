@@ -138,6 +138,7 @@ const pin = await import("../src/app/api/account/pinned-solution/route.ts");
 const featured = await import("../src/app/api/projects/[slug]/featured/route.ts");
 const detail = await import("../src/app/api/projects/[slug]/route.ts");
 const evaluation = await import("../src/app/api/projects/[slug]/solutions/[solutionId]/evaluate/route.ts");
+const vote = await import("../src/app/api/projects/[slug]/vote/route.ts");
 hooks.deregister();
 
 it("runs GET /api/projects through guest, preview, free, Pro and mixed preview/SSO cases without leaking membership", async () => {
@@ -301,4 +302,30 @@ it("serializes acceptance on the project and stops a stale contender before touc
     assert.equal(response.status, winner ? 200 : 409);
     assert.deepEqual(calls, winner ? ["lock", "proposal", "project", "proposal"] : ["lock"]);
   }
+});
+
+it("locks before rechecking a concurrent privacy change and refuses the vote", async () => {
+  fixture.config = config;
+  fixture.user = user;
+  db.project = { findUnique: async () => ({ ...project, invites: [] }) };
+  const observed: string[] = [];
+  db.$transaction = async (fn: (tx: unknown) => Promise<unknown>, options: unknown) => {
+    assert.deepEqual(options, { isolationLevel: "ReadCommitted" });
+    return fn({
+      async $queryRaw(query: TemplateStringsArray, id: string) {
+        assert.match(query.join("?"), /FROM "Project".*FOR NO KEY UPDATE/);
+        assert.equal(id, project.id);
+        observed.push("lock");
+        return [{ id }];
+      },
+      project: { findUnique: async () => {
+        observed.push("read");
+        return { visibility: "PRIVATE", status: "OPEN" };
+      } },
+    });
+  };
+  const res = await vote.POST(new Request(origin + "/api/projects/sample/vote", { method: "POST" }),
+    { params: Promise.resolve({ slug: project.slug }) });
+  assert.equal(res.status, 403);
+  assert.deepEqual(observed, ["lock", "read"]);
 });

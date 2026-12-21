@@ -1,4 +1,5 @@
 import { site } from "./site.ts";
+import { isBetaTermsApproved } from "./beta-terms.ts";
 /**
  * Validated runtime configuration for Requirements.
  * Zero external dependencies so it runs cleanly in both Next.js and Node native tests.
@@ -204,6 +205,12 @@ export function validateRuntimeReadiness(
     errors.push("Hosted production and restricted beta require IMAGE_UPLOADS_ENABLED=false pending storage and cache verification.");
   }
   if (config.restrictedBeta) {
+    if (config.selfEnrollBeta && (env.AUTH_SECRET?.trim().length ?? 0) < 32) {
+      errors.push("Self-enrollment requires an application secret of at least 32 characters.");
+    }
+    if (config.selfEnrollBeta && !isBetaTermsApproved(env)) {
+      errors.push("Self-enrollment requires explicit approval of the current beta terms version.");
+    }
     if (config.selfEnrollBeta && isProd && !validOriginKey(env.REQCORE_ORIGIN_KEY)) {
       errors.push("Self-enrollment requires a dedicated origin verification key.");
     }

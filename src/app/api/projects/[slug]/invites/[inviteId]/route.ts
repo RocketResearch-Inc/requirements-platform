@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
+import { retireInvitation } from "@/lib/pending-invitations";
 import { db } from "@/lib/db";
 import { revokeProjectInvite, type ProjectInviteRepository } from "@/lib/invites-service";
 
@@ -45,6 +46,21 @@ export async function DELETE(request: Request, context: RouteContext) {
       trustedProxyMode: config.trustedProxyMode,
     });
     if (limited) return limited;
+  }
+
+  if (config.selfEnrollBeta) {
+    if (request.headers.get("origin") !== new URL(config.appUrl).origin) {
+      return new Response(null, { status: 403, headers });
+    }
+    try {
+      const owned = await db.project.findFirst({ where: { slug, authorId: user.id }, select: { id: true } });
+      if (!owned || !await retireInvitation(user, owned.id, inviteId)) {
+        return NextResponse.json({ error: "Refresh the invitation list." }, { status: 404, headers });
+      }
+      return NextResponse.json({ invite: { revokedAt: new Date().toISOString() } }, { headers });
+    } catch {
+      return NextResponse.json({ error: "Revocation unconfirmed. Refresh before retrying." }, { status: 503, headers });
+    }
   }
 
   const project = await db.project.findUnique({

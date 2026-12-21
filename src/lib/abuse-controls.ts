@@ -223,6 +223,7 @@ export type WriteRateLimitBucket =
   | "solution-revise"
   | "solution-evaluate"
   | "solution-comment"
+  | "invite-claim"
   | "invite-create"
   | "invite-revoke"
   | "pledge-create"

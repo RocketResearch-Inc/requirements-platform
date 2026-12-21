@@ -9,7 +9,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     SELECT NOT EXISTS (
       SELECT 1 FROM unnest(ARRAY[
         'User', 'Account', 'Session', 'VerificationToken', 'Subscription', 'Project',
-        'RequirementItem', 'ProjectVote', 'ProjectInvite', 'Solution', 'SolutionRequirementResponse',
+        'RequirementItem', 'ProjectVote', 'ProjectInvite', 'PendingProjectInvite', 'Solution', 'SolutionRequirementResponse',
         'SolutionComment', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
         'StripeWebhookEvent', 'AbuseReport', 'ModerationAuditLog', 'SavedFilter', 'WriteRateLimitCounter',
         'BetaRemoval', 'BetaEnrollment', 'BetaRemovalDeletionDue', 'ModerationNotice'
@@ -38,7 +38,21 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     ) AND EXISTS (
       SELECT 1 FROM pg_trigger WHERE tgrelid = '"AbuseReport"'::regclass
         AND tgname = 'AbuseReport_queue_notice' AND tgenabled IN ('O', 'A')
-    ) AND has_function_privilege('reqcore_claim_moderation_notices(uuid)', 'EXECUTE')
+    ) AND (SELECT count(*) = 5 FROM pg_trigger WHERE tgenabled IN ('O','A') AND (
+      (tgrelid = '"ProjectInvite"'::regclass AND tgname = 'ProjectInvite_retire_detached') OR
+      (tgrelid = '"BetaRemoval"'::regclass AND tgname = 'BetaRemoval_retire_shares') OR
+      (tgrelid = '"User"'::regclass AND tgname = 'User_retire_shares') OR
+      (tgrelid = '"User"'::regclass AND tgname = 'User_guard_member_deletion') OR
+      (tgrelid = '"Project"'::regclass AND tgname = 'Project_retire_shares')
+    )) AND has_table_privilege('"PendingProjectInvite"', 'SELECT')
+    AND has_table_privilege('"PendingProjectInvite"', 'INSERT')
+    AND has_table_privilege('"PendingProjectInvite"', 'DELETE')
+    AND has_any_column_privilege('"PendingProjectInvite"', 'UPDATE')
+    AND has_any_column_privilege('"User"', 'UPDATE')
+    AND has_any_column_privilege('"Project"', 'UPDATE')
+    AND has_column_privilege('"ProjectInvite"', 'revokedAt', 'UPDATE')
+    AND has_function_privilege('reqcore_lock_beta_removal(text)', 'EXECUTE')
+    AND has_function_privilege('reqcore_claim_moderation_notices(uuid)', 'EXECUTE')
     AND has_column_privilege('"ModerationNotice"', 'reportId', 'INSERT')
     AND has_column_privilege('"ModerationNotice"', 'reportId', 'SELECT')
     AND has_column_privilege('"ModerationNotice"', 'availableAt', 'SELECT')

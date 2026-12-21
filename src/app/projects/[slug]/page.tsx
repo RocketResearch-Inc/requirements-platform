@@ -116,6 +116,13 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
   }
 
   const record = outcome.project;
+  const pendingInvites = config.selfEnrollBeta && outcome.permissions.canManageInvites && project
+    ? await db.pendingProjectInvite.findMany({
+        where: { projectId: project.id, createdById: user!.id, claimUntil: { gt: new Date() } },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, claimUntil: true, createdAt: true, accessDays: true },
+      })
+    : [];
   const viewerHasVoted = Boolean(project && Array.isArray(project.votes) && project.votes.length > 0);
   const viewerHasStarred = Boolean(project && Array.isArray(project.stars) && project.stars.length > 0);
   const showFundedBounty =
@@ -454,16 +461,21 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
           slug={record.slug}
           appUrl={config.appUrl}
           restrictedBeta={config.restrictedBeta}
-          initialInvites={project.invites.map((inv) => ({
+          selfEnrollBeta={config.selfEnrollBeta}
+          key={pendingInvites.map(i => i.id).join(",") + ":" + project.invites.map(i => i.id).join(",")}
+          initialInvites={[...pendingInvites.map(i => ({
+            id: i.id, email: null, expiresAt: i.claimUntil.toISOString(), revokedAt: null,
+            createdAt: i.createdAt.toISOString(), sharePath: "/signin", pending: true, accessDays: i.accessDays,
+          })), ...project.invites.filter(inv => !config.selfEnrollBeta || inv.createdById === user?.id).map((inv) => ({
             id: inv.id,
             email: inv.email,
-            sharePath: buildInviteSharePath(record.slug, inv.token, config.restrictedBeta),
+            sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(record.slug, inv.token, config.restrictedBeta),
             expiresAt: inv.expiresAt ? inv.expiresAt.toISOString() : null,
             revokedAt: inv.revokedAt ? inv.revokedAt.toISOString() : null,
             createdAt: inv.createdAt.toISOString(),
             unavailableInBeta: config.restrictedBeta === true
-              && (!inv.email || !isEmailAllowedForInstance(inv.email, config)),
-          }))}
+              && (!inv.email || (config.selfEnrollBeta && !inv.invitedUserId) || !isEmailAllowedForInstance(inv.email, config)),
+          }))]}
         />
       )}
     </div>

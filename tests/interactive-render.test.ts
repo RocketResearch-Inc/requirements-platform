@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { loadConfig } from "../src/lib/config.ts";
+import { BETA_TERMS_VERSION } from "../src/lib/beta-access.ts";
 
 // Render the actual server components with React. Substitute navigation and
 // data boundaries only. No Next dev server, Auth.js runtime or Prisma instance.
@@ -128,7 +129,7 @@ it("shows account tools, pin deep links and edit controls only when eligible", a
   db.projectInvite = db.projectStar = db.servicePledge = { findMany: async () => [] };
   for (const active of [true, false]) {
     fixture.user = { ...pro, hasActiveProSubscription: active };
-    const html = renderToStaticMarkup(await Account());
+    const html = renderToStaticMarkup(await Account({ searchParams: Promise.resolve({}) }));
     assert.equal(html.includes("/api/account/watchlist/export"), active);
     // The ordinary My Proposals link remains available when Pro lapses.
     assert.match(html, /href="\/projects\/work#proposal-solution"/);
@@ -165,16 +166,43 @@ it("restricted detail gates guests before project lookup and does not put the in
   assert.doesNotMatch(signIn, /cohort@example/);
 });
 
-it("shows pending beta members both required acknowledgments and a decline path", async () => {
+it("requires approved beta terms and suppresses cross-account draft restoration prompts", async (t) => {
+  const previous = process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
+  t.after(() => {
+    if (previous === undefined) delete process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
+    else process.env.REQCORE_APPROVED_BETA_TERMS_VERSION = previous;
+    fixture.pending = null;
+  });
   fixture.user = null;
   fixture.pending = "fixture-account-id";
   fixture.config = loadConfig({ REQCORE_ACCESS_MODE: "self-enroll-beta", AUTH_GOOGLE_ID: "fixture", AUTH_GOOGLE_SECRET: "fixture" });
-  const html = renderToStaticMarkup(await SignIn(context));
-  assert.equal(html.match(/type="checkbox"/g)?.length, 2);
-  assert.equal(html.match(/required=""/g)?.length, 2);
+  const signInParams = { searchParams: Promise.resolve({ draft: "1" }) };
+
+  delete process.env.REQCORE_APPROVED_BETA_TERMS_VERSION;
+  const closed = renderToStaticMarkup(await SignIn(signInParams));
+  assert.match(closed, /Beta enrollment is currently closed/);
+  assert.doesNotMatch(closed, /Sign In with Google|name="terms"|saved draft/);
+
+  process.env.REQCORE_APPROVED_BETA_TERMS_VERSION = BETA_TERMS_VERSION;
+  const html = renderToStaticMarkup(await SignIn(signInParams));
+  assert.equal(html.match(/type="checkbox"/g)?.length, 3);
+  assert.equal(html.match(/required=""/g)?.length, 3);
+  assert.match(html, /name="terms"/);
+  assert.match(html, /href="\/terms"/);
   assert.match(html, /Decline and sign out/);
-  assert.doesNotMatch(html, /Sign In with Google|fixture-account-id|invited to this beta/);
+  assert.doesNotMatch(html, /Sign In with Google|fixture-account-id|invited to this beta|saved draft/);
+
+  fixture.config = loadConfig({
+    REQCORE_ACCESS_MODE: "restricted-beta", BETA_ALLOWED_EMAILS: "cohort@example.org",
+    AUTH_GOOGLE_ID: "fixture", AUTH_GOOGLE_SECRET: "fixture",
+  });
+  const invited = renderToStaticMarkup(await SignIn(signInParams));
+  assert.equal(invited.match(/type="checkbox"/g)?.length, 2);
+  assert.doesNotMatch(invited, /name="terms"|saved draft/);
+
   fixture.pending = null;
+  fixture.config = config;
+  assert.match(renderToStaticMarkup(await SignIn(signInParams)), /saved draft/);
 });
 
 it("keeps role shortcuts in the isolated local demo only", async () => {
@@ -207,6 +235,10 @@ it("renders public reporting guidance and links the moderation policy during sig
     assert.doesNotMatch(html, /Pending Owner|not configured yet|join the beta|pre-launch|mock rewards|design preview/i);
   }
   fixture.pending = "pending-member";
+  fixture.config = loadConfig({
+    REQCORE_ACCESS_MODE: "restricted-beta", BETA_ALLOWED_EMAILS: "cohort@example.org",
+    AUTH_GOOGLE_ID: "fixture", AUTH_GOOGLE_SECRET: "fixture",
+  });
   const enroll = renderToStaticMarkup(await SignIn(context));
   assert.match(enroll, /href="\/moderation"/);
   assert.match(enroll, /Join Requirements/);
@@ -219,4 +251,30 @@ it("links the public policy from navigation and the report form without passing 
   const form = source("components/ReportButton.tsx");
   assert.match(form, /href="\/moderation#how-to-report" target="_blank" rel="noopener noreferrer"/);
   assert.match(form, /href="\/moderation#contact" referrerPolicy="no-referrer"/);
+});
+
+it("pages enrolled shares by project and rechecks recipient bindings before displaying titles", async () => {
+  fixture.config = loadConfig({ PLATFORM_MODE: "hosted", REQCORE_ACCESS_MODE: "self-enroll-beta" });
+  fixture.user = pro;
+  db.solution = { findMany: async () => [], count: async () => 0 };
+  db.savedFilter = db.projectStar = db.servicePledge = { findMany: async () => [] };
+  db.projectInvite = { findMany: async () => assert.fail("unexpected raw invite pagination") };
+  db.project = { findMany: async (query: any) => {
+    if (!query.where.invites) return [];
+    assert.equal(query.where.invites.some.invitedUserId, pro.id);
+    assert.equal(query.where.invites.some.revokedAt, null);
+    assert.equal(query.select.invites.take, 1);
+    assert.equal(query.skip, 50);
+    assert.equal(query.take, 51);
+    return Array.from({ length: 51 }, (_, i) => ({
+      ...project, id: String(i), authorId: "owner", visibility: "PRIVATE", title: "Fixture " + i + " end",
+      invites: [{ id: String(i), email: pro.email, invitedUserId: i === 1 ? null : pro.id,
+        expiresAt: null, revokedAt: null }],
+    }));
+  } };
+  const html = renderToStaticMarkup(await Account({ searchParams: Promise.resolve({ sharedPage: "2" }) }));
+  assert.match(html, /Fixture 0 end/);
+  assert.doesNotMatch(html, /Fixture (1|50) end/);
+  assert.match(html, /sharedPage=3#shared/);
+  assert.match(html, /sharedPage=1#shared/);
 });

@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
 import { getConfig } from "@/lib/config";
 import { getCurrentEntitlementUser } from "@/lib/auth";
+import { isEmailAllowedForInstance } from "@/lib/entitlements";
+import { readInvitationBody } from "@/lib/invitation-proof";
+import { issueInvitation, listOwnedShares } from "@/lib/pending-invitations";
 import { db } from "@/lib/db";
 import {
   createProjectInvite,
@@ -45,6 +48,14 @@ export async function GET(_request: Request, context: RouteContext) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
   if (!user) return NextResponse.json({ error: "Sign in required." }, { status: 401, headers });
+  if (config.selfEnrollBeta) {
+    try {
+      const result = await listOwnedShares(user, slug);
+      return result ? NextResponse.json(result, { headers }) : new Response(null, { status: 404, headers });
+    } catch {
+      return new Response(null, { status: 503, headers });
+    }
+  }
   const project = await db.project.findUnique({
     where: { slug },
     select: {
@@ -65,7 +76,9 @@ export async function GET(_request: Request, context: RouteContext) {
   }
 
   const invites = config.restrictedBeta
-    ? outcome.invites.map(({ token: _token, invitedUserId: _recipient, ...invite }) => invite)
+    ? outcome.invites.map(({ token: _token, invitedUserId, ...invite }) => ({
+        ...invite, unavailableInBeta: !invite.email || !isEmailAllowedForInstance(invite.email, config) || (config.selfEnrollBeta && !invitedUserId),
+      }))
     : outcome.invites;
   return NextResponse.json({ invites }, { headers });
 }
@@ -83,6 +96,25 @@ export async function POST(request: Request, context: RouteContext) {
       trustedProxyMode: config.trustedProxyMode,
     });
     if (limited) return limited;
+  }
+
+  if (config.selfEnrollBeta) {
+    if (request.headers.get("origin") !== new URL(config.appUrl).origin) {
+      return new Response(null, { status: 403, headers });
+    }
+    const input = await readInvitationBody(request);
+    if (!input) return NextResponse.json({ error: "An invitation form is required." }, { status: 400, headers });
+    try {
+      const owned = await db.project.findFirst({ where: { slug, authorId: user.id, visibility: "PRIVATE" },
+        select: { id: true } });
+      if (!owned) return new Response(null, { status: 404, headers });
+      const pending = await issueInvitation(user, owned.id, input);
+      if (!pending) return NextResponse.json({ error: "Check the recipient, duration and form version." },
+        { status: 400, headers });
+      return NextResponse.json({ pending }, { status: 201, headers });
+    } catch {
+      return NextResponse.json({ error: "Unable to issue a code. Refresh before retrying." }, { status: 503, headers });
+    }
   }
 
   let body: unknown = {};

@@ -255,6 +255,9 @@ export function canAccessProject(
   for (const invite of activeInvites) {
     // Legacy bearer and ID-only grants are preserved but inactive in the restricted beta.
     if (config.restrictedBeta && !invite.email) continue;
+    // A deleted recipient's ID becomes NULL. Never fall back to email alone
+    // when a replacement account can self-enroll under the same address.
+    if (config.selfEnrollBeta && !invite.invitedUserId) continue;
     if (invite.email || invite.invitedUserId) {
       if (user && matchesTargetedInvite(user, invite)) return true;
     } else if (context.inviteToken?.trim() && invite.token === context.inviteToken) {

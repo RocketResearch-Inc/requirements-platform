@@ -37,6 +37,7 @@ export function createCachedHealthProbe(
   probeFn: () => Promise<void>,
   ttlMs = 3000,
   clock: () => number = Date.now,
+  deadlineMs = 2000,
 ): HealthProbeCache {
   let cachedStatus: "ok" | "error" | null = null;
   let expiresAt = 0;
@@ -52,23 +53,28 @@ export function createCachedHealthProbe(
       }
       // A slow database must still get a full quiet interval after completion.
       // Ignore a late completion if reset() has invalidated this probe.
-      const pending = Promise.resolve().then(probeFn).then(
+      const query = Promise.resolve().then(probeFn).then(
         () => "ok" as const,
         () => "error" as const,
       );
+      // Bound the HTTP wait. Do not launch more queries while the first
+      // still occupies a connection. Database timeouts remain necessary.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<"error">((resolve) => {
+        timer = setTimeout(() => resolve("error"), deadlineMs);
+      });
+      const pending = Promise.race([query, deadline]);
       inFlight = pending;
-      try {
-        const result = await pending;
+      const result = await pending;
+      clearTimeout(timer);
+      void query.then(() => {
         if (inFlight === pending) {
           cachedStatus = result;
           expiresAt = clock() + ttlMs;
-        }
-        return result;
-      } finally {
-        if (inFlight === pending) {
           inFlight = null;
         }
-      }
+      });
+      return result;
     },
     reset() {
       cachedStatus = null;

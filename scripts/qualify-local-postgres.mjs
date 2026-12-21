@@ -23,6 +23,7 @@ const requiredMigrations = [
   "20261221040000_beta_removal",
   "20261221050000_beta_enrollment",
   "20261221060000_moderation_notices",
+  "20261221170000_pending_invitations",
 ];
 
 function launch(binary, args, cwd, onStderr) {
@@ -381,6 +382,78 @@ async function qualify(first, second) {
   `), ["feature-a"]);
   console.log("PASS concurrent featured project slot");
 
+  await first.run(`
+    INSERT INTO "Project" (id, slug, "authorId", title, description, deliverable, "updatedAt")
+      VALUES ('voting','voting','member','test','test','test',now());
+    INSERT INTO "User" (id,email,"updatedAt") VALUES ('enrolling','new@example.invalid',now());
+  `);
+  const ballot = (id) => `
+    SELECT id FROM "Project" WHERE id='voting' FOR NO KEY UPDATE;
+    INSERT INTO "ProjectVote" ("projectId","userId")
+      SELECT id,'${id}' FROM "Project" WHERE id='voting' AND visibility='PUBLIC' AND status='OPEN';
+    UPDATE "Project" SET "voteCount"=(SELECT count(*) FROM "ProjectVote" WHERE "projectId"='voting')
+      WHERE id='voting' RETURNING "voteCount";
+  `;
+  assert.deepEqual(await race(first, second, ballot("member"), ballot("solver"), { commitContender: true }),
+    [["voting","1"],["voting","2"]]);
+  assert.deepEqual(await race(first, second,
+    `UPDATE "Project" SET visibility='PRIVATE' WHERE id='voting';`, ballot("enrolling")),
+    [[],["voting","2"]]);
+  assert.deepEqual(await race(first, second, removeBetaUser("enrolling"), `
+    SELECT 1 FROM reqcore_lock_beta_removal('enrolling');
+    INSERT INTO "BetaEnrollment" ("userId","rulesVersion")
+      SELECT 'enrolling','test' WHERE NOT EXISTS (SELECT 1 FROM "BetaRemoval" WHERE "userId"='enrolling');
+    SELECT count(*) FROM "BetaEnrollment" WHERE "userId"='enrolling';
+  `, { commitContender: true }), [["0"], ["1", "0"]]);
+  console.log("PASS vote serialization, privacy transition and enrollment after removal");
+
+  // This tests the actual FK transition. The service suite separately
+  // checks that the resulting null identity can no longer grant access.
+  assert.deepEqual(await first.run(`
+    INSERT INTO "User" (id,email,"emailVerified","updatedAt")
+      VALUES ('prior-recipient','invitee@example.invalid',now(),now());
+    INSERT INTO "ProjectInvite" (id,"projectId","createdById",email,"invitedUserId",token)
+      VALUES ('bound','voting','member','invitee@example.invalid','prior-recipient','synthetic-invite');
+    DELETE FROM "User" WHERE id='prior-recipient';
+    INSERT INTO "User" (id,email,"emailVerified","updatedAt")
+      VALUES ('new-recipient','invitee@example.invalid',now(),now());
+    SELECT count(*) FROM "ProjectInvite" WHERE id='bound'
+      AND "invitedUserId" IS NULL AND email IS NULL AND "revokedAt" IS NOT NULL;
+    SELECT count(*) FROM "ProjectInvite" i JOIN "User" u
+      ON i."invitedUserId"=u.id AND lower(i.email)=lower(u.email)
+      WHERE i.id='bound' AND u.id='new-recipient';
+  `), ["1", "0"]);
+  console.log("PASS physical deletion retires and redacts the bound grant");
+
+  const consume = `
+    DELETE FROM "PendingProjectInvite" WHERE id='one-use' AND "claimUntil">clock_timestamp()
+      RETURNING id;
+  `;
+  await first.run(`
+    INSERT INTO "PendingProjectInvite" (id,"projectId","createdById","addressTag","codeHash","accessDays","claimUntil")
+      VALUES ('one-use','voting','member','target','one',14,now()+interval '72 hours'),
+        ('expired','voting','member','other','two',14,now()+interval '1 hour');
+    UPDATE "PendingProjectInvite" SET "createdAt"=now()-interval '2 hours', "claimUntil"=now()-interval '1 hour'
+      WHERE id='expired';
+    DO $guard$
+    BEGIN
+      DELETE FROM "User" WHERE id='member';
+      RAISE EXCEPTION 'Unsafe account deletion unexpectedly succeeded';
+    EXCEPTION WHEN foreign_key_violation THEN
+      IF SQLERRM IS DISTINCT FROM 'Account dependencies require reviewed disposition' THEN RAISE; END IF;
+    END;
+    $guard$;
+  `);
+  assert.deepEqual(await race(first, second, consume, consume, { commitContender: true }), [["one-use"], []]);
+  assert.deepEqual(await first.run(consume.replace("one-use", "expired")), []);
+  assert.deepEqual(await first.run(`
+    INSERT INTO "ProjectInvite" (id,"projectId","createdById",email,"invitedUserId",token)
+      VALUES ('lifecycle','voting','member','invitee@example.invalid','new-recipient','second-synthetic');
+    UPDATE "User" SET email='different@example.invalid' WHERE id='new-recipient';
+    SELECT "revokedAt" IS NOT NULL FROM "ProjectInvite" WHERE id='lifecycle';
+  `), ["t"]);
+  console.log("PASS claim serialization, expiry, address change and account deletion guard");
+
   await qualifyRateLimit(first, second);
   await qualifyBetaRemoval(first, second);
   await qualifyModerationNotices(first, second);
@@ -461,6 +534,7 @@ export async function withLocalPostgres(binaryDirectory, callback) {
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort();
+    assert.deepEqual(migrations, requiredMigrations, "Review the complete SQL lineage");
     for (const name of requiredMigrations) {
       assert(migrations.includes(name), `Missing required migration ${name}`);
     }

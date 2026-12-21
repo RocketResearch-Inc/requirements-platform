@@ -4,5 +4,5 @@ export const site = {
   mark: "R",
   tagline: "Community requirements",
   headline: "Collect requirements and compare solutions",
-  description: "Describe a need, prioritize requirements, propose a solution and track its acceptance.",
+  description: "Describe a need, prioritize requirements, propose solutions and track their acceptance.",
 } as const;

@@ -10,13 +10,12 @@ interface RouteContext {
   params: Promise<{ slug: string }>;
 }
 
-function isUniqueConstraintError(err: unknown): boolean {
-  return Boolean(err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002");
-}
-
 const prismaVoteRepo: ProjectVoteRepository = {
   async toggleVote(userId, projectId) {
     return db.$transaction(async (tx) => {
+      // Use the edit/evaluation lock order. A new READ COMMITTED statement
+      // after the wait must see the latest visibility, status and votes.
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR NO KEY UPDATE`;
       const current = await tx.project.findUnique({
         where: { id: projectId },
         select: { visibility: true, status: true },
@@ -34,24 +33,13 @@ const prismaVoteRepo: ProjectVoteRepository = {
         where: { userId, projectId },
       });
 
-      let voted = false;
-      if (deleted.count === 0) {
-        try {
-          await tx.projectVote.create({ data: { userId, projectId } });
-          voted = true;
-        } catch (err) {
-          if (isUniqueConstraintError(err)) {
-            voted = true;
-          } else {
-            throw err;
-          }
-        }
-      }
+      const voted = deleted.count === 0;
+      if (voted) await tx.projectVote.create({ data: { userId, projectId } });
 
       const voteCount = await tx.projectVote.count({ where: { projectId } });
       await tx.project.update({ where: { id: projectId }, data: { voteCount } });
       return { voted, voteCount };
-    });
+    }, { isolationLevel: "ReadCommitted" });
   },
 };
 

@@ -16,6 +16,7 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "solution-revise": { maxRequests: 30, windowMinutes: 10 },
   "solution-evaluate": { maxRequests: 30, windowMinutes: 10 },
   "solution-comment": { maxRequests: 40, windowMinutes: 10 },
+  "invite-claim": { maxRequests: 12, windowMinutes: 10 },
   "invite-create": { maxRequests: 30, windowMinutes: 10 },
   "invite-revoke": { maxRequests: 30, windowMinutes: 10 },
   "pledge-create": { maxRequests: 20, windowMinutes: 10 },
