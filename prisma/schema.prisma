@@ -137,6 +137,7 @@ enum ModerationActionType {
 // ---------------------------------------------------------------------------
 
 model User {
+  pendingRecipientBindings PendingInviteRecipient[]
   id                     String      @id @default(cuid())
   email                  String      @unique
   emailVerified          DateTime?
@@ -304,7 +305,17 @@ model ProjectVote {
   @@index([projectId])
 }
 
+model PendingInviteRecipient {
+  inviteId  String @id
+  userId    String?
+  invite    PendingProjectInvite @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  user      User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+}
+
 model PendingProjectInvite {
+  recipient   PendingInviteRecipient?
   id          String   @id
   projectId   String
   createdById String
@@ -318,6 +329,7 @@ model PendingProjectInvite {
 
   @@unique([projectId, addressTag])
   @@index([claimUntil])
+  @@index([addressTag])
   @@index([createdById])
 }
 

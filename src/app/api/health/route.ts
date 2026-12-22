@@ -9,7 +9,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     SELECT NOT EXISTS (
       SELECT 1 FROM unnest(ARRAY[
         'User', 'Account', 'Session', 'VerificationToken', 'Subscription', 'Project',
-        'RequirementItem', 'ProjectVote', 'ProjectInvite', 'PendingProjectInvite', 'Solution', 'SolutionRequirementResponse',
+        'RequirementItem', 'ProjectVote', 'ProjectInvite', 'PendingProjectInvite', 'PendingInviteRecipient', 'Solution', 'SolutionRequirementResponse',
         'SolutionComment', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
         'StripeWebhookEvent', 'AbuseReport', 'ModerationAuditLog', 'SavedFilter', 'WriteRateLimitCounter',
         'BetaRemoval', 'BetaEnrollment', 'BetaRemovalDeletionDue', 'ModerationNotice'
@@ -38,7 +38,9 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     ) AND EXISTS (
       SELECT 1 FROM pg_trigger WHERE tgrelid = '"AbuseReport"'::regclass
         AND tgname = 'AbuseReport_queue_notice' AND tgenabled IN ('O', 'A')
-    ) AND (SELECT count(*) = 5 FROM pg_trigger WHERE tgenabled IN ('O','A') AND (
+    ) AND (SELECT count(*) = 7 FROM pg_trigger WHERE tgenabled IN ('O','A') AND (
+      (tgrelid = '"User"'::regclass AND tgname = 'User_reset_email_identity') OR
+      (tgrelid = '"BetaRemoval"'::regclass AND tgname = 'BetaRemoval_retire_recipient') OR
       (tgrelid = '"ProjectInvite"'::regclass AND tgname = 'ProjectInvite_retire_detached') OR
       (tgrelid = '"BetaRemoval"'::regclass AND tgname = 'BetaRemoval_retire_shares') OR
       (tgrelid = '"User"'::regclass AND tgname = 'User_retire_shares') OR
@@ -46,6 +48,9 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
       (tgrelid = '"Project"'::regclass AND tgname = 'Project_retire_shares')
     )) AND has_table_privilege('"PendingProjectInvite"', 'SELECT')
     AND has_table_privilege('"PendingProjectInvite"', 'INSERT')
+    AND has_table_privilege('"PendingInviteRecipient"', 'SELECT')
+    AND has_table_privilege('"PendingInviteRecipient"', 'INSERT')
+    AND has_column_privilege('"PendingInviteRecipient"', 'userId', 'UPDATE')
     AND has_table_privilege('"PendingProjectInvite"', 'DELETE')
     AND has_any_column_privilege('"PendingProjectInvite"', 'UPDATE')
     AND has_any_column_privilege('"User"', 'UPDATE')

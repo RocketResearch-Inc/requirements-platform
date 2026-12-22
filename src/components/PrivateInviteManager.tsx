@@ -143,7 +143,7 @@ export function PrivateInviteManager({
           <p className="text-xs text-slate-400">
             Private projects stay out of public feeds and voting.{" "}
             {selfEnrollBeta
-              ? "Enter their Google email, then privately share the sign-up link and one-use code. They have 72 hours to join and accept in Account. Access starts on acceptance and defaults to 14 days. Reissuing cancels the old pending code."
+              ? "Enter their Google email, then privately share the sign-up link and one-use code. They have 72 hours to join and accept in Account. Access starts on acceptance and defaults to 14 days. Reissuing cancels the old pending code. Account changes can invalidate a code before expiry. Issue a new one if needed."
               : restrictedBeta
               ? "Enter the recipient’s Google account email. The invite requires a verified account with that address. Copy and send the link yourself."
               : "An email invite requires the matching verified account. Leave the email blank to create a link anyone can open. Copy and send the link yourself."}
@@ -226,7 +226,7 @@ export function PrivateInviteManager({
               >
                 <div className="space-y-0.5">
                   <div className="font-semibold text-slate-200">
-                    {inv.pending ? `Pending · ${inv.id.slice(-8)} · ${inv.accessDays} days of access` : inv.email ? `Invited: ${inv.email}` : restrictedBeta ? "Older invite link" : "Shareable invite link"}
+                    {inv.pending ? `Code issued · ${inv.id.slice(-8)} · ${inv.accessDays} days of access` : inv.email ? `Invited: ${inv.email}` : restrictedBeta ? "Older invite link" : "Shareable invite link"}
                     {isRevoked && (
                       <span className="ml-2 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] text-rose-300">
                         REVOKED

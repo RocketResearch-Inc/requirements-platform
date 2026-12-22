@@ -45,7 +45,7 @@ export default function PrivacyPolicyPage() {
           verified account.{" "}
           {config.restrictedBeta
             ? config.selfEnrollBeta
-              ? "Owners can issue a one-use code for a Google address without checking membership. We keep a keyed address identifier and a code digest. The code expires after 72 hours. Accepting in Account discloses your verified email to the owner and creates an account-bound grant. A replacement code cancels a pending code for the same project and address."
+              ? "Owners can issue a one-use code without receiving an account lookup result. We check the address internally, store a keyed address identifier and code digest, and bind the code to a matching account ID at issue or first registration. Removal, deletion or a change of email retires that binding. The code expires after 72 hours. Accepting in Account discloses your verified email to the owner and creates an account-bound grant. A replacement code cancels a pending code for the same project and address."
               : "Private invitations require the invited email address. The result of an invitation can tell the requester whether an address is eligible. Older unrestricted links do not grant access."
             : "Anyone with a valid unrestricted share link can view the project without signing in. Keep these links private. The token travels in the URL and may appear in browser history or request logs."}{" "}
           Revoking a link does not remove copies someone has already saved.

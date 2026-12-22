@@ -24,6 +24,7 @@ const requiredMigrations = [
   "20261221050000_beta_enrollment",
   "20261221060000_moderation_notices",
   "20261221170000_pending_invitations",
+  "20261221223000_recipient_lifecycle",
 ];
 
 function launch(binary, args, cwd, onStderr) {
@@ -449,12 +450,35 @@ async function qualify(first, second) {
   assert.deepEqual(await first.run(`
     INSERT INTO "ProjectInvite" (id,"projectId","createdById",email,"invitedUserId",token)
       VALUES ('lifecycle','voting','member','invitee@example.invalid','new-recipient','second-synthetic');
-    UPDATE "User" SET email='different@example.invalid' WHERE id='new-recipient';
+    INSERT INTO "Session" (id,"sessionToken","userId",expires)
+      VALUES ('address-session','synthetic-address','new-recipient',now()+interval '1 day');
+    INSERT INTO "BetaEnrollment" ("userId","rulesVersion") VALUES ('new-recipient','fixture');
+    UPDATE "User" SET email='different@example.invalid',"emailVerified"=now() WHERE id='new-recipient';
+    SELECT "emailVerified" IS NULL FROM "User" WHERE id='new-recipient';
+    SELECT count(*) FROM "Session" WHERE "userId"='new-recipient';
+    SELECT count(*) FROM "BetaEnrollment" WHERE "userId"='new-recipient';
     SELECT "revokedAt" IS NOT NULL FROM "ProjectInvite" WHERE id='lifecycle';
-  `), ["t"]);
+  `), ["t","0","0","t"]);
   console.log("PASS claim serialization, expiry, address change and account deletion guard");
 
   await qualifyRateLimit(first, second);
+  // A concurrent enrollment or session transition must prevent a partial reset.
+  await first.run(`BEGIN; SELECT 1 FROM reqcore_lock_beta_removal('new-recipient');`);
+  try {
+    assert.deepEqual(await second.run(`
+      DO $guard$
+      BEGIN
+        UPDATE "User" SET email='race@example.invalid' WHERE id='new-recipient';
+        RAISE EXCEPTION 'Unsafe concurrent address change';
+      EXCEPTION WHEN serialization_failure THEN
+        IF SQLERRM <> 'Identity transition busy' THEN RAISE; END IF;
+      END;
+      $guard$;
+      SELECT email='different@example.invalid' FROM "User" WHERE id='new-recipient';
+    `), ["t"]);
+  } finally {
+    await first.run("ROLLBACK;");
+  }
   await qualifyBetaRemoval(first, second);
   await qualifyModerationNotices(first, second);
 }

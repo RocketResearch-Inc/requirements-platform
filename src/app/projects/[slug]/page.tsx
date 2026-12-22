@@ -116,6 +116,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
   }
 
   const record = outcome.project;
+  const visibleInvites = project?.invites.filter(inv => !config.selfEnrollBeta || inv.createdById === user?.id) ?? [];
   const pendingInvites = config.selfEnrollBeta && outcome.permissions.canManageInvites && project
     ? await db.pendingProjectInvite.findMany({
         where: { projectId: project.id, createdById: user!.id, claimUntil: { gt: new Date() } },
@@ -462,11 +463,11 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
           appUrl={config.appUrl}
           restrictedBeta={config.restrictedBeta}
           selfEnrollBeta={config.selfEnrollBeta}
-          key={pendingInvites.map(i => i.id).join(",") + ":" + project.invites.map(i => i.id).join(",")}
+          key={pendingInvites.map(i => i.id).join(",") + ":" + visibleInvites.map(i => i.id).join(",")}
           initialInvites={[...pendingInvites.map(i => ({
             id: i.id, email: null, expiresAt: i.claimUntil.toISOString(), revokedAt: null,
             createdAt: i.createdAt.toISOString(), sharePath: "/signin", pending: true, accessDays: i.accessDays,
-          })), ...project.invites.filter(inv => !config.selfEnrollBeta || inv.createdById === user?.id).map((inv) => ({
+          })), ...visibleInvites.map((inv) => ({
             id: inv.id,
             email: inv.email,
             sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(record.slug, inv.token, config.restrictedBeta),

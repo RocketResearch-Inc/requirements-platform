@@ -24,6 +24,7 @@ async function main() {
         current_user::text AS role, inet_server_addr() IS NULL AS local`;
       assert.deepEqual(identity, { dir: root + "/data", socket, listeners: "", role, local: true });
       const { issueInvitation, useInvitation, retireInvitation, listOwnedShares } = await import("../src/lib/pending-invitations.ts");
+      const { registerInviteRecipient } = await import("../src/lib/invitation-identity.ts");
       const { canAccessProject } = await import("../src/lib/entitlements.ts");
       const { loadConfig } = await import("../src/lib/config.ts");
       const config = loadConfig({ PLATFORM_MODE: "hosted", REQCORE_ACCESS_MODE: "self-enroll-beta" });
@@ -57,6 +58,22 @@ async function main() {
       assert.equal(await db.pendingProjectInvite.count({ where: { id: stale.id } }), 0);
       assert(before);
       assert.equal(await db.projectInvite.count(), 0);
+      // A code sent before signup binds exactly once, even before verification.
+      const registered = await registerInviteRecipient(db, {email:recipient.email});
+      assert.equal(registered.emailVerified,null);
+      assert.equal(await useInvitation(registered, before.code, "inspect"), null);
+      const complete = async (account) => {
+        await db.user.update({ where:{id:account.id}, data:{emailVerified:new Date()} });
+        await db.account.create({ data:{userId:account.id,type:"oauth",provider:"google",providerAccountId:account.id} });
+        await db.betaEnrollment.create({data:{userId:account.id,rulesVersion:BETA_TERMS_VERSION}});
+      };
+      await complete(registered);
+      assert.equal((await useInvitation(registered,before.code,"inspect"))?.id,before.id);
+      await db.user.delete({where:{id:registered.id}});
+      const replacement = await registerInviteRecipient(db,{email:recipient.email});
+      await complete(replacement);
+      assert.equal(await useInvitation(replacement,before.code,"accept",before.id),null);
+      await db.user.delete({where:{id:replacement.id}});
       await add(recipient);
       await add(stranger);
       const item = await issue();
@@ -98,16 +115,36 @@ async function main() {
       assert.equal(await accept(expiring), null);
       const granted = await issue();
       assert(granted && (await accept(granted))?.accepted);
+      const pendingAtDelete = await issue();
+      assert(pendingAtDelete);
       await db.user.delete({ where: { id: recipient.id } });
       const next = { ...recipient, id: "replacement" };
       await add(next);
+      assert.equal(await useInvitation(next,pendingAtDelete.code,"accept",pendingAtDelete.id),null);
       assert(!await allowed(next));
       assert.equal(await db.projectInvite.count({ where: { revokedAt: null } }), 0);
       assert.equal(await db.projectInvite.count({ where: { email: recipient.email } }), 0);
       const rebound = await issue();
       assert(rebound && (await useInvitation(next, rebound.code, "accept", rebound.id))?.accepted);
       assert(await allowed(next));
-      assert(await issue());
+      const pendingAtChange = await issue();
+      assert(pendingAtChange);
+      await db.session.create({data:{userId:next.id,sessionToken:"synthetic-session",expires:new Date(Date.now()+60000)}});
+      const changed = await db.user.update({where:{id:next.id},data:{email:"changed@example.invalid",emailVerified:new Date()}});
+      // Check persisted state, including the AFTER UPDATE grant guard.
+      assert.equal(changed.emailVerified,null);
+      assert.equal(await db.session.count({where:{userId:next.id}}),0);
+      assert.equal(await db.betaEnrollment.count({where:{userId:next.id}}),0);
+      assert(!await allowed(next));
+      await db.user.update({where:{id:next.id},data:{email:next.email}});
+      await db.user.update({where:{id:next.id},data:{emailVerified:new Date()}});
+      await db.betaEnrollment.create({data:{userId:next.id,rulesVersion:BETA_TERMS_VERSION}});
+      assert.equal(await useInvitation(next,pendingAtChange.code,"inspect"),null);
+      const blocked=await issue();
+      assert(blocked);
+      await db.betaRemoval.create({data:{userId:next.id,requestedAt:new Date()}});
+      assert.equal((await db.pendingInviteRecipient.findUniqueOrThrow({where:{inviteId:blocked.id}})).userId,null);
+      assert.equal(await useInvitation(next,blocked.code,"accept",blocked.id),null);
       assert.equal(await db.pendingProjectInvite.count(), 1);
       await first.run(`INSERT INTO "BetaRemoval" ("userId","requestedAt") VALUES ('owner',now());`);
       assert.equal(await issue(), null);

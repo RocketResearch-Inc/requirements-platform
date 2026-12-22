@@ -165,3 +165,18 @@ test("invite request bodies are bounded JSON objects", async () => {
     assert.equal(await read(input), null);
   }
 });
+
+test("recipient history is not reused for client keys or membership disclosures", async () => {
+  const {readFileSync} = await import("node:fs");
+  const page = readFileSync(new URL("../src/app/projects/[slug]/page.tsx", import.meta.url),"utf8");
+  assert.match(page, /visibleInvites = project\?\.invites\.filter.*createdById === user\?\.id/);
+  assert.match(page, /key=\{pendingInvites.*visibleInvites\.map/);
+  assert.doesNotMatch(page, /key=\{pendingInvites.*project\.invites/);
+  assert.match(page, /\.\.\.visibleInvites\.map/);
+  const migration = readFileSync(new URL("../prisma/migrations/20261221223000_recipient_lifecycle/migration.sql",import.meta.url),"utf8");
+  assert.match(migration, /REFERENCES "User"\(id\) ON DELETE SET NULL/);
+  assert.match(migration, /INSERT INTO "PendingInviteRecipient" \("inviteId"\) SELECT id FROM "PendingProjectInvite"/);
+  assert.match(migration, /NEW\."emailVerified" := NULL/);
+  assert.match(migration, /DELETE FROM "Session"/);
+  assert.match(migration, /DELETE FROM "BetaEnrollment"/);
+});

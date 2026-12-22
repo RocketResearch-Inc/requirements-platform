@@ -12,6 +12,7 @@
 
 import { acceptedBetaRules, betaEnrollmentVersion, betaState } from "./beta-access.ts";
 import NextAuth, { AuthError } from "next-auth";
+import { registerInviteRecipient } from "./invitation-identity.ts";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import Google from "next-auth/providers/google";
 import GitHub from "next-auth/providers/github";
@@ -122,6 +123,10 @@ const sessionStrategy = resolveSessionStrategy(bootConfig);
 const basePrismaAdapter = PrismaAdapter(db);
 const tokenMinimizingAdapter: Adapter = {
   ...basePrismaAdapter,
+  async createUser(user) {
+    if (!getConfig().selfEnrollBeta) return basePrismaAdapter.createUser!(user);
+    return registerInviteRecipient(db, user);
+  },
   async getSessionAndUser(sessionToken) {
     const config = getConfig();
     if (!sessionMatchesAccessMode(sessionToken, config)) return null;
@@ -283,6 +288,7 @@ export async function enrollBeta(expectedUserId: string, form: FormData): Promis
       SELECT id, ${version} FROM "User" WHERE id = ${expectedUserId}
         AND "emailVerified" IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM "BetaRemoval" WHERE "userId" = ${expectedUserId})
+      FOR SHARE
       ON CONFLICT ("userId") DO UPDATE SET "rulesVersion" = EXCLUDED."rulesVersion", "acceptedAt" = now()
     `;
     return count === 1;

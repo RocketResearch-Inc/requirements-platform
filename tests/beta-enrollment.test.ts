@@ -127,6 +127,7 @@ test("only current, account-bound acknowledgment unlocks reads and writes, and r
   };
   db.$executeRaw = async (query: TemplateStringsArray, ...args: string[]) => {
     assert.match(query.join("?"), /NOT EXISTS .*"BetaRemoval"/);
+    assert.match(query.join("?"), /FOR SHARE/);
     assert.deepEqual(args, [BETA_TERMS_VERSION, "member", "member"]);
     enrolledVersion = args[0];
     writes++;
@@ -173,4 +174,39 @@ test("only current, account-bound acknowledgment unlocks reads and writes, and r
   assert.equal(await fake.adapter.getSessionAndUser("reqcore-beta-v1-fixture"), null);
   assert.equal(await auth.enrollBeta("member", data), false);
   assert.equal(writes, 1);
+});
+
+test("self-enrollment creates an unverified identity and binds pending invitations atomically", async t => {
+  const prev = process.env.AUTH_SECRET;
+  t.after(() => { if (prev === undefined) delete process.env.AUTH_SECRET; else process.env.AUTH_SECRET = prev; });
+  process.env.AUTH_SECRET = "synthetic-only-".repeat(3);
+  const events: string[] = [];
+  const email = "before@example.invalid";
+  db.$transaction = async (fn: Function, opts: {isolationLevel: string}) => {
+    assert.equal(opts.isolationLevel, "ReadCommitted");
+    return fn({
+      async $queryRaw(sql: TemplateStringsArray, tag: string) {
+        assert.match(sql.join("?"), /pg_advisory_xact_lock/);
+        assert.match(tag, /^[0-9a-f]{64}$/);
+        events.push("lock");
+      },
+      user: { async create({data}: {data: Record<string, unknown>}) {
+        assert.equal(data.email, email);
+        assert.equal(data.emailVerified, null);
+        assert.equal(data.id, undefined);
+        events.push("create");
+        return {...data, id:"synthetic-id"};
+      }},
+      async $executeRaw(sql: TemplateStringsArray, id:string, tag:string) {
+        assert.equal(id, "synthetic-id");
+        assert.match(tag, /^[0-9a-f]{64}$/);
+        assert.match(sql.join("?"), /FOR KEY SHARE/);
+        assert.match(sql.join("?"), /ON CONFLICT \("inviteId"\) DO NOTHING/);
+        events.push("bind");
+      }
+    });
+  };
+  const created = await fake.adapter.createUser({email, id:"ignored", emailVerified:new Date()});
+  assert.equal(created.id, "synthetic-id");
+  assert.deepEqual(events, ["lock","create","bind"]);
 });

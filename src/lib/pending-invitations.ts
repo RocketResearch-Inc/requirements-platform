@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { lockInviteAddress } from "./invitation-identity.ts";
 import { randomUUID } from "node:crypto";
 import { db } from "./db.ts";
 import { betaEnrollmentVersion } from "./beta-access.ts";
@@ -44,8 +45,19 @@ export async function issueInvitation(owner: Actor, projectId: string, input: Re
   const codeHash = invitationDigest(code)!;
   return db.$transaction(async tx => {
     if (!await lockProject(tx, projectId, owner.id)) return null;
+    // The response and issuer listing never disclose recipient membership.
+    await lockInviteAddress(tx, addressTag);
+    const recipients = await tx.$queryRaw<Array<{id: string}>>`
+      SELECT id FROM "User" WHERE lower(trim(email))=lower(trim(${email}::text))
+      ORDER BY id LIMIT 2 FOR SHARE
+    `;
+    // Match the lock ordering used for acceptance. If removal already
+    // began, the following statement observes its committed marker.
+    const ids = recipients.length === 1 ? [owner.id, recipients[0].id].sort() : [owner.id];
+    for (const id of ids) {
+      await tx.$queryRaw`SELECT 1 AS locked FROM reqcore_lock_beta_removal(${id}::text)`;
+    }
     if (await member(tx, owner.id, version) !== owner.email.trim().toLowerCase()) return null;
-    // No recipient lookup. Reissuing invalidates the previously pending code.
     const retired = await tx.$queryRaw<Array<{ id: string }>>`
       DELETE FROM "PendingProjectInvite" WHERE "projectId"=${projectId}
       AND ("addressTag"=${addressTag} OR "claimUntil" <= clock_timestamp()) RETURNING id
@@ -62,6 +74,13 @@ export async function issueInvitation(owner: Actor, projectId: string, input: Re
       VALUES (${id},${projectId},${owner.id},${addressTag},${codeHash},${days}::integer,now()+interval '72 hours')
       RETURNING "createdAt","claimUntil"
     `;
+    if (recipients.length) {
+      // Bind once. Ambiguous or removed identities are permanently ineligible.
+      const recipient = recipients.length === 1 ? recipients[0].id : null;
+      await tx.$executeRaw`INSERT INTO "PendingInviteRecipient" ("inviteId","userId")
+        VALUES (${id}, CASE WHEN EXISTS (SELECT 1 FROM "BetaRemoval" WHERE "userId"=${recipient}::text)
+          THEN NULL ELSE ${recipient}::text END)`;
+    }
     return { code, id, ...pending, accessDays: days, retired: retired.map(row => row.id) };
   }, options);
 }
@@ -84,6 +103,7 @@ export async function useInvitation(actor: Actor, code: unknown, action: unknown
     const [valid] = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "PendingProjectInvite" WHERE id=${item.id} AND "codeHash"=${hash}
         AND "addressTag"=${tag} AND "claimUntil">clock_timestamp()
+        AND EXISTS (SELECT 1 FROM "PendingInviteRecipient" WHERE "inviteId"=${item.id} AND "userId"=${actor.id})
     `;
     if (!valid) return null;
     if (action === "inspect") {
