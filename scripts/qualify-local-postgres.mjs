@@ -564,10 +564,41 @@ export async function withLocalPostgres(binaryDirectory, callback) {
     }
     for (const migration of migrations) {
       assert.match(migration, /^\d{14}_[a-z0-9_]+$/);
+      if (migration === "20261221223000_recipient_lifecycle") {
+        stage = "seed a pre-upgrade pending code";
+        await first.run(`
+          INSERT INTO "User" (id,email,"updatedAt") VALUES ('legacy-owner','legacy@example.invalid',now());
+          INSERT INTO "Project" (id,slug,"authorId",title,description,deliverable,"updatedAt")
+            VALUES ('legacy-project','legacy-project','legacy-owner','legacy','test','test',now());
+          INSERT INTO "PendingProjectInvite" (id,"projectId","createdById","addressTag","codeHash","accessDays","claimUntil")
+            VALUES ('legacy-code','legacy-project','legacy-owner','legacy','synthetic',1,now()+interval '1 hour');
+        `);
+      }
       stage = `apply migration ${migration}`;
       await first.run(await readFile(join(migrationRoot, migration, "migration.sql"), "utf8"));
       console.log(`PASS ${stage}`);
     }
+    stage = "verify old code retirement and reject unsafe identity maintenance";
+    assert.deepEqual(await first.run(`
+      SELECT "userId" IS NULL FROM "PendingInviteRecipient" WHERE "inviteId"='legacy-code';
+      INSERT INTO "PendingInviteRecipient" ("inviteId","userId") VALUES ('legacy-code','legacy-owner')
+        ON CONFLICT ("inviteId") DO NOTHING;
+      SELECT "userId" IS NULL FROM "PendingInviteRecipient" WHERE "inviteId"='legacy-code';
+      BEGIN ISOLATION LEVEL REPEATABLE READ;
+      DO $guard$
+      BEGIN
+        UPDATE "User" SET email='changed@example.invalid' WHERE id='legacy-owner';
+        RAISE EXCEPTION 'Unexpected email reset';
+      EXCEPTION WHEN SQLSTATE '25000' THEN
+        IF SQLERRM <> 'Identity changes require read committed isolation' THEN RAISE; END IF;
+      END;
+      $guard$;
+      ROLLBACK;
+      DELETE FROM "Project" WHERE id='legacy-project';
+      DELETE FROM "User" WHERE id='legacy-owner';
+      SELECT count(*) FROM "PendingInviteRecipient";
+    `), ["t","t","0"]);
+    console.log("PASS prior pending code retirement and isolation guard");
     stage = "run checks against the disposable database";
     return await callback({ first, second, socket, port: socketPort, role, root });
   } catch (cause) {

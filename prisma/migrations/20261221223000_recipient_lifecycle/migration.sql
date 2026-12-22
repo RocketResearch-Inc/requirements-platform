@@ -12,6 +12,9 @@ INSERT INTO "PendingInviteRecipient" ("inviteId") SELECT id FROM "PendingProject
 CREATE FUNCTION reqcore_retire_recipient() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
   IF TG_TABLE_NAME = 'User' THEN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+      RAISE EXCEPTION 'Identity changes require read committed isolation' USING ERRCODE = '25000';
+    END IF;
     -- An UPDATE already holds the user row. Abort rather than wait in
     -- reverse order for a concurrent sign-in, removal or claim transaction.
     IF NOT pg_try_advisory_xact_lock(hashtext('reqcore.beta-removal.v1'), hashtext(OLD.id)) THEN
