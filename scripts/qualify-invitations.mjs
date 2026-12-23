@@ -24,7 +24,7 @@ async function main() {
         current_user::text AS role, inet_server_addr() IS NULL AS local`;
       assert.deepEqual(identity, { dir: root + "/data", socket, listeners: "", role, local: true });
       const { issueInvitation, useInvitation, retireInvitation, listOwnedShares } = await import("../src/lib/pending-invitations.ts");
-      const { registerInviteRecipient } = await import("../src/lib/invitation-identity.ts");
+      const { registerInviteRecipient, registerProviderUser } = await import("../src/lib/invitation-identity.ts");
       const { canAccessProject } = await import("../src/lib/entitlements.ts");
       const { loadConfig } = await import("../src/lib/config.ts");
       const config = loadConfig({ PLATFORM_MODE: "hosted", REQCORE_ACCESS_MODE: "self-enroll-beta" });
@@ -58,6 +58,31 @@ async function main() {
       assert.equal(await db.pendingProjectInvite.count({ where: { id: stale.id } }), 0);
       assert(before);
       assert.equal(await db.projectInvite.count(), 0);
+      // Force failure inside the real transaction after the callback. No row or
+      // binding may survive, and only the invitation path may bind a recipient.
+      const forged = { email: recipient.email, id: owner.id, emailVerified: new Date(), role: "ADMIN",
+        accountTier: "OFFICIAL", payoutsEnabled: true, showProBadge: false, passwordHash: "discard" };
+      for (const create of [registerProviderUser, registerInviteRecipient]) {
+        const abort = new Error("fixture rollback");
+        const rollback = {
+          $transaction: (fn, opts) => db.$transaction(async tx => {
+            const user = await fn(tx);
+            assert.notEqual(user.id, owner.id);
+            assert.equal(user.emailVerified, null);
+            assert.equal(user.role, "USER");
+            assert.equal(user.accountTier, "FREE");
+            assert.equal(user.payoutsEnabled, false);
+            assert.equal(user.showProBadge, true);
+            assert.equal((await tx.user.findUniqueOrThrow({ where: {id: user.id} })).passwordHash, null);
+            const binding = await tx.pendingInviteRecipient.findUnique({ where: {inviteId: before.id} });
+            assert.equal(binding?.userId, create === registerInviteRecipient ? user.id : undefined);
+            throw abort;
+          }, opts),
+        };
+        await assert.rejects(create(rollback, forged), error => error === abort);
+        assert.equal(await db.user.count({ where: {email: recipient.email} }), 0);
+        assert.equal(await db.pendingInviteRecipient.count({ where: {inviteId: before.id} }), 0);
+      }
       // A code sent before signup binds exactly once, even before verification.
       const registered = await registerInviteRecipient(db, {email:recipient.email});
       assert.equal(registered.emailVerified,null);

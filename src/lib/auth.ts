@@ -12,7 +12,7 @@
 
 import { acceptedBetaRules, betaEnrollmentVersion, betaState } from "./beta-access.ts";
 import NextAuth, { AuthError } from "next-auth";
-import { registerInviteRecipient } from "./invitation-identity.ts";
+import { registerInviteRecipient, registerProviderUser } from "./invitation-identity.ts";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import Google from "next-auth/providers/google";
 import GitHub from "next-auth/providers/github";
@@ -124,7 +124,7 @@ const basePrismaAdapter = PrismaAdapter(db);
 const tokenMinimizingAdapter: Adapter = {
   ...basePrismaAdapter,
   async createUser(user) {
-    if (!getConfig().selfEnrollBeta) return basePrismaAdapter.createUser!(user);
+    if (!getConfig().selfEnrollBeta) return registerProviderUser(db, user);
     return registerInviteRecipient(db, user);
   },
   async getSessionAndUser(sessionToken) {

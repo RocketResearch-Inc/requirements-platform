@@ -177,6 +177,8 @@ test("only current, account-bound acknowledgment unlocks reads and writes, and r
 });
 
 test("self-enrollment creates an unverified identity and binds pending invitations atomically", async t => {
+  const previousTx = db.$transaction;
+  t.after(() => { db.$transaction = previousTx; });
   const prev = process.env.AUTH_SECRET;
   t.after(() => { if (prev === undefined) delete process.env.AUTH_SECRET; else process.env.AUTH_SECRET = prev; });
   process.env.AUTH_SECRET = "synthetic-only-".repeat(3);
@@ -185,18 +187,24 @@ test("self-enrollment creates an unverified identity and binds pending invitatio
   db.$transaction = async (fn: Function, opts: {isolationLevel: string}) => {
     assert.equal(opts.isolationLevel, "ReadCommitted");
     return fn({
-      async $queryRaw(sql: TemplateStringsArray, tag: string) {
-        assert.match(sql.join("?"), /pg_advisory_xact_lock/);
-        assert.match(tag, /^[0-9a-f]{64}$/);
-        events.push("lock");
-      },
-      user: { async create({data}: {data: Record<string, unknown>}) {
-        assert.equal(data.email, email);
-        assert.equal(data.emailVerified, null);
-        assert.equal(data.id, undefined);
+      async $queryRaw(sql: TemplateStringsArray, ...args: unknown[]) {
+        if (events.length === 0) {
+          assert.match(sql.join("?"), /pg_advisory_xact_lock/);
+          assert.match(String(args[0]), /^[0-9a-f]{64}$/);
+          events.push("lock");
+          return [];
+        }
+        const insert = sql.join("?").split("RETURNING")[0].trim();
+        assert.match(insert, /^INSERT INTO "User" \("id", "email", "emailVerified", "name", "image", "createdAt", "updatedAt"\)/);
+        assert.match(insert, /VALUES \(pg_catalog.gen_random_uuid\(\)::text, \?, NULL,/);
+        assert.deepEqual(args, [email, null, null]);
+        // The server assigns the ID, NULL is literal, and only the profile is bound.
+        assert.equal(args[0], email);
+        assert(!args.includes("ignored"));
         events.push("create");
-        return {...data, id:"synthetic-id"};
-      }},
+        return [{email, emailVerified:null, id:"synthetic-id", role:"USER", accountTier:"FREE",
+          payoutsEnabled:false, showProBadge:true}];
+      },
       async $executeRaw(sql: TemplateStringsArray, id:string, tag:string) {
         assert.equal(id, "synthetic-id");
         assert.match(tag, /^[0-9a-f]{64}$/);
@@ -209,4 +217,26 @@ test("self-enrollment creates an unverified identity and binds pending invitatio
   const created = await fake.adapter.createUser({email, id:"ignored", emailVerified:new Date()});
   assert.equal(created.id, "synthetic-id");
   assert.deepEqual(events, ["lock","create","bind"]);
+});
+
+test("ordinary provider registration discards overrides without invitation access", async t => {
+  const prior = fake.config, transaction = db.$transaction;
+  t.after(() => { fake.config = prior; db.$transaction = transaction; });
+  fake.config = { ...prior, selfEnrollBeta:false };
+  const email = "ordinary@example.invalid";
+  let calls = 0;
+  db.$transaction = async (fn: Function) => fn({
+    async $queryRaw(sql: TemplateStringsArray, ...args: unknown[]) {
+      calls++;
+      assert.match(sql.join("?"), /INSERT INTO "User"/);
+      assert.deepEqual(args, [email, "Ordinary", null]);
+      return [{id:"assigned", email, emailVerified:null, role:"USER", accountTier:"FREE",
+        payoutsEnabled:false, showProBadge:true, name:"Ordinary", image:null}];
+    }
+  });
+  const result = await fake.adapter.createUser({id:"ignored",email,name:"Ordinary",role:"ADMIN",
+    emailVerified:new Date(),payoutsEnabled:true,accountTier:"OFFICIAL",showProBadge:false});
+  assert.equal(result.id,"assigned");
+  assert.equal(result.emailVerified,null);
+  assert.equal(calls,1);
 });
