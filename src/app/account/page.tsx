@@ -300,9 +300,9 @@ export default async function AccountPage({ searchParams }: {
           <p className="max-w-2xl text-xs leading-relaxed text-slate-400">
             Every account holder can create both public and private projects, vote on public projects, and propose
             solutions.
-            {officialCanOfferPrice
-              ? " Your Official account can attach simulated rewards. No real payments or payouts are available."
-              : " Live rewards and payouts are disabled."}
+            {officialCanOfferPrice && config.billingProvider === "mock"
+              ? " Local mock billing is active — no real payments or payouts are transferred."
+              : " Service pledges and any project sponsorships are coordinated directly off-platform."}
           </p>
         </div>
 

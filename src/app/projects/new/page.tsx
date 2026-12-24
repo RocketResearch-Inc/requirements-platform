@@ -27,10 +27,7 @@ export default async function NewProjectPage() {
         </h1>
         <p className="mt-2 text-sm text-slate-400">
           Projects are public by default so the community can upvote shared needs, and privacy settings are available
-          to every account holder.
-          {billingEnabled
-            ? " Only Official Accounts can offer simulated rewards. No money changes hands."
-            : ""}
+          to every account holder. Any service pledges or project sponsorships are coordinated directly off-platform.
         </p>
       </div>
 
