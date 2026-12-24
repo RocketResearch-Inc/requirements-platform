@@ -2,7 +2,7 @@ import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { handleDeleteProjectImage, handleGetProjectImage } from "@/lib/image-route-handlers";
-import { createLocalFileImageStore } from "@/lib/image-storage";
+import { createConfiguredImageStore } from "@/lib/image-storage";
 import type { ImageProjectContext, ProjectImageRepository } from "@/lib/images-service";
 
 export const runtime = "nodejs";
@@ -50,7 +50,7 @@ export async function GET(request: Request, context: RouteContext) {
     getUser: getCurrentEntitlementUser,
     loadProject: loadImageProject,
     repo: prismaImageRepo,
-    store: createLocalFileImageStore(config.uploadStorageDir),
+    store: createConfiguredImageStore(config),
   });
 }
 
@@ -62,6 +62,6 @@ export async function DELETE(request: Request, context: RouteContext) {
     getUser: getCurrentEntitlementUser,
     loadProject: loadImageProject,
     repo: prismaImageRepo,
-    store: createLocalFileImageStore(config.uploadStorageDir),
+    store: createConfiguredImageStore(config),
   });
 }

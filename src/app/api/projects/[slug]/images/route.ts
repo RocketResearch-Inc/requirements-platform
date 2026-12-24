@@ -2,7 +2,7 @@ import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { handlePostProjectImage } from "@/lib/image-route-handlers";
-import { createLocalFileImageStore } from "@/lib/image-storage";
+import { createConfiguredImageStore } from "@/lib/image-storage";
 import type { ImageProjectContext, ProjectImageRepository } from "@/lib/images-service";
 
 export const runtime = "nodejs";
@@ -50,6 +50,6 @@ export async function POST(request: Request, context: RouteContext) {
     getUser: getCurrentEntitlementUser,
     loadProject: loadImageProject,
     repo: prismaUploadImageRepo,
-    store: createLocalFileImageStore(config.uploadStorageDir),
+    store: createConfiguredImageStore(config),
   });
 }

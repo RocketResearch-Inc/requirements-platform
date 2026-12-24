@@ -36,7 +36,7 @@ import { filterVisibleSolutionsForViewer, type SolutionStatus } from "./solution
 import { ConflictError } from "./errors.ts";
 
 export type AbuseReportStatusValue = "OPEN" | "REVIEWED_DISMISSED" | "ACTION_TAKEN";
-export type ImplementedModerationAction = "DISMISS_REPORT" | "RECORD_ACTION";
+export type ImplementedModerationAction = "DISMISS_REPORT" | "RECORD_ACTION" | "HIDE_IMAGE";
 
 export interface AbuseReportRecord {
   id: string;
@@ -252,11 +252,11 @@ export async function executeAdminModerationAction(params: {
       error: detail,
     };
   }
-  if (rawAction !== "DISMISS_REPORT" && rawAction !== "RECORD_ACTION") {
+  if (rawAction !== "DISMISS_REPORT" && rawAction !== "RECORD_ACTION" && rawAction !== "HIDE_IMAGE") {
     return {
       ok: false,
       statusCode: 400,
-      error: 'Moderation action must be "DISMISS_REPORT" or "RECORD_ACTION".',
+      error: 'Moderation action must be "DISMISS_REPORT", "RECORD_ACTION", or "HIDE_IMAGE".',
     };
   }
 
@@ -275,6 +275,13 @@ export async function executeAdminModerationAction(params: {
   }
   if (existing.status !== "OPEN") {
     return { ok: false, statusCode: 409, error: "This report has already been resolved." };
+  }
+  if (rawAction === "HIDE_IMAGE" && existing.targetType !== "IMAGE") {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Moderation action "HIDE_IMAGE" is only valid for IMAGE reports.',
+    };
   }
 
   const applied = await params.repo.applyModerationAction({

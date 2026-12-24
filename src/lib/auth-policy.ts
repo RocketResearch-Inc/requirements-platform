@@ -15,11 +15,15 @@ export function newBetaSessionToken(): string {
 }
 
 export function sessionMatchesAccessMode(
-  value: string, config: Pick<PlatformConfig, "restrictedBeta" | "enabledSsoProviders" | "allowReadOnlyPreview">,
+  value: string,
+  config: Pick<PlatformConfig, "restrictedBeta" | "enabledSsoProviders" | "allowReadOnlyPreview"> & {
+    emailAuthEnabled?: boolean;
+  },
 ): boolean {
   if (config.allowReadOnlyPreview) return false;
   const betaToken = value.startsWith(BETA_SESSION_PREFIX);
-  return config.restrictedBeta ? betaToken && config.enabledSsoProviders.includes("google") : !betaToken;
+  const hasInteractiveAuth = config.enabledSsoProviders.length > 0 || Boolean(config.emailAuthEnabled);
+  return config.restrictedBeta ? betaToken && hasInteractiveAuth : !betaToken;
 }
 
 export interface SignInPolicyInput {
@@ -208,7 +212,12 @@ export function evaluateSignInPolicy(
   input: SignInPolicyInput,
   config: PlatformConfig,
 ): SignInPolicyResult {
-  if (config.allowReadOnlyPreview || (config.restrictedBeta && input.provider !== "google")) {
+  if (
+    config.allowReadOnlyPreview ||
+    (config.restrictedBeta &&
+      ((input.provider !== "google" && input.provider !== "github") ||
+        !config.enabledSsoProviders.includes(input.provider)))
+  ) {
     return { allowed: false, reason: "Sign-in is unavailable for this provider." };
   }
   const email = normalizeSignInEmail(input.email);

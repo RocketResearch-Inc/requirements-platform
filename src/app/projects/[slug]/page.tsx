@@ -73,6 +73,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         },
       },
       images: {
+        where: { hiddenAt: null },
         orderBy: { order: "asc" },
         select: { id: true, altText: true, mimeType: true, byteSize: true },
       },

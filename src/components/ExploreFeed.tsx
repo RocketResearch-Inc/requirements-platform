@@ -68,6 +68,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             select: { solutions: true, servicePledges: true, stars: true, images: true },
           },
           images: {
+            where: { hiddenAt: null },
             orderBy: { order: "asc" },
             take: 1,
             select: { id: true, altText: true },

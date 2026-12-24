@@ -128,7 +128,10 @@ export function canFeatureProject(
   return project.status === "OPEN" || project.status === "EVALUATING";
 }
 
-export function isEmailAllowedForInstance(email: string, config: PlatformConfig): boolean {
+export function isEmailAllowedForInstance(
+  email: string,
+  config: Pick<PlatformConfig, "allowedEmailDomains" | "restrictedBeta" | "selfEnrollBeta" | "betaAllowedEmails">,
+): boolean {
   if (config.restrictedBeta && !config.selfEnrollBeta && !config.betaAllowedEmails?.includes(email.trim().toLowerCase())) return false;
   if (config.allowedEmailDomains.length === 0) return true;
   const parts = email.trim().toLowerCase().split("@");

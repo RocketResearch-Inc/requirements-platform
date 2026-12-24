@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { EmailAuthForm } from "@/components/EmailAuthForm";
 import { betaEnrollmentVersion } from "@/lib/beta-access";
 import { pendingBetaUserId, enrollBeta, getCurrentEntitlementUser, signIn, signOut } from "@/lib/auth";
 import { getConfig, type SsoProviderId } from "@/lib/config";
@@ -20,7 +21,14 @@ const PROVIDER_ARIA_LABELS: Record<Exclude<SsoProviderId, "dev-credentials">, st
 };
 
 interface SignInPageProps {
-  searchParams: Promise<{ returnTo?: string | string[]; draft?: string; resume?: string; error?: string | string[] }>;
+  searchParams: Promise<{
+    returnTo?: string | string[];
+    draft?: string;
+    resume?: string;
+    error?: string | string[];
+    verified?: string | string[];
+    resetToken?: string | string[];
+  }>;
 }
 
 export default async function SignInPage({ searchParams }: SignInPageProps) {
@@ -52,8 +60,21 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
 
       {config.restrictedBeta && version && (
         <p className="mt-3 text-sm text-sky-200">
-          {config.selfEnrollBeta ? `Join ${config.appName} with a verified Google account.` : "Restricted beta. Use your invited Google email."}
+          {config.selfEnrollBeta
+            ? `Join ${config.appName} with a verified account (Google, GitHub, or email).`
+            : "Restricted beta. Use your invited verified account."}
           {" "}Adults 18+ only. Sign in only if you meet this requirement.
+        </p>
+      )}
+
+      {params.verified === "1" && (
+        <p role="status" className="mt-4 rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200">
+          Your email address is verified. Sign in below to continue.
+        </p>
+      )}
+      {params.verified === "invalid" && (
+        <p role="alert" className="mt-4 rounded-lg border border-rose-400/35 bg-rose-400/10 px-3 py-2 text-xs text-rose-200">
+          That verification link is invalid or expired. Register again to request a fresh link.
         </p>
       )}
 
@@ -164,7 +185,14 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
           </form>
         ))}
 
-        {oauthProviders.length === 0 && !pending && !localExamples && version && (
+        {config.emailAuthEnabled && !pending && !user && (!config.restrictedBeta || Boolean(version)) && (
+          <EmailAuthForm
+            returnTo={providerReturn}
+            initialResetToken={typeof params.resetToken === "string" ? params.resetToken : null}
+          />
+        )}
+
+        {oauthProviders.length === 0 && !config.emailAuthEnabled && !pending && !localExamples && version && (
           <div className="rounded-lg border border-slate-800 bg-[#0d111a] p-4 text-xs leading-relaxed text-slate-400">
             {config.allowReadOnlyPreview && !config.authDevLogin ? (
               <>

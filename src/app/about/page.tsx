@@ -9,7 +9,7 @@ export default function AboutPage() {
       <p>Describe a need, break it into requirements and compare solutions. Members can vote on public projects,
         discuss proposals and invite people to private projects.</p>
       {config.selfEnrollBeta && (
-        <p>The beta is for adults. Google sign-in verifies your email and identifies your account.
+        <p>The beta is for adults aged 18 and over. Sign in with a verified Google, GitHub, or email account.
           Signing in can create a profile and a session before you decide to join.
           Anyone who joins can see public projects. Keep sensitive information out of all projects.</p>
       )}

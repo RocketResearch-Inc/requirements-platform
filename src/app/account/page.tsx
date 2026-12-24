@@ -44,7 +44,7 @@ async function enrolledShares(userId: string, email: string | null, page: number
 }
 
 export default async function AccountPage({ searchParams }: {
-  searchParams: Promise<{ sharedPage?: string | string[] }>;
+  searchParams: Promise<{ sharedPage?: string | string[]; checkout?: string | string[] }>;
 }) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
@@ -53,12 +53,14 @@ export default async function AccountPage({ searchParams }: {
     redirect("/signin?returnTo=/account");
   }
 
-  const { sharedPage } = await searchParams;
+  const { sharedPage, checkout } = await searchParams;
+  const checkoutStatus =
+    checkout === "returned" || checkout === "cancelled" ? checkout : null;
   const page = config.selfEnrollBeta && typeof sharedPage === "string" && /^[1-9][0-9]{0,5}$/.test(sharedPage)
     ? Number(sharedPage) : 1;
   const normalizedEmail = user.email?.trim().toLowerCase() ?? null;
 
-  const [myProjects, candidateInvites, mySolutions, myStars, myPledges, publicAcceptedCount, mySavedFilters, pinOptions] =
+  const [myProjects, candidateInvites, mySolutions, myStars, myPledges, publicAcceptedCount, mySavedFilters, pinOptions, billingAccount] =
     await Promise.all([
     db.project.findMany({
       where: { authorId: user.id },
@@ -201,6 +203,12 @@ export default async function AccountPage({ searchParams }: {
           orderBy: { updatedAt: "desc" },
         })
       : Promise.resolve([]),
+    config.proBillingEnabled && db.user
+      ? db.user.findUnique({
+          where: { id: user.id },
+          select: { stripeCustomerId: true },
+        })
+      : Promise.resolve(null),
   ]);
 
   const moreShares = config.selfEnrollBeta && candidateInvites.length > sharesPerPage;
@@ -339,6 +347,10 @@ export default async function AccountPage({ searchParams }: {
         }))}
         pinnableSolutions={pinnablePublicAcceptedSolutions}
         rewardsEnabled={isHosted && config.billingProvider === "mock"}
+        proBillingEnabled={config.proBillingEnabled}
+        proAnnualPriceLabel={config.proAnnualPriceLabel}
+        hasStripeCustomer={Boolean(billingAccount?.stripeCustomerId)}
+        checkoutStatus={checkoutStatus}
       />
 
       <section className="space-y-3">

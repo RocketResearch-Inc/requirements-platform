@@ -5,7 +5,7 @@ import { buildProposalDeepLink } from "@/lib/account-summary";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Bookmark, Download, Pin, Sparkles, Trash2 } from "lucide-react";
+import { Bookmark, CreditCard, Download, ExternalLink, Pin, Sparkles, Trash2 } from "lucide-react";
 
 export interface SavedFilterView {
   id: string;
@@ -31,6 +31,10 @@ interface ProMembershipPanelProps {
   initialFilters: SavedFilterView[];
   pinnableSolutions: PinnableAcceptedSolutionView[];
   rewardsEnabled: boolean;
+  proBillingEnabled?: boolean;
+  proAnnualPriceLabel?: string;
+  hasStripeCustomer?: boolean;
+  checkoutStatus?: "returned" | "cancelled" | null;
 }
 
 export function ProMembershipPanel({
@@ -41,6 +45,10 @@ export function ProMembershipPanel({
   initialFilters,
   pinnableSolutions,
   rewardsEnabled,
+  proBillingEnabled = false,
+  proAnnualPriceLabel = "$10/year",
+  hasStripeCustomer = false,
+  checkoutStatus = null,
 }: ProMembershipPanelProps) {
   const router = useRouter();
   const [filters, setFilters] = useState<SavedFilterView[]>(initialFilters);
@@ -51,8 +59,52 @@ export function ProMembershipPanel({
   const [showProBadge, setShowProBadge] = useState(initialShowProBadge);
   const [pinnedId, setPinnedId] = useState<string>(initialPinnedId ?? "");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    checkoutStatus === "returned"
+      ? "Returned from Stripe Checkout. Pro Membership utilities activate automatically once Stripe confirms your payment."
+      : checkoutStatus === "cancelled"
+        ? "Stripe Checkout was cancelled. No charge was made."
+        : null,
+  );
   const [error, setError] = useState<string | null>(null);
+
+  async function handleStartProCheckout() {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/billing/checkout", { method: "POST" });
+      const json = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+      if (!res.ok || !json.checkoutUrl) {
+        setError(json.error ?? "Could not start Stripe Checkout.");
+        return;
+      }
+      window.location.assign(json.checkoutUrl);
+    } catch {
+      setError("Network error starting Stripe Checkout.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleOpenBillingPortal() {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/billing/portal", { method: "POST" });
+      const json = (await res.json().catch(() => ({}))) as { portalUrl?: string; error?: string };
+      if (!res.ok || !json.portalUrl) {
+        setError(json.error ?? "Could not open Stripe Customer Portal.");
+        return;
+      }
+      window.location.assign(json.portalUrl);
+    } catch {
+      setError("Network error opening Stripe Customer Portal.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleCreateFilter(e: React.FormEvent) {
     e.preventDefault();
@@ -190,15 +242,29 @@ export function ProMembershipPanel({
           </p>
         </div>
 
-        {isProActive && (
-          <a
-            href="/api/account/watchlist/export"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:border-sky-400/50"
-          >
-            <Download size={14} aria-hidden="true" />
-            Export Watchlist JSON
-          </a>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {proBillingEnabled && hasStripeCustomer && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleOpenBillingPortal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:border-sky-400/50 disabled:opacity-60"
+            >
+              <CreditCard size={14} aria-hidden="true" />
+              Manage Billing
+              <ExternalLink size={12} aria-hidden="true" />
+            </button>
+          )}
+          {isProActive && (
+            <a
+              href="/api/account/watchlist/export"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:border-sky-400/50"
+            >
+              <Download size={14} aria-hidden="true" />
+              Export Watchlist JSON
+            </a>
+          )}
+        </div>
       </div>
 
       {notice && (
@@ -214,10 +280,27 @@ export function ProMembershipPanel({
 
       {!isProActive ? (
         <div className="space-y-3 rounded-xl border border-dashed border-slate-700 bg-[#0d111a] p-4 text-xs text-slate-300">
-          <div className="font-semibold text-slate-100">Pro features</div>
-          <p className="leading-relaxed text-slate-400">
-            These tools require an active Pro or Official membership. This site does not accept payments.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-semibold text-slate-100">Pro Membership ({proAnnualPriceLabel})</div>
+              <p className="mt-0.5 leading-relaxed text-slate-400">
+                {proBillingEnabled
+                  ? "Optional supporter membership billed securely via Stripe. Cancel anytime in the Customer Portal. Core participation stays free with equal 1-account = 1-vote ranking."
+                  : "These tools require an active Pro or Official membership. Live billing is currently disabled on this deployment."}
+              </p>
+            </div>
+            {proBillingEnabled && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleStartProCheckout}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:brightness-105 disabled:opacity-60"
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                Upgrade to Pro ({proAnnualPriceLabel})
+              </button>
+            )}
+          </div>
           <ul className="grid gap-2 pt-1 text-slate-300 sm:grid-cols-2">
             <li className="rounded-lg border border-slate-800 bg-[#111725] p-3">
               <strong className="block text-slate-100">Saved Multi-Tag Feed Filters</strong>

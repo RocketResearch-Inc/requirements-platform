@@ -1,0 +1,207 @@
+/**
+ * Pro Membership Stripe Checkout & Customer Portal service.
+ *
+ * Security & Product Guarantees:
+ * - Pure, injectable gateway/repository interfaces for complete offline unit testing.
+ * - Redirect URLs (`?checkout=returned`) are NEVER proof of payment; only verified
+ *   Stripe webhook events (`POST /api/webhooks/stripe`) mutate Subscription / User tier.
+ * - Attaches `{ userId, tier: "PRO" }` metadata on BOTH Checkout Session and
+ *   `subscription_data` so every lifecycle webhook binds cleanly to the paying account.
+ * - Keeps multi-party project bounty / Connect payouts out of scope here.
+ */
+
+import type { PlatformConfig } from "../config.ts";
+import type { EntitlementUser } from "../entitlements.ts";
+
+export interface ProBillingUserRecord {
+  id: string;
+  email: string | null;
+  stripeCustomerId: string | null;
+}
+
+export interface ProBillingRepository {
+  findBillingUser(userId: string): Promise<ProBillingUserRecord | null>;
+  saveStripeCustomerId(userId: string, stripeCustomerId: string): Promise<void>;
+}
+
+export interface ProStripeGateway {
+  createCustomer(params: { email: string; userId: string }): Promise<{ customerId: string }>;
+  createProCheckoutSession(params: {
+    customerId: string;
+    priceId: string;
+    userId: string;
+    successUrl: string;
+    cancelUrl: string;
+  }): Promise<{ sessionId: string; url: string | null }>;
+  createBillingPortalSession(params: {
+    customerId: string;
+    returnUrl: string;
+  }): Promise<{ url: string }>;
+}
+
+export type CreateProCheckoutOutcome =
+  | { ok: true; statusCode: 200; checkoutUrl: string; sessionId: string }
+  | { ok: false; statusCode: 400 | 401 | 502 | 503; error: string };
+
+export type CreateProPortalOutcome =
+  | { ok: true; statusCode: 200; portalUrl: string }
+  | { ok: false; statusCode: 400 | 401 | 502 | 503; error: string };
+
+export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
+  let clientPromise: Promise<import("stripe").default> | null = null;
+  async function getClient() {
+    if (!clientPromise) {
+      clientPromise = import("stripe").then(({ default: Stripe }) => new Stripe(secretKey));
+    }
+    return clientPromise;
+  }
+
+  return {
+    async createCustomer({ email, userId }) {
+      const stripe = await getClient();
+      const customer = await stripe.customers.create({
+        email,
+        metadata: { userId },
+      });
+      return { customerId: customer.id };
+    },
+
+    async createProCheckoutSession({ customerId, priceId, userId, successUrl, cancelUrl }) {
+      const stripe = await getClient();
+      const session = await stripe.checkout.sessions.create({
+        mode: "subscription",
+        customer: customerId,
+        line_items: [{ price: priceId, quantity: 1 }],
+        allow_promotion_codes: true,
+        metadata: { userId, tier: "PRO" },
+        subscription_data: {
+          metadata: { userId, tier: "PRO" },
+        },
+        success_url: successUrl,
+        cancel_url: cancelUrl,
+      });
+      return { sessionId: session.id, url: session.url ?? null };
+    },
+
+    async createBillingPortalSession({ customerId, returnUrl }) {
+      const stripe = await getClient();
+      const portal = await stripe.billingPortal.sessions.create({
+        customer: customerId,
+        return_url: returnUrl,
+      });
+      return { url: portal.url };
+    },
+  };
+}
+
+export async function startProCheckout(params: {
+  user: EntitlementUser | null;
+  config: Pick<PlatformConfig, "proBillingEnabled" | "appUrl">;
+  proPriceId: string | undefined;
+  repo: ProBillingRepository;
+  gateway: ProStripeGateway;
+}): Promise<CreateProCheckoutOutcome> {
+  if (!params.user) {
+    return { ok: false, statusCode: 401, error: "Sign in to upgrade to Pro Membership." };
+  }
+  const priceId = params.proPriceId?.trim();
+  if (!params.config.proBillingEnabled || !priceId) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Live Pro Membership checkout is not enabled on this deployment.",
+    };
+  }
+
+  const record = await params.repo.findBillingUser(params.user.id);
+  const email = record?.email?.trim() || params.user.email?.trim() || "";
+  if (!record || !email) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "A verified account email address is required before starting checkout.",
+    };
+  }
+
+  try {
+    let customerId = record.stripeCustomerId?.trim() || "";
+    if (!customerId) {
+      const created = await params.gateway.createCustomer({ email, userId: record.id });
+      customerId = created.customerId;
+      await params.repo.saveStripeCustomerId(record.id, customerId);
+    }
+
+    const session = await params.gateway.createProCheckoutSession({
+      customerId,
+      priceId,
+      userId: record.id,
+      successUrl: `${params.config.appUrl}/account?checkout=returned`,
+      cancelUrl: `${params.config.appUrl}/account?checkout=cancelled`,
+    });
+
+    if (!session.url) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: "Stripe Checkout did not return a redirect URL.",
+      };
+    }
+
+    return {
+      ok: true,
+      statusCode: 200,
+      checkoutUrl: session.url,
+      sessionId: session.sessionId,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Stripe checkout failed.";
+    return {
+      ok: false,
+      statusCode: 502,
+      error: `Unable to start Stripe Checkout: ${message}`,
+    };
+  }
+}
+
+export async function startProBillingPortal(params: {
+  user: EntitlementUser | null;
+  config: Pick<PlatformConfig, "proBillingEnabled" | "appUrl">;
+  repo: Pick<ProBillingRepository, "findBillingUser">;
+  gateway: Pick<ProStripeGateway, "createBillingPortalSession">;
+}): Promise<CreateProPortalOutcome> {
+  if (!params.user) {
+    return { ok: false, statusCode: 401, error: "Sign in to manage your subscription." };
+  }
+  if (!params.config.proBillingEnabled) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Stripe Customer Portal is not enabled on this deployment.",
+    };
+  }
+
+  const record = await params.repo.findBillingUser(params.user.id);
+  const customerId = record?.stripeCustomerId?.trim() || "";
+  if (!customerId) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "No Stripe billing customer is linked to this account yet.",
+    };
+  }
+
+  try {
+    const portal = await params.gateway.createBillingPortalSession({
+      customerId,
+      returnUrl: `${params.config.appUrl}/account`,
+    });
+    return { ok: true, statusCode: 200, portalUrl: portal.url };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Stripe Customer Portal failed.";
+    return {
+      ok: false,
+      statusCode: 502,
+      error: `Unable to open Stripe Customer Portal: ${message}`,
+    };
+  }
+}

@@ -130,6 +130,7 @@ enum AbuseReportStatus {
 enum ModerationActionType {
   DISMISS_REPORT
   RECORD_ACTION
+  HIDE_IMAGE
 }
 
 // ---------------------------------------------------------------------------
@@ -497,15 +498,18 @@ model ServicePledge {
 // ---------------------------------------------------------------------------
 
 model ProjectImage {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   projectId    String
   uploadedById String
-  storageKey   String   @unique
+  storageKey   String    @unique
   mimeType     String
   byteSize     Int
   altText      String
-  order        Int      @default(0)
-  createdAt    DateTime @default(now())
+  order        Int       @default(0)
+  hiddenAt     DateTime?
+  hiddenById   String?
+  hiddenReason String?   @db.Text
+  createdAt    DateTime  @default(now())
 
   project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   uploadedBy User    @relation("ImageUploader", fields: [uploadedById], references: [id], onDelete: Cascade)

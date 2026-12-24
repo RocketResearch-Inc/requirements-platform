@@ -162,8 +162,8 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
             }
 
             // Serialize tier recomputation across this user's distinct subscriptions.
-            const lockedUser = await ptx.$queryRaw<Array<{ id: string }>>`
-              SELECT "id" FROM "User" WHERE "id" = ${targetUserId} FOR UPDATE
+            const lockedUser = await ptx.$queryRaw<Array<{ id: string; stripeCustomerId: string | null }>>`
+              SELECT "id", "stripeCustomerId" FROM "User" WHERE "id" = ${targetUserId} FOR UPDATE
             `;
             if (lockedUser.length === 0) {
               throw new WebhookBindingError(
@@ -171,6 +171,8 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
                 `Cannot reconcile subscription "${input.externalSubscriptionId}": no matching user found.`,
               );
             }
+            const shouldAttachCustomer =
+              Boolean(input.stripeCustomerId) && !lockedUser[0].stripeCustomerId;
 
             if (existing) {
               await ptx.subscription.update({
@@ -205,7 +207,10 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
             });
             await ptx.user.update({
               where: { id: targetUserId },
-              data: { accountTier: getEffectiveAccountTier(activeSubscriptions, input.processedAt) },
+              data: {
+                accountTier: getEffectiveAccountTier(activeSubscriptions, input.processedAt),
+                ...(shouldAttachCustomer ? { stripeCustomerId: input.stripeCustomerId } : {}),
+              },
             });
             return { applied: true };
           },

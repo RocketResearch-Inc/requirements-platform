@@ -163,16 +163,21 @@ const { handlers, auth, signIn: authSignIn, signOut } = NextAuth({
   providers: bootConfig.allowReadOnlyPreview ? [] : buildProviders(),
   events: {
     async signIn({ user, account, profile }) {
-      // Ensure Google-verified accounts have emailVerified persisted in Postgres so
-      // community voting (`canVoteOnProject`) works immediately after Google OAuth sign-in.
-      const verifiedEmail = account?.provider === "google" ? getVerifiedGoogleEmail(profile, user.email) : null;
+      // Ensure verified Google and GitHub accounts have emailVerified persisted in Postgres
+      // so community voting (`canVoteOnProject`) and beta enrollment work immediately.
+      const verifiedEmail =
+        account?.provider === "google"
+          ? getVerifiedGoogleEmail(profile, user.email)
+          : account?.provider === "github" && typeof user.email === "string" && user.email.trim().length > 0
+            ? user.email.trim().toLowerCase()
+            : null;
       if (verifiedEmail && user.id) {
         await db.user
           .updateMany({
             where: { id: user.id, email: { equals: verifiedEmail, mode: "insensitive" }, emailVerified: null },
             data: { emailVerified: new Date() },
           })
-          .catch(() => console.error("[auth][error] Google verification write failed"));
+          .catch(() => console.error("[auth][error] OAuth email verification write failed"));
       }
     },
   },

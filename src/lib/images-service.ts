@@ -35,6 +35,7 @@ export interface ProjectImageRecord {
   byteSize: number;
   altText: string;
   order: number;
+  hiddenAt?: Date | null;
   createdAt: Date;
 }
 
@@ -165,7 +166,7 @@ export function checkUploadImageAuthorization(params: {
     };
   }
 
-  if (!config.imageUploadsEnabled || config.restrictedBeta) {
+  if (!config.imageUploadsEnabled) {
     return { ok: false, statusCode: 403, error: "Image uploads are disabled." };
   }
   return { ok: true };
@@ -277,6 +278,11 @@ export async function readProjectImage(params: {
   if (!image || image.projectId !== project.id) {
     return { ok: false, statusCode: 404, error: "Image not found." };
   }
+  // Quarantined images stay preserved in storage for admin moderation evidence,
+  // but are hidden from non-admin viewers immediately.
+  if (image.hiddenAt && user?.role !== "ADMIN") {
+    return { ok: false, statusCode: 404, error: "Image not found." };
+  }
 
   const bytes = await store.read(image.storageKey);
   if (!bytes) {
@@ -339,6 +345,11 @@ export async function removeProjectImage(params: {
 
   const image = await repo.findById(imageId);
   if (!image || image.projectId !== project.id) {
+    return { ok: false, statusCode: 404, error: "Image not found." };
+  }
+  // Quarantined images stay preserved in storage for admin moderation evidence,
+  // but are hidden from non-admin viewers immediately.
+  if (image.hiddenAt && user?.role !== "ADMIN") {
     return { ok: false, statusCode: 404, error: "Image not found." };
   }
 

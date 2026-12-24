@@ -12,11 +12,13 @@ import type {
 const ACTION_LABELS: Record<ImplementedModerationAction, string> = {
   DISMISS_REPORT: "Dismiss flag",
   RECORD_ACTION: "Record completed action",
+  HIDE_IMAGE: "Hide image (quarantine)",
 };
 
 const AUDIT_ACTION_LABELS: Record<ImplementedModerationAction, string> = {
   DISMISS_REPORT: "Flag dismissed",
   RECORD_ACTION: "Completed action recorded",
+  HIDE_IMAGE: "Image hidden (evidence preserved)",
 };
 
 export type ModerationQueueItem = Pick<AbuseReportRecord,

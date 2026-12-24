@@ -1,16 +1,25 @@
 /**
- * Unconditionally disabled Stripe webhook route for the current no-spend phase.
+ * Stripe webhook endpoint for Pro Membership subscriptions.
  *
- * Even if BILLING_PROVIDER, LIVE_BILLING_ENABLED, or STRIPE_WEBHOOK_SECRET happen
- * to be populated in the environment, this HTTP endpoint remains unconditionally
- * closed (503). Reopening this route is a separate, explicit later decision after
- * ordering/reconciliation, payment binding, Stripe SDK signature parity, pricing,
- * refund/dispute policy, and custody/legal review are resolved.
- *
- * The transactional processor (`src/lib/billing/stripe-webhook.ts` +
- * `src/lib/billing/stripe-webhook-prisma.ts`) is exercised strictly via isolated
- * synthetic tests.
+ * Security invariants:
+ * - Fails closed (503) unless hosted Pro Stripe billing is explicitly enabled AND
+ *   STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET + STRIPE_PRO_PRICE_ID are configured.
+ * - Reads raw request bytes with a strict 256 KiB cap BEFORE verification.
+ * - Verifies signatures using Stripe's official SDK (`stripe.webhooks.constructEvent`)
+ *   against the raw bytes (never re-serialized JSON).
+ * - Deduplicates event IDs and updates subscriptions + accountTier inside one atomic
+ *   PostgreSQL transaction via `createPrismaWebhookRunner(db)`.
+ * - Keeps multi-party project bounty payment/refund/dispute transitions disabled
+ *   (`allowBountyPayments: false`) until bounty custody/dispute policy is enabled.
  */
+
+import {
+  MAX_STRIPE_WEBHOOK_BYTES,
+  processStripeWebhookEvent,
+  type StripeWebhookEvent,
+} from "../../../../lib/billing/stripe-webhook.ts";
+import { loadConfig } from "../../../../lib/config.ts";
+import { readBoundedRequestBytes } from "../../../../lib/image-storage.ts";
 
 export const runtime = "nodejs";
 
@@ -18,12 +27,61 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
 } as const;
 
-export async function POST() {
+export async function POST(request?: Request) {
+  const config = loadConfig(process.env);
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "";
+
+  if (!config.proBillingEnabled || !secretKey || !webhookSecret || !request) {
+    return Response.json(
+      { error: "Stripe webhooks are not enabled on this deployment." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const bounded = await readBoundedRequestBytes(request, MAX_STRIPE_WEBHOOK_BYTES);
+  if (!bounded.ok) {
+    return Response.json(
+      { error: bounded.error },
+      { status: bounded.statusCode, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const [{ default: Stripe }, { createPrismaWebhookRunner }, { db }] = await Promise.all([
+    import("stripe"),
+    import("../../../../lib/billing/stripe-webhook-prisma.ts"),
+    import("../../../../lib/db.ts"),
+  ]);
+
+  const stripe = new Stripe(secretKey);
+  const isLiveKey = secretKey.startsWith("sk_live_");
+  const outcome = await processStripeWebhookEvent({
+    rawBody: Buffer.from(bounded.bytes),
+    signatureHeader: request.headers.get("stripe-signature"),
+    webhookSecret,
+    liveBillingEnabled: true,
+    expectedLivemode: isLiveKey,
+    allowLiveMode: isLiveKey,
+    allowBountyPayments: config.bountyPayoutsEnabled,
+    sdkVerifyEvent: (rawBuf, sig, secret) =>
+      stripe.webhooks.constructEvent(rawBuf, sig, secret) as unknown as StripeWebhookEvent,
+    runner: createPrismaWebhookRunner(db),
+  });
+
+  if (!outcome.ok) {
+    return Response.json(
+      { error: outcome.error },
+      { status: outcome.statusCode, headers: NO_STORE_HEADERS },
+    );
+  }
+
   return Response.json(
     {
-      error:
-        "Live Stripe webhooks are unconditionally disabled pending explicit approval, reconciliation/dispute policy, and SDK signature parity review.",
+      received: true,
+      eventId: outcome.eventId,
+      duplicate: outcome.duplicate,
+      ...(outcome.staleIgnored ? { staleIgnored: true } : {}),
     },
-    { status: 503, headers: NO_STORE_HEADERS },
+    { status: 200, headers: NO_STORE_HEADERS },
   );
 }

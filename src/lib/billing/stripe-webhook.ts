@@ -47,6 +47,7 @@ export type WebhookClaimOutcome = "CLAIMED" | "ALREADY_PROCESSED" | "IN_FLIGHT";
 
 export interface SubscriptionTransitionInput {
   userId?: string;
+  stripeCustomerId?: string;
   externalSubscriptionId: string;
   plan?: SubscriptionPlanType;
   status: SubscriptionStatus;
@@ -283,6 +284,7 @@ async function dispatchEventWithinTransaction(
   event: StripeWebhookEvent,
   tx: StripeWebhookTransactionContext,
   now: Date,
+  options: { allowBountyPayments: boolean } = { allowBountyPayments: true },
 ): Promise<{ ok: true; staleIgnored?: boolean } | { ok: false; statusCode: 400 | 409 | 501; error: string }> {
   const obj = asRecord(event.data?.object);
   if (!obj) {
@@ -308,6 +310,7 @@ async function dispatchEventWithinTransaction(
         }
         const userId = asNonEmptyString(meta?.userId);
         const externalSubscriptionId = asNonEmptyString(obj.subscription);
+        const stripeCustomerId = asNonEmptyString(obj.customer) ?? undefined;
         if (!userId || !externalSubscriptionId) {
           return {
             ok: false,
@@ -317,6 +320,7 @@ async function dispatchEventWithinTransaction(
         }
         const subResult = await tx.applySubscriptionState({
           userId,
+          stripeCustomerId,
           externalSubscriptionId,
           plan: readSubscriptionPlan(meta),
           status: "ACTIVE",
@@ -328,6 +332,13 @@ async function dispatchEventWithinTransaction(
       }
 
       if (mode === "payment") {
+        if (!options.allowBountyPayments) {
+          return {
+            ok: false,
+            statusCode: 501,
+            error: "Paid project reward webhooks are disabled until bounty payout policy is enabled.",
+          };
+        }
         const paymentStatus = asNonEmptyString(obj.payment_status);
         if (paymentStatus !== "paid") {
           return {
@@ -377,7 +388,11 @@ async function dispatchEventWithinTransaction(
       };
     }
 
-    if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
+    if (
+      event.type === "customer.subscription.created" ||
+      event.type === "customer.subscription.updated" ||
+      event.type === "customer.subscription.deleted"
+    ) {
       if (eventCreatedUnix === null) {
         return {
           ok: false,
@@ -398,8 +413,10 @@ async function dispatchEventWithinTransaction(
       }
       const meta = asRecord(obj.metadata);
       const periodEndUnix = typeof obj.current_period_end === "number" ? obj.current_period_end : null;
+      const stripeCustomerId = asNonEmptyString(obj.customer) ?? undefined;
       const subResult = await tx.applySubscriptionState({
         userId: asNonEmptyString(meta?.userId) ?? undefined,
+        stripeCustomerId,
         externalSubscriptionId,
         plan: readSubscriptionPlan(meta),
         status: mappedStatus,
@@ -412,6 +429,13 @@ async function dispatchEventWithinTransaction(
     }
 
     if (event.type === "charge.refunded") {
+      if (!options.allowBountyPayments) {
+        return {
+          ok: false,
+          statusCode: 501,
+          error: "Reward refund webhooks are disabled while paid project rewards are off.",
+        };
+      }
       const paymentIntentId = asNonEmptyString(obj.payment_intent);
       const amountRefundedCents = asPositiveInt(obj.amount_refunded);
       const amountCapturedCents = asPositiveInt(obj.amount_captured ?? obj.amount);
@@ -441,6 +465,13 @@ async function dispatchEventWithinTransaction(
     }
 
     if (event.type === "charge.dispute.created") {
+      if (!options.allowBountyPayments) {
+        return {
+          ok: false,
+          statusCode: 501,
+          error: "Reward dispute webhooks are disabled while paid project rewards are off.",
+        };
+      }
       const paymentIntentId = asNonEmptyString(obj.payment_intent);
       const amountDisputedCents = asPositiveInt(obj.amount);
       const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
@@ -477,13 +508,19 @@ export async function processStripeWebhookEvent(params: {
   signatureHeader: string | null | undefined;
   webhookSecret: string | undefined;
   liveBillingEnabled: boolean;
-  /** Synthetic tests use test-mode events. Requests for live mode are blocked. */
+  /** Expected Stripe event livemode (false for test mode, true for sk_live_). */
   expectedLivemode?: boolean;
+  /** Must be explicitly set true by the live HTTP route when sk_live_ is configured. */
+  allowLiveMode?: boolean;
+  /** Defaults to true for synthetic tests; live Pro-only route sets false to keep paid bounties gated off. */
+  allowBountyPayments?: boolean;
+  /** Optional SDK signature verifier (e.g. stripe.webhooks.constructEvent) for live HTTP parity. */
+  sdkVerifyEvent?: (rawBody: Buffer, signatureHeader: string, secret: string) => StripeWebhookEvent;
   runner: TransactionalWebhookRunner;
   now?: Date;
   toleranceSeconds?: number;
 }): Promise<ProcessStripeWebhookOutcome> {
-  if (!params.liveBillingEnabled || params.expectedLivemode === true) {
+  if (!params.liveBillingEnabled || (params.expectedLivemode === true && params.allowLiveMode !== true)) {
     return {
       ok: false,
       statusCode: 503,
@@ -513,24 +550,40 @@ export async function processStripeWebhookEvent(params: {
   }
 
   const now = params.now ?? new Date();
-  const nowSeconds = Math.floor(now.getTime() / 1000);
-  const verified = verifyStripeWebhookSignature(bodyBuf, params.signatureHeader, secret, {
-    nowSeconds,
-    toleranceSeconds: params.toleranceSeconds,
-  });
-  if (!verified.ok) {
-    return verified;
-  }
-
   let event: StripeWebhookEvent;
-  try {
-    const parsed = JSON.parse(bodyBuf.toString("utf8")) as Partial<StripeWebhookEvent>;
-    if (!parsed || typeof parsed.id !== "string" || !parsed.id.trim() || typeof parsed.type !== "string") {
+  if (params.sdkVerifyEvent) {
+    const sig = params.signatureHeader?.trim();
+    if (!sig) {
+      return { ok: false, statusCode: 400, error: "Missing or malformed Stripe-Signature header." };
+    }
+    try {
+      event = params.sdkVerifyEvent(bodyBuf, sig, secret);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Invalid Stripe webhook signature.";
+      return { ok: false, statusCode: 401, error: msg };
+    }
+    if (!event || typeof event.id !== "string" || !event.id.trim() || typeof event.type !== "string") {
       return { ok: false, statusCode: 400, error: "Stripe webhook payload missing required id or type." };
     }
-    event = parsed as StripeWebhookEvent;
-  } catch {
-    return { ok: false, statusCode: 400, error: "Malformed JSON in Stripe webhook body." };
+  } else {
+    const nowSeconds = Math.floor(now.getTime() / 1000);
+    const verified = verifyStripeWebhookSignature(bodyBuf, params.signatureHeader, secret, {
+      nowSeconds,
+      toleranceSeconds: params.toleranceSeconds,
+    });
+    if (!verified.ok) {
+      return verified;
+    }
+
+    try {
+      const parsed = JSON.parse(bodyBuf.toString("utf8")) as Partial<StripeWebhookEvent>;
+      if (!parsed || typeof parsed.id !== "string" || !parsed.id.trim() || typeof parsed.type !== "string") {
+        return { ok: false, statusCode: 400, error: "Stripe webhook payload missing required id or type." };
+      }
+      event = parsed as StripeWebhookEvent;
+    } catch {
+      return { ok: false, statusCode: 400, error: "Malformed JSON in Stripe webhook body." };
+    }
   }
 
   const expectedLivemode = params.expectedLivemode ?? false;
@@ -570,7 +623,9 @@ export async function processStripeWebhookEvent(params: {
         });
       }
 
-      const dispatched = await dispatchEventWithinTransaction(event, tx, now);
+      const dispatched = await dispatchEventWithinTransaction(event, tx, now, {
+        allowBountyPayments: params.allowBountyPayments ?? true,
+      });
       if (!dispatched.ok) {
         throw new RollbackSentinelError({
           ok: false,

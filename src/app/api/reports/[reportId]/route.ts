@@ -39,6 +39,17 @@ const prismaModerationRepo: Pick<AbuseReportRepository, "findById" | "applyModer
 
       const report = await tx.abuseReport.findUniqueOrThrow({ where: { id: reportId } });
 
+      if (action === "HIDE_IMAGE" && report.targetType === "IMAGE") {
+        await tx.projectImage.updateMany({
+          where: { id: report.targetId, hiddenAt: null },
+          data: {
+            hiddenAt: reviewedAt,
+            hiddenById: actorId,
+            hiddenReason: resolutionNote,
+          },
+        });
+      }
+
       const audit = await tx.moderationAuditLog.create({
         data: {
           actorId,

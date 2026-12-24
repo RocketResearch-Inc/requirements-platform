@@ -1,0 +1,67 @@
+import { getCurrentEntitlementUser } from "@/lib/auth";
+import {
+  createStripeSdkProGateway,
+  startProBillingPortal,
+} from "@/lib/billing/pro-billing-service";
+import { getConfig } from "@/lib/config";
+import { db } from "@/lib/db";
+import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
+
+export const runtime = "nodejs";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store, max-age=0",
+  Vary: "Cookie",
+} as const;
+
+export async function POST(request: Request) {
+  const config = getConfig();
+  const user = await getCurrentEntitlementUser();
+  if (!user) {
+    return Response.json(
+      { error: "Sign in to manage your subscription." },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const limited = await enforceWriteRateLimit({
+    bucket: "billing-portal",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
+
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
+  if (!config.proBillingEnabled || !secretKey) {
+    return Response.json(
+      { error: "Stripe Customer Portal is not enabled on this deployment." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const outcome = await startProBillingPortal({
+    user,
+    config,
+    repo: {
+      findBillingUser: (userId) =>
+        db.user.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, stripeCustomerId: true },
+        }),
+    },
+    gateway: createStripeSdkProGateway(secretKey),
+  });
+
+  if (!outcome.ok) {
+    return Response.json(
+      { error: outcome.error },
+      { status: outcome.statusCode, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  return Response.json(
+    { portalUrl: outcome.portalUrl },
+    { status: 200, headers: NO_STORE_HEADERS },
+  );
+}

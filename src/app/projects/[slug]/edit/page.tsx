@@ -28,6 +28,7 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
         orderBy: { order: "asc" },
       },
       images: {
+        where: { hiddenAt: null },
         orderBy: { order: "asc" },
         select: { id: true, altText: true, mimeType: true, byteSize: true },
       },

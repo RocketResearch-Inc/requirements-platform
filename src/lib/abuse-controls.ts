@@ -231,7 +231,13 @@ export type WriteRateLimitBucket =
   | "abuse-report"
   | "moderation-action"
   | "account-preferences"
-  | "saved-filter";
+  | "saved-filter"
+  | "billing-checkout"
+  | "billing-portal"
+  | "email-register"
+  | "email-login"
+  | "email-forgot-password"
+  | "email-reset-password";
 
 export const ABUSE_REPORT_REASONS = [
   "SPAM",

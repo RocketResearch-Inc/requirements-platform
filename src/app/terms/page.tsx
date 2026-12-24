@@ -11,9 +11,9 @@ export default function TermsPage() {
       {config.selfEnrollBeta ? <>
         <p>{approved ? "Beta terms" : "Draft for review. Enrollment is closed."} · {BETA_TERMS_VERSION}</p>
         <h2 className="text-xl font-semibold">Taking part</h2>
-        <p>You must be at least 18 and use your own verified Google account. Protect your account.
+        <p>You must be at least 18 and use your own verified account (Google, GitHub, or verified email). Protect your account.
           Do not share credentials, sensitive records, confidential documents or another person’s private information.
-          These rules apply to private projects and links too.</p>
+          These rules apply to private projects, uploaded images and links too.</p>
         <p>Post only material you have permission to share. Do not harass, threaten, impersonate,
           exploit, send spam or scams, manipulate votes or try to circumvent access controls.</p>
         <h2 className="text-xl font-semibold">Your work</h2>
@@ -23,8 +23,10 @@ export default function TermsPage() {
         <p>Members can view public projects. Administrators and authorized collaborators can access
           private work. Accepting a proposal opens its discussion to everyone with project access and can
           give its author continuing access. A change in visibility can expand the audience.</p>
-        <p>Votes and acceptance do not guarantee delivery or payment. This beta does not handle payments
-          or payouts. Service pledges are coordinated directly by participants.</p>
+        <p>Votes and acceptance do not guarantee delivery or payment. Optional Pro Membership subscriptions
+          are billed securely via Stripe and can be managed or cancelled anytime in the Stripe Customer Portal;
+          core participation and equal 1-account = 1-vote ranking remain free. Paid project rewards and
+          payouts are not handled on this beta. Service pledges are coordinated directly by participants.</p>
         <h2 className="text-xl font-semibold">Help and account requests</h2>
         <p>Use Report to flag a concern. The operator may review reports and related private material
           and restrict access. For review, access or deletion requests use the contact in the privacy notice.

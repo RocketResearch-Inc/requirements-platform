@@ -9,6 +9,7 @@ import { parseTrustedProxyMode, type TrustedProxyMode } from "./abuse-controls.t
 
 export type PlatformMode = "hosted" | "self-hosted";
 export type BillingMode = "disabled" | "mock" | "stripe";
+export type ImageStorageBackend = "local" | "r2";
 export type SsoProviderId = "google" | "github" | "microsoft-entra-id" | "oidc" | "dev-credentials";
 
 export interface PlatformConfig {
@@ -25,14 +26,24 @@ export interface PlatformConfig {
   /** Server-only, never include in readiness output, page props or error messages. */
   betaAllowedEmails: readonly string[];
   billingProvider: BillingMode;
-  /** Effective capability. Disabled for this release even if requested by configuration. */
+  /** True when Stripe Pro Membership subscriptions & verified webhooks are configured and opted in. */
   liveBillingEnabled: boolean;
+  /** True when hosted Pro Checkout + Customer Portal + Stripe SDK webhook are active. */
+  proBillingEnabled: boolean;
+  /** Display label for Pro annual membership (Stripe Checkout remains authoritative for final charge/tax). */
+  proAnnualPriceLabel: string;
+  /** Paid multi-party project rewards / Connect payouts remain gated off until separately authorized. */
+  bountyPayoutsEnabled: boolean;
   platformFeeBps: number;
   authDevLogin: boolean;
+  /** True when standard email+password registration/login with verified email is enabled. */
+  emailAuthEnabled: boolean;
   enabledSsoProviders: SsoProviderId[];
   oidcDisplayName: string;
   /** Local filesystem directory for uploaded project images (kept outside public/). */
   uploadStorageDir: string;
+  /** Storage backend for project images: local filesystem (self-hosted) or private Cloudflare R2. */
+  imageStorageBackend: ImageStorageBackend;
   /** Feature gate to fail closed (503) when durable persistent storage is unavailable (e.g., Render Free ephemeral disk). */
   imageUploadsEnabled: boolean;
   /** Explicit opt-in allowing public read-only hosted previews without SSO configured (never enables dev login). */
@@ -188,6 +199,33 @@ const SSO_REQUIRED_ENV_VARS: ReadonlyArray<{ name: string; keys: readonly string
   },
 ];
 
+function hasR2Credentials(env: Record<string, string | undefined>): boolean {
+  return (
+    hasNonEmpty(env, "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY") &&
+    (hasNonEmpty(env, "R2_ENDPOINT_URL") || hasNonEmpty(env, "R2_ACCOUNT_ID"))
+  );
+}
+
+function hasTransactionalMailer(env: Record<string, string | undefined>): boolean {
+  const hasSmtp = hasNonEmpty(env, "EMAIL_HOST", "EMAIL_USER", "EMAIL_PW");
+  const hasResend = hasNonEmpty(env, "RESEND_API_KEY", "EMAIL_FROM");
+  return hasSmtp || hasResend;
+}
+
+function parseImageStorageBackend(
+  value: string | undefined,
+  env: Record<string, string | undefined>,
+): ImageStorageBackend {
+  if (!value || value.trim() === "") {
+    return hasR2Credentials(env) ? "r2" : "local";
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "local" || normalized === "r2") {
+    return normalized;
+  }
+  throw new Error(`Invalid IMAGE_STORAGE_BACKEND "${value}". Expected "local" or "r2".`);
+}
+
 /**
  * Checks deployment readiness (without leaking secret values).
  * Useful for startup diagnostics, /api/health, self-hosting verification, and offline tests.
@@ -202,7 +240,16 @@ export function validateRuntimeReadiness(
 
   if ((config.restrictedBeta || (isProd && config.platformMode === "hosted")) &&
       parseBoolean(env.IMAGE_UPLOADS_ENABLED, false)) {
-    errors.push("Hosted production and restricted beta require IMAGE_UPLOADS_ENABLED=false pending storage and cache verification.");
+    if (config.imageStorageBackend !== "r2" || !hasR2Credentials(env)) {
+      errors.push(
+        "Hosted production and restricted beta require IMAGE_STORAGE_BACKEND=r2 with R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_ENDPOINT_URL/R2_ACCOUNT_ID when IMAGE_UPLOADS_ENABLED=true.",
+      );
+    }
+  }
+  if (config.imageStorageBackend === "r2" && parseBoolean(env.IMAGE_UPLOADS_ENABLED, false) && !hasR2Credentials(env)) {
+    errors.push(
+      "IMAGE_STORAGE_BACKEND=r2 requires R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_ENDPOINT_URL or R2_ACCOUNT_ID.",
+    );
   }
   if (config.restrictedBeta) {
     if (config.selfEnrollBeta && (env.AUTH_SECRET?.trim().length ?? 0) < 32) {
@@ -220,13 +267,21 @@ export function validateRuntimeReadiness(
       errors.push("Self-enrollment requires separate origin, notification and authentication keys.");
     }
     if (!config.selfEnrollBeta && !config.betaAllowedEmails.length) errors.push("Restricted beta requires a valid BETA_ALLOWED_EMAILS list.");
-    if (!config.enabledSsoProviders.includes("google")) errors.push("Restricted beta requires Google sign-in.");
-    if (env.BILLING_PROVIDER && env.BILLING_PROVIDER.trim().toLowerCase() !== "disabled") {
-      errors.push("Restricted beta requires disabled billing.");
+    if (config.enabledSsoProviders.length === 0 && !config.emailAuthEnabled) {
+      errors.push("Restricted beta requires at least one sign-in method (Google, GitHub, or verified email auth).");
+    }
+    const rawBilling = env.BILLING_PROVIDER?.trim().toLowerCase();
+    if (rawBilling && rawBilling !== "disabled" && rawBilling !== "stripe") {
+      errors.push("Restricted beta requires disabled or stripe billing (mock billing is not allowed).");
     }
   }
-  if (config.allowReadOnlyPreview && (config.restrictedBeta || config.enabledSsoProviders.length)) {
+  if (config.allowReadOnlyPreview && (config.restrictedBeta || config.enabledSsoProviders.length || config.emailAuthEnabled)) {
     errors.push("Read-only preview cannot be combined with restricted beta or interactive sign-in.");
+  }
+  if (parseBoolean(env.EMAIL_AUTH_ENABLED, false) && !config.allowReadOnlyPreview && !hasTransactionalMailer(env)) {
+    errors.push(
+      "EMAIL_AUTH_ENABLED=true requires transactional email credentials (EMAIL_HOST + EMAIL_USER + EMAIL_PW, or RESEND_API_KEY + EMAIL_FROM).",
+    );
   }
 
   if (isProd && !hasNonEmpty(env, "AUTH_SECRET")) {
@@ -317,23 +372,29 @@ export function validateRuntimeReadiness(
     }
   }
 
-  if (parseBoolean(env.LIVE_BILLING_ENABLED, false) || config.billingProvider === "stripe") {
-    errors.push("Live Stripe billing is unavailable in this release. Disable live billing and the Stripe provider.");
+  const rawLiveBilling = parseBoolean(env.LIVE_BILLING_ENABLED, false);
+  if (rawLiveBilling && config.billingProvider !== "stripe") {
+    errors.push('LIVE_BILLING_ENABLED=true requires BILLING_PROVIDER="stripe".');
   }
 
   if (config.billingProvider === "stripe" || env.BILLING_PROVIDER?.trim().toLowerCase() === "stripe") {
     if (!hasNonEmpty(env, "STRIPE_SECRET_KEY")) {
       errors.push('STRIPE_SECRET_KEY is required when BILLING_PROVIDER="stripe".');
+    } else if (env.STRIPE_SECRET_KEY!.trim().startsWith("pk_")) {
+      errors.push("STRIPE_SECRET_KEY must be a Stripe secret key (sk_...), not a publishable key.");
     }
     if (!hasNonEmpty(env, "STRIPE_WEBHOOK_SECRET")) {
       errors.push('STRIPE_WEBHOOK_SECRET is required when BILLING_PROVIDER="stripe".');
     }
-    if (!hasNonEmpty(env, "STRIPE_OFFICIAL_PRICE_ID")) {
-      errors.push('STRIPE_OFFICIAL_PRICE_ID is required when BILLING_PROVIDER="stripe".');
+    if (!hasNonEmpty(env, "STRIPE_PRO_PRICE_ID") && !hasNonEmpty(env, "STRIPE_OFFICIAL_PRICE_ID")) {
+      errors.push('STRIPE_PRO_PRICE_ID is required when BILLING_PROVIDER="stripe".');
+    }
+    if (!rawLiveBilling) {
+      warnings.push("BILLING_PROVIDER=stripe is configured in standby with LIVE_BILLING_ENABLED=false.");
     }
   }
 
-  if (config.enabledSsoProviders.length === 0) {
+  if (config.enabledSsoProviders.length === 0 && !config.emailAuthEnabled) {
     if (isProd) {
       if (config.allowReadOnlyPreview && !config.requireAuthToBrowse) {
         warnings.push(
@@ -341,7 +402,7 @@ export function validateRuntimeReadiness(
         );
       } else {
         errors.push(
-          "At least one SSO provider (Google, GitHub, Microsoft Entra ID, or Enterprise OIDC) must be configured in production.",
+          "At least one SSO provider (Google, GitHub, Microsoft Entra ID, Enterprise OIDC) or verified Email Auth must be configured in production.",
         );
       }
     } else {
@@ -441,10 +502,35 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const rawUploadDir = env.UPLOAD_STORAGE_DIR?.trim();
   const uploadStorageDir =
     rawUploadDir && rawUploadDir.length > 0 ? rawUploadDir : ".local-uploads";
+  const imageStorageBackend = parseImageStorageBackend(env.IMAGE_STORAGE_BACKEND, env);
 
-  const liveBillingEnabled = false;
-  const imageUploadsEnabled = !restrictedBeta && !(isProd && platformMode === "hosted") &&
-    parseBoolean(env.IMAGE_UPLOADS_ENABLED, false);
+  const effectiveBillingProvider: BillingMode = restrictedBeta
+    ? (requestedBilling === "stripe" ? "stripe" : "disabled")
+    : requestedBilling;
+  const stripeProReady =
+    platformMode === "hosted" &&
+    !allowReadOnlyPreview &&
+    effectiveBillingProvider === "stripe" &&
+    parseBoolean(env.LIVE_BILLING_ENABLED, false) &&
+    hasNonEmpty(env, "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRO_PRICE_ID") &&
+    !env.STRIPE_SECRET_KEY!.trim().startsWith("pk_");
+  const liveBillingEnabled = stripeProReady;
+  const proBillingEnabled = stripeProReady;
+  const proAnnualPriceLabel = (env.PRO_ANNUAL_PRICE_LABEL ?? "$10/year").trim() || "$10/year";
+  const bountyPayoutsEnabled = false;
+
+  const requestedUploads = parseBoolean(env.IMAGE_UPLOADS_ENABLED, false);
+  const hostedRequiresR2 = restrictedBeta || (isProd && platformMode === "hosted");
+  const imageUploadsEnabled =
+    !allowReadOnlyPreview &&
+    requestedUploads &&
+    (hostedRequiresR2 ? imageStorageBackend === "r2" && hasR2Credentials(env) : true);
+
+  const emailAuthEnabled =
+    !allowReadOnlyPreview &&
+    parseBoolean(env.EMAIL_AUTH_ENABLED, false) &&
+    hasTransactionalMailer(env);
+
   const trustedProxyMode = parseTrustedProxyMode(env.TRUSTED_PROXY_MODE);
 
   const isRenderRuntime = Boolean(env.RENDER?.trim() || env.RENDER_SERVICE_ID?.trim());
@@ -463,13 +549,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     betaAllowedEmails: restrictedBeta ? parseBetaEmails(env.BETA_ALLOWED_EMAILS) : [],
     requireAuthToBrowse: restrictedBeta || parseBoolean(env.REQUIRE_AUTH_TO_BROWSE, false),
     allowedEmailDomains: parseEmailDomains(env.ALLOWED_EMAIL_DOMAINS),
-    billingProvider: restrictedBeta ? "disabled" : requestedBilling,
+    billingProvider: effectiveBillingProvider,
     liveBillingEnabled,
+    proBillingEnabled,
+    proAnnualPriceLabel,
+    bountyPayoutsEnabled,
     platformFeeBps,
     authDevLogin,
-    enabledSsoProviders: restrictedBeta ? enabledSsoProviders.filter((id) => id === "google") : enabledSsoProviders,
+    emailAuthEnabled,
+    enabledSsoProviders: restrictedBeta
+      ? enabledSsoProviders.filter((id) => id === "google" || id === "github")
+      : enabledSsoProviders,
     oidcDisplayName: (env.AUTH_OIDC_NAME ?? "Workplace SSO").trim() || "Workplace SSO",
     uploadStorageDir,
+    imageStorageBackend,
     imageUploadsEnabled,
     allowReadOnlyPreview,
     trustedProxyMode,

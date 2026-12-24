@@ -13,6 +13,8 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { PlatformConfig } from "./config.ts";
+import { createR2ImageStore, resolveR2ConfigFromEnv } from "./r2-storage.ts";
 
 export const MAX_PROJECT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const MAX_UPLOAD_REQUEST_BYTES = MAX_PROJECT_IMAGE_BYTES + 64 * 1024; // 5 MiB file + 64 KiB multipart framing
@@ -215,4 +217,19 @@ export function createLocalFileImageStore(storageDir: string): BinaryImageStore 
       }
     },
   };
+}
+
+/**
+ * Selects the configured image storage backend:
+ * - "r2"    -> private Cloudflare R2 bucket via AWS SigV4 (Compair Cloud Render precedent)
+ * - "local" -> owner-only local filesystem outside public/ (self-hosted default)
+ */
+export function createConfiguredImageStore(
+  config: Pick<PlatformConfig, "imageStorageBackend" | "uploadStorageDir">,
+  env: Record<string, string | undefined> = process.env,
+): BinaryImageStore {
+  if (config.imageStorageBackend === "r2") {
+    return createR2ImageStore(resolveR2ConfigFromEnv(env));
+  }
+  return createLocalFileImageStore(config.uploadStorageDir);
 }
