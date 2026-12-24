@@ -380,8 +380,11 @@ export function validateRuntimeReadiness(
   if (config.billingProvider === "stripe" || env.BILLING_PROVIDER?.trim().toLowerCase() === "stripe") {
     if (!hasNonEmpty(env, "STRIPE_SECRET_KEY")) {
       errors.push('STRIPE_SECRET_KEY is required when BILLING_PROVIDER="stripe".');
-    } else if (env.STRIPE_SECRET_KEY!.trim().startsWith("pk_")) {
-      errors.push("STRIPE_SECRET_KEY must be a Stripe secret key (sk_...), not a publishable key.");
+    } else if (
+      !env.STRIPE_SECRET_KEY!.trim().startsWith("sk_") &&
+      !env.STRIPE_SECRET_KEY!.trim().startsWith("rk_")
+    ) {
+      errors.push("STRIPE_SECRET_KEY must be a Stripe secret or restricted key (sk_... or rk_...), not a publishable key.");
     }
     if (!hasNonEmpty(env, "STRIPE_WEBHOOK_SECRET")) {
       errors.push('STRIPE_WEBHOOK_SECRET is required when BILLING_PROVIDER="stripe".');

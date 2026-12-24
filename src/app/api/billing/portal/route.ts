@@ -43,6 +43,7 @@ export async function POST(request: Request) {
   const outcome = await startProBillingPortal({
     user,
     config,
+    portalConfigurationId: process.env.STRIPE_PORTAL_CONFIGURATION_ID,
     repo: {
       findBillingUser: (userId) =>
         db.user.findUnique({

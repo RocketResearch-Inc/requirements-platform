@@ -54,7 +54,8 @@ export async function POST(request?: Request) {
   ]);
 
   const stripe = new Stripe(secretKey);
-  const isLiveKey = secretKey.startsWith("sk_live_");
+  // Support both standard secret keys (sk_live_/sk_test_) and restricted keys (rk_live_/rk_test_).
+  const isLiveKey = secretKey.startsWith("sk_live_") || secretKey.startsWith("rk_live_");
   const outcome = await processStripeWebhookEvent({
     rawBody: Buffer.from(bounded.bytes),
     signatureHeader: request.headers.get("stripe-signature"),
@@ -63,6 +64,7 @@ export async function POST(request?: Request) {
     expectedLivemode: isLiveKey,
     allowLiveMode: isLiveKey,
     allowBountyPayments: config.bountyPayoutsEnabled,
+    requiredAppTag: "getreqs",
     sdkVerifyEvent: (rawBuf, sig, secret) =>
       stripe.webhooks.constructEvent(rawBuf, sig, secret) as unknown as StripeWebhookEvent,
     runner: createPrismaWebhookRunner(db),
@@ -80,6 +82,7 @@ export async function POST(request?: Request) {
       received: true,
       eventId: outcome.eventId,
       duplicate: outcome.duplicate,
+      ...(outcome.ignoredReason ? { ignored: outcome.ignoredReason } : {}),
       ...(outcome.staleIgnored ? { staleIgnored: true } : {}),
     },
     { status: 200, headers: NO_STORE_HEADERS },

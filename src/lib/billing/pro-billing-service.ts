@@ -36,6 +36,7 @@ export interface ProStripeGateway {
   createBillingPortalSession(params: {
     customerId: string;
     returnUrl: string;
+    configurationId?: string;
   }): Promise<{ url: string }>;
 }
 
@@ -73,9 +74,9 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
         customer: customerId,
         line_items: [{ price: priceId, quantity: 1 }],
         allow_promotion_codes: true,
-        metadata: { userId, tier: "PRO" },
+        metadata: { app: "getreqs", userId, tier: "PRO" },
         subscription_data: {
-          metadata: { userId, tier: "PRO" },
+          metadata: { app: "getreqs", userId, tier: "PRO" },
         },
         success_url: successUrl,
         cancel_url: cancelUrl,
@@ -83,11 +84,12 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
       return { sessionId: session.id, url: session.url ?? null };
     },
 
-    async createBillingPortalSession({ customerId, returnUrl }) {
+    async createBillingPortalSession({ customerId, returnUrl, configurationId }) {
       const stripe = await getClient();
       const portal = await stripe.billingPortal.sessions.create({
         customer: customerId,
         return_url: returnUrl,
+        ...(configurationId ? { configuration: configurationId } : {}),
       });
       return { url: portal.url };
     },
@@ -166,6 +168,7 @@ export async function startProCheckout(params: {
 export async function startProBillingPortal(params: {
   user: EntitlementUser | null;
   config: Pick<PlatformConfig, "proBillingEnabled" | "appUrl">;
+  portalConfigurationId?: string;
   repo: Pick<ProBillingRepository, "findBillingUser">;
   gateway: Pick<ProStripeGateway, "createBillingPortalSession">;
 }): Promise<CreateProPortalOutcome> {
@@ -191,9 +194,11 @@ export async function startProBillingPortal(params: {
   }
 
   try {
+    const configurationId = params.portalConfigurationId?.trim() || undefined;
     const portal = await params.gateway.createBillingPortalSession({
       customerId,
       returnUrl: `${params.config.appUrl}/account`,
+      configurationId,
     });
     return { ok: true, statusCode: 200, portalUrl: portal.url };
   } catch (err) {

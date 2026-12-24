@@ -161,9 +161,10 @@ export type ProcessStripeWebhookOutcome =
       statusCode: 200;
       duplicate: boolean;
       staleIgnored?: boolean;
+      ignoredReason?: string;
       eventId: string;
       eventType: string;
-      handled: true;
+      handled: boolean;
     }
   | { ok: false; statusCode: 400 | 401 | 409 | 413 | 500 | 501 | 503; retryable?: boolean; error: string };
 
@@ -514,6 +515,12 @@ export async function processStripeWebhookEvent(params: {
   allowLiveMode?: boolean;
   /** Defaults to true for synthetic tests; live Pro-only route sets false to keep paid bounties gated off. */
   allowBountyPayments?: boolean;
+  /**
+   * When sharing one Stripe account across products (e.g. Compair + GetReqs),
+   * set `requiredAppTag: "getreqs"` so events from sibling products are safely
+   * acknowledged (`200`) and ignored without mutating GetReqs or triggering retries.
+   */
+  requiredAppTag?: string;
   /** Optional SDK signature verifier (e.g. stripe.webhooks.constructEvent) for live HTTP parity. */
   sdkVerifyEvent?: (rawBody: Buffer, signatureHeader: string, secret: string) => StripeWebhookEvent;
   runner: TransactionalWebhookRunner;
@@ -593,6 +600,23 @@ export async function processStripeWebhookEvent(params: {
       statusCode: 400,
       error: `Stripe event livemode (${Boolean(event.livemode)}) does not match expected mode (${expectedLivemode}).`,
     };
+  }
+
+  if (params.requiredAppTag) {
+    const obj = asRecord(event.data?.object);
+    const meta = asRecord(obj?.metadata);
+    const appTag = asNonEmptyString(meta?.app);
+    if (appTag !== params.requiredAppTag) {
+      return {
+        ok: true,
+        statusCode: 200,
+        duplicate: false,
+        ignoredReason: "other_app",
+        eventId: event.id,
+        eventType: event.type,
+        handled: false,
+      };
+    }
   }
 
   try {

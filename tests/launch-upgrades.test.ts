@@ -90,6 +90,7 @@ describe("Pro Membership Stripe Checkout, Customer Portal & SDK Webhook", () => 
       async createBillingPortalSession(p) {
         assert.equal(p.customerId, "cus_test_1");
         assert.equal(p.returnUrl, "https://getreqs.io/account");
+        assert.equal(p.configurationId, "bpc_getreqs_1");
         return { url: "https://billing.stripe.com/p/session/test_1" };
       },
     };
@@ -128,10 +129,11 @@ describe("Pro Membership Stripe Checkout, Customer Portal & SDK Webhook", () => 
     assert.equal(checkout2.ok, true);
     assert.equal(customerCalls, 1);
 
-    // Portal works once customer exists
+    // Portal works once customer exists and forwards GetReqs-specific configuration ID
     const portal = await startProBillingPortal({
       user,
       config: { proBillingEnabled: true, appUrl: "https://getreqs.io" },
+      portalConfigurationId: "bpc_getreqs_1",
       repo,
       gateway,
     });
@@ -139,6 +141,27 @@ describe("Pro Membership Stripe Checkout, Customer Portal & SDK Webhook", () => 
     if (portal.ok) {
       assert.equal(portal.portalUrl, "https://billing.stripe.com/p/session/test_1");
     }
+    // Accepts restricted keys (rk_live_ / rk_test_)
+    const rkCfg = loadConfig({
+      NODE_ENV: "production",
+      PLATFORM_MODE: "hosted",
+      REQCORE_ACCESS_MODE: "self-enroll-beta",
+      REQCORE_APPROVED_BETA_TERMS_VERSION: "beta-terms-v1",
+      APP_URL: "https://getreqs.io",
+      AUTH_URL: "https://getreqs.io",
+      AUTH_SECRET: "a".repeat(40),
+      REQCORE_ORIGIN_KEY: "b".repeat(40),
+      REQCORE_NOTICE_KEY: "c".repeat(40),
+      DATABASE_URL: "postgresql://user:pass@db.internal:5432/getreqs?sslmode=require",
+      AUTH_GOOGLE_ID: "gid",
+      AUTH_GOOGLE_SECRET: "gsec",
+      BILLING_PROVIDER: "stripe",
+      LIVE_BILLING_ENABLED: "true",
+      STRIPE_SECRET_KEY: "rk_live_restricted123",
+      STRIPE_WEBHOOK_SECRET: "whsec_123456",
+      STRIPE_PRO_PRICE_ID: "price_pro_annual_10",
+    });
+    assert.equal(rkCfg.proBillingEnabled, true);
   });
 
   it("handles customer.subscription.created via SDK verifier while keeping bounty payments gated off", async () => {
@@ -227,6 +250,32 @@ describe("Pro Membership Stripe Checkout, Customer Portal & SDK Webhook", () => 
     if (!bountyRes.ok) {
       assert.equal(bountyRes.statusCode, 501);
     }
+
+    // Sibling product (e.g. Compair) event on shared Stripe account returns 200 ignored without DB mutation
+    const compairEvent = JSON.stringify({
+      id: "evt_compair_1",
+      type: "customer.subscription.created",
+      created: ts,
+      livemode: false,
+      data: { object: { id: "sub_compair_1", status: "active", metadata: { userId: "compair_u1" } } },
+    });
+    const compairRes = await processStripeWebhookEvent({
+      rawBody: compairEvent,
+      signatureHeader: `t=${ts},v1=${computeStripeWebhookSignature(compairEvent, ts, secret)}`,
+      webhookSecret: secret,
+      liveBillingEnabled: true,
+      expectedLivemode: false,
+      allowBountyPayments: false,
+      requiredAppTag: "getreqs",
+      runner,
+      now,
+    });
+    assert.equal(compairRes.ok, true);
+    if (compairRes.ok) {
+      assert.equal(compairRes.handled, false);
+      assert.equal(compairRes.ignoredReason, "other_app");
+    }
+    assert.equal(applied.length, 1);
   });
 });
 
