@@ -136,7 +136,7 @@ test("Stripe adapter fails closed, webhook route is unconditionally 503, and APP
     process.env.BILLING_PROVIDER = "stripe";
     process.env.LIVE_BILLING_ENABLED = "true";
     process.env.STRIPE_WEBHOOK_SECRET = "whsec_placeholder_ignored";
-    const routeRes = await stripeWebhookRoutePost();
+    const routeRes = await stripeWebhookRoutePost(new Request("https://app.example.invalid/api/webhooks/stripe", { method: "POST" }));
     assert.equal(routeRes.status, 503);
   } finally {
     if (prevBill === undefined) delete process.env.BILLING_PROVIDER;

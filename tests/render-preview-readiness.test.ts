@@ -134,8 +134,8 @@ describe("Render free hosted preview readiness & fail-closed boundaries", () => 
     assert.equal(createBillingProvider(mockCfg, mockPreviewEnv).mode, "disabled");
     assert.equal(validateRuntimeReadiness(mockCfg, mockPreviewEnv).ready, false);
 
-    // Direct runtime call to actual webhook route handler remains unconditionally 503
-    const webhookRes = await stripeWebhookPost();
+    // The disabled preview must reject the webhook before processing the request
+    const webhookRes = await stripeWebhookPost(new Request("https://app.example.invalid/api/webhooks/stripe", { method: "POST" }));
     assert.equal(webhookRes.status, 503);
     assert.equal(webhookRes.headers.get("cache-control"), "private, no-store, max-age=0");
   });
