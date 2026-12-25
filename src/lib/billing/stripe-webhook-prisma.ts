@@ -10,9 +10,8 @@
  *   terminal `CANCELLED` subscription from a stale event).
  * - Strict `STRIPE`-only refund/dispute matching (rejects unknown/non-Stripe/currency-mismatched rows).
  *
- * NOTE: Live HTTP webhook route remains unconditionally disabled (503). Before live enablement,
- * add a dedicated `lastStripeEventCreatedAt` column (or live `stripe.subscriptions.retrieve`
- * reconciliation) rather than relying solely on `updatedAt` wall-clock timestamps.
+ * Shared-account Pro events require an existing customer binding. Ordering uses
+ * the event watermark and rejects ambiguous same-second transitions.
  */
 
 import { randomBytes } from "node:crypto";
@@ -42,7 +41,7 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
                 "id", "stripeEventId", "eventType", "status", "livemode", "attemptCount", "createdAt", "updatedAt"
               )
               VALUES (
-                ${generatedId}, ${stripeEventId}, ${eventType}, 'PROCESSING'::"WebhookEventStatus", ${livemode}, 1, NOW(), NOW()
+                ${generatedId}, ${stripeEventId}, ${eventType}, 'PROCESSING'::"WebhookEventStatus", ${livemode}, 1, NOW() AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC'
               )
               ON CONFLICT ("stripeEventId") DO NOTHING
               RETURNING "id"
@@ -67,7 +66,7 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
                 SET "status" = 'PROCESSING'::"WebhookEventStatus",
                     "attemptCount" = "attemptCount" + 1,
                     "lastError" = NULL,
-                    "updatedAt" = NOW()
+                    "updatedAt" = NOW() AT TIME ZONE 'UTC'
                 WHERE "stripeEventId" = ${stripeEventId}
                   AND "status" = 'FAILED'::"WebhookEventStatus"
               `;
@@ -170,6 +169,10 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
                 400,
                 `Cannot reconcile subscription "${input.externalSubscriptionId}": no matching user found.`,
               );
+            }
+            if (input.requireLinkedCustomer &&
+                (!input.stripeCustomerId || lockedUser[0].stripeCustomerId !== input.stripeCustomerId)) {
+              throw new WebhookBindingError(400, "Stripe customer binding mismatch.");
             }
             const shouldAttachCustomer =
               Boolean(input.stripeCustomerId) && !lockedUser[0].stripeCustomerId;
@@ -335,22 +338,20 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
     },
 
     async recordFailure({ stripeEventId, eventType, livemode, errorMessage }): Promise<void> {
-      await prisma.stripeWebhookEvent.upsert({
-        where: { stripeEventId },
-        create: {
-          stripeEventId,
-          eventType,
-          status: "FAILED",
-          livemode,
-          attemptCount: 1,
-          lastError: errorMessage,
-        },
-        update: {
-          status: "FAILED",
-          attemptCount: { increment: 1 },
-          lastError: errorMessage,
-        },
-      });
+      // A delayed failure reporter must never reopen a successful delivery.
+      // The conflict check and update run under a single PostgreSQL row lock.
+      const id = `whe_${randomBytes(12).toString("hex")}`;
+      await prisma.$executeRaw`
+        INSERT INTO "StripeWebhookEvent"
+          ("id", "stripeEventId", "eventType", "status", "livemode", "attemptCount", "lastError", "createdAt", "updatedAt")
+        VALUES (${id}, ${stripeEventId}, ${eventType}, 'FAILED'::"WebhookEventStatus", ${livemode}, 1, ${errorMessage},
+                NOW() AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC')
+        ON CONFLICT ("stripeEventId") DO UPDATE SET
+          "attemptCount" = "StripeWebhookEvent"."attemptCount" + 1,
+          "lastError" = EXCLUDED."lastError",
+          "updatedAt" = EXCLUDED."updatedAt"
+        WHERE "StripeWebhookEvent"."status" = 'FAILED'::"WebhookEventStatus"
+      `;
     },
   };
 }

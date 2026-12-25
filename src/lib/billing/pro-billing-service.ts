@@ -36,7 +36,7 @@ export interface ProStripeGateway {
   createBillingPortalSession(params: {
     customerId: string;
     returnUrl: string;
-    configurationId?: string;
+    configurationId: string;
   }): Promise<{ url: string }>;
 }
 
@@ -73,7 +73,7 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
         mode: "subscription",
         customer: customerId,
         line_items: [{ price: priceId, quantity: 1 }],
-        allow_promotion_codes: true,
+        allow_promotion_codes: false,
         metadata: { app: "getreqs", userId, tier: "PRO" },
         subscription_data: {
           metadata: { app: "getreqs", userId, tier: "PRO" },
@@ -89,7 +89,7 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
       const portal = await stripe.billingPortal.sessions.create({
         customer: customerId,
         return_url: returnUrl,
-        ...(configurationId ? { configuration: configurationId } : {}),
+        configuration: configurationId,
       });
       return { url: portal.url };
     },
@@ -106,6 +106,9 @@ export async function startProCheckout(params: {
   if (!params.user) {
     return { ok: false, statusCode: 401, error: "Sign in to upgrade to Pro Membership." };
   }
+  if (params.user.hasActiveProSubscription || params.user.hasActiveOfficialSubscription) {
+    return { ok: false, statusCode: 400, error: "Membership is already active." };
+  }
   const priceId = params.proPriceId?.trim();
   if (!params.config.proBillingEnabled || !priceId) {
     return {
@@ -117,7 +120,8 @@ export async function startProCheckout(params: {
 
   const record = await params.repo.findBillingUser(params.user.id);
   const email = record?.email?.trim() || params.user.email?.trim() || "";
-  if (!record || !email) {
+  if (!record || !email || !params.user.emailVerified || record.id !== params.user.id ||
+      email.toLowerCase() !== params.user.email.trim().toLowerCase()) {
     return {
       ok: false,
       statusCode: 400,
@@ -155,12 +159,11 @@ export async function startProCheckout(params: {
       checkoutUrl: session.url,
       sessionId: session.sessionId,
     };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Stripe checkout failed.";
+  } catch {
     return {
       ok: false,
       statusCode: 502,
-      error: `Unable to start Stripe Checkout: ${message}`,
+      error: "Unable to start Stripe Checkout.",
     };
   }
 }
@@ -185,7 +188,7 @@ export async function startProBillingPortal(params: {
 
   const record = await params.repo.findBillingUser(params.user.id);
   const customerId = record?.stripeCustomerId?.trim() || "";
-  if (!customerId) {
+  if (!customerId || record?.id !== params.user.id) {
     return {
       ok: false,
       statusCode: 400,
@@ -194,19 +197,21 @@ export async function startProBillingPortal(params: {
   }
 
   try {
-    const configurationId = params.portalConfigurationId?.trim() || undefined;
+    const configurationId = params.portalConfigurationId?.trim();
+    if (!configurationId || !/^bpc_[A-Za-z0-9_]+$/.test(configurationId)) {
+      return { ok: false, statusCode: 503, error: "A dedicated Stripe portal is required." };
+    }
     const portal = await params.gateway.createBillingPortalSession({
       customerId,
       returnUrl: `${params.config.appUrl}/account`,
       configurationId,
     });
     return { ok: true, statusCode: 200, portalUrl: portal.url };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Stripe Customer Portal failed.";
+  } catch {
     return {
       ok: false,
       statusCode: 502,
-      error: `Unable to open Stripe Customer Portal: ${message}`,
+      error: "Unable to open Stripe Customer Portal.",
     };
   }
 }

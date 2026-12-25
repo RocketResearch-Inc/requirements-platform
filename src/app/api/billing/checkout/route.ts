@@ -23,10 +23,11 @@ const prismaProBillingRepo: ProBillingRepository = {
     });
   },
   async saveStripeCustomerId(userId, stripeCustomerId) {
-    await db.user.update({
-      where: { id: userId },
+    const saved = await db.user.updateMany({
+      where: { id: userId, stripeCustomerId: null },
       data: { stripeCustomerId },
     });
+    if (saved.count !== 1) throw new Error("Customer binding changed.");
   },
 };
 
@@ -49,7 +50,8 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
-  if (!config.proBillingEnabled || !secretKey) {
+  if (!config.proBillingEnabled || !secretKey ||
+      !/^bpc_[A-Za-z0-9_]+$/.test(process.env.STRIPE_PORTAL_CONFIGURATION_ID?.trim() ?? "")) {
     return Response.json(
       { error: "Live Pro Membership checkout is not enabled on this deployment." },
       { status: 503, headers: NO_STORE_HEADERS },

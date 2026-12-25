@@ -65,6 +65,7 @@ export async function POST(request?: Request) {
     allowLiveMode: isLiveKey,
     allowBountyPayments: config.bountyPayoutsEnabled,
     requiredAppTag: "getreqs",
+    expectedProPriceId: process.env.STRIPE_PRO_PRICE_ID?.trim(),
     sdkVerifyEvent: (rawBuf, sig, secret) =>
       stripe.webhooks.constructEvent(rawBuf, sig, secret) as unknown as StripeWebhookEvent,
     runner: createPrismaWebhookRunner(db),
@@ -72,7 +73,7 @@ export async function POST(request?: Request) {
 
   if (!outcome.ok) {
     return Response.json(
-      { error: outcome.error },
+      { error: "Stripe webhook rejected." },
       { status: outcome.statusCode, headers: NO_STORE_HEADERS },
     );
   }

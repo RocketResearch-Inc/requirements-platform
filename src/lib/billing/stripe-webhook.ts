@@ -2,16 +2,9 @@
  * Durable transactional Stripe webhook verification, atomic deduplication,
  * strict payment-binding verification, and out-of-order state-transition guards.
  *
- * LIVE HTTP WEBHOOKS, CHECKOUT, AND TRANSFERS REMAIN UNCONDITIONALLY DISABLED.
- * Exercised strictly in isolated synthetic unit and PostgreSQL tests.
- *
- * Unresolved prerequisites documented before any future live enablement:
- * 1. Final pricing, platform fee allocation, partial-refund & dispute policy,
- *    and custody/settlement legal terms.
- * 2. Dedicated `lastStripeEventCreatedAt` column (or live `stripe.subscriptions.retrieve`
- *    reconciliation) for multi-event ordering guarantees beyond `updatedAt` comparison.
- * 3. Cross-checking raw-body signature verification against Stripe's official SDK
- *    (`stripe.webhooks.constructEvent`) in Stripe test mode.
+ * The hosted HTTP endpoint accepts tagged Pro lifecycle events. It never
+ * treats a Checkout completion as evidence that a membership is active.
+ * Generic reward operations remain separate from the hosted Pro path.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -51,6 +44,7 @@ export interface SubscriptionTransitionInput {
   externalSubscriptionId: string;
   plan?: SubscriptionPlanType;
   status: SubscriptionStatus;
+  requireLinkedCustomer?: boolean;
   currentPeriodEnd?: Date | null;
   stripeEventId: string;
   eventCreatedAt: Date;
@@ -285,7 +279,7 @@ async function dispatchEventWithinTransaction(
   event: StripeWebhookEvent,
   tx: StripeWebhookTransactionContext,
   now: Date,
-  options: { allowBountyPayments: boolean } = { allowBountyPayments: true },
+  options: { allowBountyPayments: boolean; proOnly?: boolean; expectedProPriceId?: string } = { allowBountyPayments: true },
 ): Promise<{ ok: true; staleIgnored?: boolean } | { ok: false; statusCode: 400 | 409 | 501; error: string }> {
   const obj = asRecord(event.data?.object);
   if (!obj) {
@@ -302,6 +296,9 @@ async function dispatchEventWithinTransaction(
       const meta = asRecord(obj.metadata);
 
       if (mode === "subscription") {
+        // Hosted Pro is reconciled from subscription lifecycle events. Completing a
+        // session alone proves neither settlement nor an entitlement period.
+        if (options.proOnly) return { ok: true };
         if (eventCreatedUnix === null) {
           return {
             ok: false,
@@ -404,7 +401,8 @@ async function dispatchEventWithinTransaction(
       const externalSubscriptionId = asNonEmptyString(obj.id);
       const rawStatus =
         event.type === "customer.subscription.deleted" ? "canceled" : asNonEmptyString(obj.status);
-      const mappedStatus = rawStatus ? mapStripeSubscriptionStatus(rawStatus) : null;
+      let mappedStatus = rawStatus ? mapStripeSubscriptionStatus(rawStatus) : null;
+      if (options.proOnly && (rawStatus === "trialing" || rawStatus === "paused")) mappedStatus = "PAST_DUE";
       if (!externalSubscriptionId || !mappedStatus) {
         return {
           ok: false,
@@ -413,7 +411,28 @@ async function dispatchEventWithinTransaction(
         };
       }
       const meta = asRecord(obj.metadata);
-      const periodEndUnix = typeof obj.current_period_end === "number" ? obj.current_period_end : null;
+      let periodEndUnix = typeof obj.current_period_end === "number" ? obj.current_period_end : null;
+      if (options.proOnly) {
+        if (meta?.tier !== "PRO" || !asNonEmptyString(meta?.userId) || !asNonEmptyString(obj.customer)) {
+          return { ok: false, statusCode: 400, error: "Missing Pro subscription binding." };
+        }
+        // Revocation must still work for a canceled or expired product.
+        if (mappedStatus === "ACTIVE") {
+          const items = asRecord(obj.items);
+          const rows = items?.data;
+          const item = Array.isArray(rows) && rows.length === 1 ? asRecord(rows[0]) : null;
+          const price = asRecord(item?.price);
+          const end = asPositiveInt(item?.current_period_end);
+          if (!options.expectedProPriceId || items?.has_more !== false || !item ||
+              price?.id !== options.expectedProPriceId || item.quantity !== 1 ||
+              end === null || end > 8640000000000 || end * 1000 <= now.getTime()) {
+            return { ok: false, statusCode: 400, error: "Invalid Pro item, price or billing period." };
+          }
+          periodEndUnix = end;
+        } else {
+          periodEndUnix = null;
+        }
+      }
       const stripeCustomerId = asNonEmptyString(obj.customer) ?? undefined;
       const subResult = await tx.applySubscriptionState({
         userId: asNonEmptyString(meta?.userId) ?? undefined,
@@ -421,6 +440,7 @@ async function dispatchEventWithinTransaction(
         externalSubscriptionId,
         plan: readSubscriptionPlan(meta),
         status: mappedStatus,
+        ...(options.proOnly ? { requireLinkedCustomer: true } : {}),
         currentPeriodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : undefined,
         stripeEventId: event.id,
         eventCreatedAt: new Date(eventCreatedUnix * 1000),
@@ -521,6 +541,7 @@ export async function processStripeWebhookEvent(params: {
    * acknowledged (`200`) and ignored without mutating GetReqs or triggering retries.
    */
   requiredAppTag?: string;
+  expectedProPriceId?: string;
   /** Optional SDK signature verifier (e.g. stripe.webhooks.constructEvent) for live HTTP parity. */
   sdkVerifyEvent?: (rawBody: Buffer, signatureHeader: string, secret: string) => StripeWebhookEvent;
   runner: TransactionalWebhookRunner;
@@ -565,8 +586,8 @@ export async function processStripeWebhookEvent(params: {
     }
     try {
       event = params.sdkVerifyEvent(bodyBuf, sig, secret);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Invalid Stripe webhook signature.";
+    } catch {
+      const msg = "Invalid Stripe webhook signature.";
       return { ok: false, statusCode: 401, error: msg };
     }
     if (!event || typeof event.id !== "string" || !event.id.trim() || typeof event.type !== "string") {
@@ -649,6 +670,8 @@ export async function processStripeWebhookEvent(params: {
 
       const dispatched = await dispatchEventWithinTransaction(event, tx, now, {
         allowBountyPayments: params.allowBountyPayments ?? true,
+        proOnly: params.requiredAppTag === "getreqs",
+        expectedProPriceId: params.expectedProPriceId,
       });
       if (!dispatched.ok) {
         throw new RollbackSentinelError({
@@ -673,7 +696,8 @@ export async function processStripeWebhookEvent(params: {
     if (err instanceof RollbackSentinelError) {
       return err.outcome;
     }
-    const message = err instanceof Error ? err.message : "Transient webhook processing error";
+    const message = params.requiredAppTag ? "Subscription transaction failed." :
+      err instanceof Error ? err.message : "Transient webhook processing error";
     await params.runner
       .recordFailure?.({
         stripeEventId: event.id,
