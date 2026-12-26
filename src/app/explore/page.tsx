@@ -1,5 +1,16 @@
+import type { Metadata } from "next";
+import { getConfig } from "@/lib/config";
 import type { FeedSearchParams } from "@/lib/feed-query";
 import { ExploreFeed } from "@/components/ExploreFeed";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  return {
+    title: `Explore Requirements — ${config.appName}`,
+    description: `Browse, search, and vote on public project requirements on ${config.appName}.`,
+    alternates: { canonical: "/explore" },
+  };
+}
 
 interface ExplorePageProps {
   searchParams: Promise<FeedSearchParams>;

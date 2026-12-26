@@ -161,13 +161,16 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
   const topics = new Map<string, number>();
   let totalOpenCount = 0;
   let totalFundedRewards = 0;
+  let totalSolutionsCount = 0;
   let totalServicePledges = 0;
   for (const project of projects) {
     if (project.status === "OPEN" || project.status === "EVALUATING") totalOpenCount += 1;
     if (project.bounty?.status === "FUNDED") totalFundedRewards += 1;
+    totalSolutionsCount += project._count.solutions;
     totalServicePledges += project._count.servicePledges;
     for (const topic of project.tags) topics.set(topic, (topics.get(topic) ?? 0) + 1);
   }
+  const showRewardsStat = billingEnabled || config.bountyPayoutsEnabled || totalFundedRewards > 0;
   const popular = [...topics].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name]) => name);
   for (const tag of tags) if (!popular.includes(tag)) popular.unshift(tag);
 
@@ -304,10 +307,17 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
               <dt>Open / Review</dt>
               <dd>{totalOpenCount}</dd>
             </div>
-            <div>
-              <dt>{isMockBilling ? "Mock Rewards" : "Rewards"}</dt>
-              <dd>{totalFundedRewards}</dd>
-            </div>
+            {showRewardsStat ? (
+              <div>
+                <dt>{isMockBilling ? "Mock Rewards" : "Rewards"}</dt>
+                <dd>{totalFundedRewards}</dd>
+              </div>
+            ) : (
+              <div>
+                <dt>Solutions</dt>
+                <dd>{totalSolutionsCount}</dd>
+              </div>
+            )}
             <div>
               <dt>Service Pledges</dt>
               <dd>{totalServicePledges}</dd>

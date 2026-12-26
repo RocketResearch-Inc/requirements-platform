@@ -186,8 +186,10 @@ export function resolveVisibleProposalHashTarget(
 export function buildSiteMetadata(
   config: Pick<PlatformConfig, "appName" | "platformMode"> & { allowReadOnlyPreview?: boolean; appUrl?: string },
 ): {
+  metadataBase?: URL;
   title: string;
   description: string;
+  alternates?: { canonical: string };
   robots?: { index: boolean; follow: boolean };
   openGraph: {
     type: "website";
@@ -195,11 +197,13 @@ export function buildSiteMetadata(
     title: string;
     description: string;
     url?: string;
+    images: Array<{ url: string; width: number; height: number; alt: string }>;
   };
   twitter: {
-    card: "summary";
+    card: "summary_large_image";
     title: string;
     description: string;
+    images: string[];
   };
 } {
   const robots = config.allowReadOnlyPreview ? { index: false, follow: false } : undefined;
@@ -210,8 +214,18 @@ export function buildSiteMetadata(
   const description = isSelfHosted
     ? "Open-source self-hosted workspace for collecting, prioritizing, and fulfilling structured project requirements."
     : site.description;
+  let metadataBase: URL | undefined;
+  if (config.appUrl) {
+    try {
+      metadataBase = new URL(config.appUrl);
+    } catch {
+      metadataBase = undefined;
+    }
+  }
+  const ogImageUrl = metadataBase ? new URL("/og-card.png", metadataBase).toString() : "/og-card.png";
 
   return {
+    ...(metadataBase ? { metadataBase, alternates: { canonical: "/" } } : {}),
     title,
     description,
     ...(robots ? { robots } : {}),
@@ -221,11 +235,13 @@ export function buildSiteMetadata(
       title,
       description,
       ...(config.appUrl ? { url: config.appUrl } : {}),
+      images: [{ url: ogImageUrl, width: 1200, height: 630, alt: title }],
     },
     twitter: {
-      card: "summary",
+      card: "summary_large_image",
       title,
       description,
+      images: [ogImageUrl],
     },
   };
 }
