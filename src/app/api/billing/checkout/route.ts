@@ -27,7 +27,13 @@ const prismaProBillingRepo: ProBillingRepository = {
       where: { id: userId, stripeCustomerId: null },
       data: { stripeCustomerId },
     });
-    if (saved.count !== 1) throw new Error("Customer binding changed.");
+    if (saved.count === 1) return stripeCustomerId;
+    const current = await db.user.findUnique({
+      where: { id: userId },
+      select: { stripeCustomerId: true },
+    });
+    if (current?.stripeCustomerId) return current.stripeCustomerId;
+    throw new Error("Customer binding changed.");
   },
 };
 

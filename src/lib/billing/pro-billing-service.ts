@@ -10,8 +10,17 @@
  * - Keeps multi-party project bounty / Connect payouts out of scope here.
  */
 
+import { createHash } from "node:crypto";
 import type { PlatformConfig } from "../config.ts";
 import type { EntitlementUser } from "../entitlements.ts";
+
+export function buildStripeCustomerIdempotencyKey(userId: string, email: string): string {
+  const digest = createHash("sha256")
+    .update(`${userId.trim()}:${email.trim().toLowerCase()}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `getreqs-cus-${digest}`;
+}
 
 export interface ProBillingUserRecord {
   id: string;
@@ -21,7 +30,7 @@ export interface ProBillingUserRecord {
 
 export interface ProBillingRepository {
   findBillingUser(userId: string): Promise<ProBillingUserRecord | null>;
-  saveStripeCustomerId(userId: string, stripeCustomerId: string): Promise<void>;
+  saveStripeCustomerId(userId: string, stripeCustomerId: string): Promise<string | void>;
 }
 
 export interface ProStripeGateway {
@@ -60,10 +69,30 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
   return {
     async createCustomer({ email, userId }) {
       const stripe = await getClient();
-      const customer = await stripe.customers.create({
-        email,
-        metadata: { userId },
-      });
+      const normalizedEmail = email.trim().toLowerCase();
+      try {
+        const existing = await stripe.customers.list({ email: normalizedEmail, limit: 10 });
+        const matched = existing.data.find(
+          (candidate) =>
+            !candidate.deleted &&
+            candidate.metadata?.userId === userId &&
+            (!candidate.metadata?.app || candidate.metadata.app === "getreqs"),
+        );
+        if (matched) {
+          return { customerId: matched.id };
+        }
+      } catch {
+        // Restricted keys without Customers:Read fall back to idempotent creation below.
+      }
+      const customer = await stripe.customers.create(
+        {
+          email: normalizedEmail,
+          metadata: { app: "getreqs", userId },
+        },
+        {
+          idempotencyKey: buildStripeCustomerIdempotencyKey(userId, normalizedEmail),
+        },
+      );
       return { customerId: customer.id };
     },
 
@@ -134,7 +163,10 @@ export async function startProCheckout(params: {
     if (!customerId) {
       const created = await params.gateway.createCustomer({ email, userId: record.id });
       customerId = created.customerId;
-      await params.repo.saveStripeCustomerId(record.id, customerId);
+      const persisted = await params.repo.saveStripeCustomerId(record.id, customerId);
+      if (typeof persisted === "string" && persisted.trim().length > 0) {
+        customerId = persisted.trim();
+      }
     }
 
     const session = await params.gateway.createProCheckoutSession({
