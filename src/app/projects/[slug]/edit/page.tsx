@@ -24,6 +24,9 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
   const project = await db.project.findUnique({
     where: { slug },
     include: {
+      bounty: {
+        select: { status: true },
+      },
       requirements: {
         orderBy: { order: "asc" },
       },
@@ -62,6 +65,7 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
       <ProjectEditForm
         slug={project.slug}
         hasSubmittedSolutions={project._count.solutions > 0}
+        hasFundedBounty={project.bounty?.status === "FUNDED"}
         initial={{
           title: project.title,
           description: project.description,

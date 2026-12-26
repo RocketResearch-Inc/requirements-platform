@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { displayAuthorSelect, publicAuthor, publicPin } from "@/lib/member-display";
 import { ProjectPrint } from "@/components/ProjectPrint";
 import { previewEnabled } from "@/lib/design-preview";
@@ -26,6 +27,60 @@ import { VoteButton } from "@/components/VoteButton";
 interface ProjectDetailPageProps {
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ invite?: string | string[] }>;
+}
+
+export async function generateMetadata({ params, searchParams }: ProjectDetailPageProps): Promise<Metadata> {
+  const { slug } = await params;
+  const { invite } = await searchParams;
+  const inviteToken = typeof invite === "string" ? invite : undefined;
+  const config = getConfig();
+  const user = await getCurrentEntitlementUser().catch(() => null);
+  if (config.restrictedBeta && !user) {
+    return { title: `Project — ${config.appName}` };
+  }
+
+  const project = await db.project
+    .findUnique({
+      where: { slug },
+      select: {
+        id: true,
+        slug: true,
+        authorId: true,
+        title: true,
+        description: true,
+        deliverable: true,
+        tags: true,
+        visibility: true,
+        status: true,
+        voteCount: true,
+        requirements: { select: { order: true, title: true, details: true, priority: true } },
+        acceptedSolution: { select: { authorId: true } },
+        invites: {
+          select: { invitedUserId: true, email: true, token: true, expiresAt: true, revokedAt: true },
+        },
+      },
+    })
+    .catch(() => null);
+
+  const outcome = resolveProjectDetailAccess({
+    user,
+    project: project
+      ? { ...project, acceptedSolutionAuthorId: project.acceptedSolution?.authorId ?? null }
+      : null,
+    config,
+    inviteToken,
+  });
+
+  if (!outcome.ok) {
+    return { title: `Project — ${config.appName}` };
+  }
+
+  const summary = outcome.project.description.replace(/\s+/g, " ").trim().slice(0, 160);
+  return {
+    title: `${outcome.project.title} — ${config.appName}`,
+    description: summary,
+    ...(outcome.project.visibility === "PRIVATE" ? { robots: { index: false, follow: false } } : {}),
+  };
 }
 
 export default async function ProjectDetailPage({ params, searchParams }: ProjectDetailPageProps) {
@@ -302,7 +357,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
             )}
 
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-100">{record.title}</h1>
-            <p className="text-sm leading-relaxed text-slate-300">{record.description}</p>
+            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-300">{record.description}</p>
 
             <div className="project-meta flex flex-wrap items-center gap-3 pt-1 font-mono text-xs text-slate-500">
               <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -410,7 +465,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
               </span>
               <div>
                 <div className="text-sm font-medium text-slate-100">{item.title}</div>
-                {item.details && <p className="mt-1 text-xs text-slate-400">{item.details}</p>}
+                {item.details && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-slate-400">{item.details}</p>}
               </div>
             </li>
           ))}
@@ -421,7 +476,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-300">
           Desired Deliverable
         </h2>
-        <p className="mt-2 text-sm text-slate-100">{record.deliverable}</p>
+        <p className="mt-2 whitespace-pre-wrap break-words text-sm text-slate-100">{record.deliverable}</p>
       </section>
 
       <ServicePledgesPanel

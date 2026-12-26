@@ -38,11 +38,22 @@ export async function selectFeedIds(
 }
 
 function candidatePage({ tags, query, sort }: Search, after?: string) {
+  const normalizedQuery = query.trim();
+  const normalizedTagQuery = normalizedQuery.toLowerCase().replace(/[^a-z0-9-]/g, "");
   return {
     where: {
       ...publicFeedWhere,
       ...(after ? { id: { gt: after } } : {}),
       ...(tags.length ? { tags: { hasEvery: tags } } : {}),
+      ...(normalizedQuery
+        ? {
+            OR: [
+              { title: { contains: normalizedQuery, mode: "insensitive" as const } },
+              { description: { contains: normalizedQuery, mode: "insensitive" as const } },
+              ...(normalizedTagQuery ? [{ tags: { has: normalizedTagQuery } }] : []),
+            ],
+          }
+        : {}),
       ...(sort === "bounties" ? { bounty: { is: { status: "FUNDED" as const } } } : {}),
     },
     orderBy: { id: "asc" as const },

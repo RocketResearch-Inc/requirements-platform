@@ -3,6 +3,7 @@ import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { updateUserPreferences } from "@/lib/pro-membership-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 
 export const runtime = "nodejs";
 
@@ -14,23 +15,23 @@ const NO_STORE_HEADERS = {
 export async function PATCH(request: Request) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "account-preferences",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return Response.json({ error: "Sign in required." }, { status: 401, headers: NO_STORE_HEADERS });
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON payload." }, { status: 400, headers: NO_STORE_HEADERS });
+  const limited = await enforceWriteRateLimit({
+    bucket: "account-preferences",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
+
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 16 * 1024 });
+  if (!parsed.ok) {
+    return Response.json({ error: parsed.error }, { status: parsed.status, headers: NO_STORE_HEADERS });
   }
+  const rawBody = parsed.value;
 
   const outcome = await updateUserPreferences({
     user,

@@ -9,6 +9,7 @@ import {
   submitSolution,
   type SolutionRepository,
 } from "@/lib/solutions-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 
 interface RouteContext {
   params: Promise<{ slug: string }>;
@@ -133,22 +134,25 @@ export async function POST(request: Request, context: RouteContext) {
 
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "solution-submit",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in with an account to propose a solution." },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "solution-submit",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 128 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status, headers: NO_STORE_HEADERS });
   }
+  const body = parsed.value;
 
   const project = await loadProjectContext(slug);
   const outcome = await submitSolution({

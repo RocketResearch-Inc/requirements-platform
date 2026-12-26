@@ -184,27 +184,48 @@ export function resolveVisibleProposalHashTarget(
  * while self-hosted mode clearly identifies the local open-source workspace.
  */
 export function buildSiteMetadata(
-  config: Pick<PlatformConfig, "appName" | "platformMode"> & { allowReadOnlyPreview?: boolean },
+  config: Pick<PlatformConfig, "appName" | "platformMode"> & { allowReadOnlyPreview?: boolean; appUrl?: string },
 ): {
   title: string;
   description: string;
   robots?: { index: boolean; follow: boolean };
+  openGraph: {
+    type: "website";
+    siteName: string;
+    title: string;
+    description: string;
+    url?: string;
+  };
+  twitter: {
+    card: "summary";
+    title: string;
+    description: string;
+  };
 } {
   const robots = config.allowReadOnlyPreview ? { index: false, follow: false } : undefined;
-
-  if (config.platformMode === "self-hosted") {
-    return {
-      title: `${config.appName} — Self-Hosted Requirements Workspace`,
-      description:
-        "Open-source self-hosted workspace for collecting, prioritizing, and fulfilling structured project requirements.",
-      ...(robots ? { robots } : {}),
-    };
-  }
+  const isSelfHosted = config.platformMode === "self-hosted";
+  const title = isSelfHosted
+    ? `${config.appName} — Self-Hosted Requirements Workspace`
+    : `${config.appName} — ${site.headline}`;
+  const description = isSelfHosted
+    ? "Open-source self-hosted workspace for collecting, prioritizing, and fulfilling structured project requirements."
+    : site.description;
 
   return {
-    title: `${config.appName} — ${site.headline}`,
-    description:
-      site.description,
+    title,
+    description,
     ...(robots ? { robots } : {}),
+    openGraph: {
+      type: "website",
+      siteName: config.appName,
+      title,
+      description,
+      ...(config.appUrl ? { url: config.appUrl } : {}),
+    },
+    twitter: {
+      card: "summary",
+      title,
+      description,
+    },
   };
 }

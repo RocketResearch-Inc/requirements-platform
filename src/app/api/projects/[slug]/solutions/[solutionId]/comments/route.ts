@@ -4,6 +4,7 @@ import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { addSolutionComment, type SolutionRepository } from "@/lib/solutions-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 
 interface RouteContext {
   params: Promise<{ slug: string; solutionId: string }>;
@@ -22,22 +23,25 @@ export async function POST(request: Request, context: RouteContext) {
 
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "solution-comment",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to comment on a proposed solution." },
+      { status: 401, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "solution-comment",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 32 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status });
   }
+  const body = parsed.value;
 
   const project = await db.project.findUnique({
     where: { slug },

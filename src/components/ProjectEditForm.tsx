@@ -14,6 +14,7 @@ import { validateUpdateProjectInput, type RequirementDraftInput } from "@/lib/va
 interface ProjectEditFormProps {
   slug: string;
   hasSubmittedSolutions?: boolean;
+  hasFundedBounty?: boolean;
   initial: {
     title: string;
     description: string;
@@ -27,6 +28,7 @@ interface ProjectEditFormProps {
 export function ProjectEditForm({
   slug,
   hasSubmittedSolutions = false,
+  hasFundedBounty = false,
   initial,
 }: ProjectEditFormProps) {
   const router = useRouter();
@@ -42,6 +44,8 @@ export function ProjectEditForm({
   const [newReqTitle, setNewReqTitle] = useState("");
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -157,6 +161,27 @@ export function ProjectEditForm({
       setError("Network error while saving project.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleCancelProject() {
+    setError(null);
+    setCancelling(true);
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(slug)}/cancel`, {
+        method: "POST",
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(json.error ?? "Could not cancel project.");
+        return;
+      }
+      router.push("/account");
+      router.refresh();
+    } catch {
+      setError("Network error while cancelling project.");
+    } finally {
+      setCancelling(false);
     }
   }
 
@@ -349,21 +374,57 @@ export function ProjectEditForm({
         </div>
       </div>
 
-      <div className="flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
-        <button
-          type="button"
-          onClick={() => router.push(`/projects/${encodeURIComponent(slug)}`)}
-          className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200"
-        >
-          Cancel
-        </button>
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-5 py-2 text-sm font-bold text-slate-950 disabled:opacity-60"
-        >
-          {saving ? "Saving..." : "Save Changes"}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
+        <div>
+          {!hasFundedBounty && (
+            confirmingCancel ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-rose-300">Cancel this project permanently?</span>
+                <button
+                  type="button"
+                  disabled={cancelling || saving}
+                  onClick={handleCancelProject}
+                  className="rounded-lg border border-rose-400/50 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-60"
+                >
+                  {cancelling ? "Cancelling..." : "Yes, Cancel Project"}
+                </button>
+                <button
+                  type="button"
+                  disabled={cancelling}
+                  onClick={() => setConfirmingCancel(false)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300"
+                >
+                  Keep Open
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmingCancel(true)}
+                className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:border-rose-400/60"
+              >
+                Cancel Project
+              </button>
+            )
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => router.push(`/projects/${encodeURIComponent(slug)}`)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-200"
+          >
+            Back
+          </button>
+          <button
+            type="submit"
+            disabled={saving || cancelling}
+            className="rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-5 py-2 text-sm font-bold text-slate-950 disabled:opacity-60"
+          >
+            {saving ? "Saving..." : "Save Changes"}
+          </button>
+        </div>
       </div>
     </form>
   );

@@ -7,6 +7,7 @@ import {
   transitionServicePledge,
   type ServicePledgeRepository,
 } from "@/lib/service-pledges-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 
 interface RouteContext {
   params: Promise<{ slug: string; pledgeId: string }>;
@@ -29,22 +30,25 @@ export async function PATCH(request: Request, context: RouteContext) {
   const inviteToken = new URL(request.url).searchParams.get("invite");
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "pledge-transition",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to update a service pledge." },
+      { status: 401, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "pledge-transition",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 16 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status });
   }
+  const body = parsed.value;
 
   const rawAction =
     body && typeof body === "object" && typeof (body as Record<string, unknown>).action === "string"

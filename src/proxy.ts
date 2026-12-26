@@ -44,6 +44,41 @@ export function proxy(request: NextRequest) {
     request.nextUrl.searchParams.has("invite") || request.nextUrl.pathname.startsWith("/api/auth/")
       ? "no-referrer" : "strict-origin-when-cross-origin");
   response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  if (process.env.NODE_ENV === "production" && config.appUrl.startsWith("https://")) {
+    response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  const formActions = [
+    "'self'",
+    "https://accounts.google.com",
+    "https://github.com",
+    "https://login.microsoftonline.com",
+    "https://checkout.stripe.com",
+    "https://billing.stripe.com",
+  ];
+  const oidcIssuer = process.env.AUTH_OIDC_ISSUER?.trim();
+  if (oidcIssuer) {
+    try {
+      const origin = new URL(oidcIssuer).origin;
+      if (!formActions.includes(origin)) formActions.push(origin);
+    } catch {
+      // Invalid issuer URL is rejected by config readiness checks.
+    }
+  }
+  response.headers.set(
+    "Content-Security-Policy",
+    [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "frame-ancestors 'none'",
+      "img-src 'self' data: blob: https:",
+      "style-src 'self' 'unsafe-inline'",
+      "script-src 'self' 'unsafe-inline'",
+      "connect-src 'self'",
+      `form-action ${formActions.join(" ")}`,
+    ].join("; "),
+  );
 
   const { restrictedBeta } = config;
   if (restrictedBeta) response.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");

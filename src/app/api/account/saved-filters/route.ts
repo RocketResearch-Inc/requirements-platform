@@ -4,6 +4,7 @@ import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { canUseProFeatures } from "@/lib/entitlements";
 import { createSavedFilter, listSavedFilters, PRO_UPGRADE_UNAVAILABLE_MESSAGE } from "@/lib/pro-membership-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 
 export const runtime = "nodejs";
 
@@ -50,12 +51,11 @@ export async function POST(request: Request) {
   });
   if (limited) return limited;
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON payload." }, { status: 400, headers: NO_STORE_HEADERS });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 16 * 1024 });
+  if (!parsed.ok) {
+    return Response.json({ error: parsed.error }, { status: parsed.status, headers: NO_STORE_HEADERS });
   }
+  const rawBody = parsed.value;
 
   const outcome = await db.$transaction(
     (tx) => createSavedFilter({
