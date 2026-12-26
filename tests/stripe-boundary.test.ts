@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { processStripeWebhookEvent, type SubscriptionTransitionInput, type TransactionalWebhookRunner } from "../src/lib/billing/stripe-webhook.ts";
-import { startProBillingPortal } from "../src/lib/billing/pro-billing-service.ts";
+import {
+  buildStripeCustomerIdempotencyKey,
+  startProBillingPortal,
+  startProCheckout,
+} from "../src/lib/billing/pro-billing-service.ts";
 import { createPrismaWebhookRunner } from "../src/lib/billing/stripe-webhook-prisma.ts";
-import { startProCheckout } from "../src/lib/billing/pro-billing-service.ts";
 import type { PrismaClient } from "@prisma/client";
 
 const metadata = { app: "getreqs", tier: "PRO", userId: "u" };
@@ -120,4 +123,56 @@ test("active members and unverified addresses cannot create another Checkout ses
     assert.equal(result.ok,false);
     assert.equal(calls,0);
   }
+});
+
+test("Stripe customer idempotency key is deterministic across email case and isolates distinct users", () => {
+  const k1 = buildStripeCustomerIdempotencyKey("user_123", "Member@Example.com");
+  const k2 = buildStripeCustomerIdempotencyKey(" user_123 ", " member@example.com ");
+  const kOtherUser = buildStripeCustomerIdempotencyKey("user_456", "member@example.com");
+  const kOtherEmail = buildStripeCustomerIdempotencyKey("user_123", "other@example.com");
+
+  assert.equal(k1, k2);
+  assert.match(k1, /^getreqs-cus-[a-f0-9]{32}$/);
+  assert.notEqual(k1, kOtherUser);
+  assert.notEqual(k1, kOtherEmail);
+});
+
+test("startProCheckout adopts concurrently persisted customerId returned by saveStripeCustomerId", async () => {
+  let checkoutCustomerId: string | null = null;
+  const result = await startProCheckout({
+    user: {
+      id: "u_race",
+      email: "race@example.invalid",
+      emailVerified: now,
+      role: "USER",
+      accountTier: "FREE",
+      hasActiveOfficialSubscription: false,
+      hasActiveProSubscription: false,
+    },
+    proPriceId: "price_annual",
+    config: { proBillingEnabled: true, appUrl: "https://example.invalid" },
+    repo: {
+      async findBillingUser() {
+        return { id: "u_race", email: "race@example.invalid", stripeCustomerId: null };
+      },
+      async saveStripeCustomerId() {
+        // Simulate a concurrent request having already saved cus_winner first.
+        return "cus_winner";
+      },
+    },
+    gateway: {
+      async createCustomer() {
+        return { customerId: "cus_second" };
+      },
+      async createProCheckoutSession(params) {
+        checkoutCustomerId = params.customerId;
+        return { sessionId: "cs_race", url: "https://checkout.stripe.com/c/pay/cs_race" };
+      },
+      async createBillingPortalSession() {
+        throw new Error("unused");
+      },
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(checkoutCustomerId, "cus_winner");
 });

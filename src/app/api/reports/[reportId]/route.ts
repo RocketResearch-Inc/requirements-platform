@@ -113,6 +113,14 @@ const prismaModerationRepo: Pick<AbuseReportRepository, "findById" | "applyModer
   },
 };
 
+function isPostgresPermissionDenied(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
+  if (err.code === "42501" || err.meta?.code === "42501") return true;
+  if (typeof err.message === "string" && /42501|permission denied/i.test(err.message)) return true;
+  return false;
+}
+
 export async function PATCH(request: Request, context: RouteContext) {
   const { reportId } = await context.params;
   const user = await getCurrentEntitlementUser();
@@ -140,21 +148,34 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
   const rawBody = payload.value;
 
-  const outcome = await executeAdminModerationAction({
-    user,
-    reportId,
-    rawBody,
-    repo: prismaModerationRepo,
-  });
+  try {
+    const outcome = await executeAdminModerationAction({
+      user,
+      reportId,
+      rawBody,
+      repo: prismaModerationRepo,
+    });
 
-  if (!outcome.ok) {
-    return Response.json({ error: outcome.error }, { status: outcome.statusCode, headers: NO_STORE_HEADERS });
+    if (!outcome.ok) {
+      return Response.json({ error: outcome.error }, { status: outcome.statusCode, headers: NO_STORE_HEADERS });
+    }
+    return Response.json(
+      {
+        report: outcome.report,
+        audit: outcome.audit,
+      },
+      { status: 200, headers: NO_STORE_HEADERS },
+    );
+  } catch (err) {
+    if (isPostgresPermissionDenied(err)) {
+      return Response.json(
+        {
+          error:
+            "This moderation action requires operator-level database access on this deployment. Complete the removal via the operator runbook and use 'Record completed action'.",
+        },
+        { status: 501, headers: NO_STORE_HEADERS },
+      );
+    }
+    throw err;
   }
-  return Response.json(
-    {
-      report: outcome.report,
-      audit: outcome.audit,
-    },
-    { status: 200, headers: NO_STORE_HEADERS },
-  );
 }
