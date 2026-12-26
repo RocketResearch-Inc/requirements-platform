@@ -211,3 +211,37 @@ describe("project cancel & atomic star route guards", () => {
     assert.deepEqual(updatedData, { status: "CANCELLED", featuredUntil: null });
   });
 });
+
+describe("Wave 5 SEO, sitemap, favicon, OG card, and feed stats polish", () => {
+  it("emits canonical URL, OG image, summary_large_image card, favicon.ico, sitemap, and Solutions stat", async () => {
+    const { buildSiteMetadata } = await import("../src/lib/account-summary.ts");
+    const meta = buildSiteMetadata({
+      appName: "GetReqs",
+      platformMode: "hosted",
+      appUrl: "https://getreqs.io",
+    });
+    assert.equal(meta.metadataBase?.toString(), "https://getreqs.io/");
+    assert.deepEqual(meta.alternates, { canonical: "/" });
+    assert.equal(meta.openGraph.images[0]?.url, "https://getreqs.io/og-card.png");
+    assert.equal(meta.openGraph.images[0]?.width, 1200);
+    assert.equal(meta.openGraph.images[0]?.height, 630);
+    assert.equal(meta.twitter.card, "summary_large_image");
+    assert.deepEqual(meta.twitter.images, ["https://getreqs.io/og-card.png"]);
+
+    const fav = readFileSync(new URL("../public/favicon.ico", import.meta.url));
+    assert.equal(fav[0], 0);
+    assert.equal(fav[2], 1);
+    const og = readFileSync(new URL("../public/og-card.png", import.meta.url));
+    assert.equal(og.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+
+    const robotsSrc = readFileSync(new URL("../src/app/robots.ts", import.meta.url), "utf8");
+    assert.match(robotsSrc, /sitemap\.xml/);
+    const sitemapSrc = readFileSync(new URL("../src/app/sitemap.ts", import.meta.url), "utf8");
+    assert.match(sitemapSrc, /publicFeedWhere/);
+    const explorePageSrc = readFileSync(new URL("../src/app/explore/page.tsx", import.meta.url), "utf8");
+    assert.match(explorePageSrc, /generateMetadata/);
+    const exploreFeedSrc = readFileSync(new URL("../src/components/ExploreFeed.tsx", import.meta.url), "utf8");
+    assert.match(exploreFeedSrc, /showRewardsStat/);
+    assert.match(exploreFeedSrc, /<dt>Solutions<\/dt>/);
+  });
+});

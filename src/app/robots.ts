@@ -20,5 +20,6 @@ export default function robots(): MetadataRoute.Robots {
       allow: "/",
       disallow: ["/api/", "/account", "/admin/"],
     },
+    sitemap: `${config.appUrl.replace(/\/+$/, "")}/sitemap.xml`,
   };
 }
