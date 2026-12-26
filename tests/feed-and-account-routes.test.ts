@@ -31,7 +31,7 @@ const project = {
 it("round trips all tags and the keyword through account links, both pages, sign-in and feed API", () => {
   const saved = buildSavedFilterHref({ sort: "rewards", query: "Bus & rail", tags: ["transit", "civic"] });
   const view = parseFeedQuery(new URL(saved, origin).searchParams);
-  assert.deepEqual(view, { sort: "bounties", query: "Bus & rail", tags: ["transit", "civic"] });
+  assert.deepEqual(view, { sort: "bounties", query: "Bus & rail", tags: ["transit", "civic"], page: 1 });
   assert.deepEqual(parseFeedQuery({ q: ["Bus & rail", "other"], tag: ["Transit,civic", "transit"], sort: ["bounties", "top"] }), view);
   for (const path of ["/", "/explore"] as const) {
     const href = buildFeedHref(path, view);
@@ -62,7 +62,7 @@ it("ranks across candidate pages before applying the 100-card limit", async () =
 });
 
 it("reveals only active, enabled badges and the exact owner's eligible pin", () => {
-  assert.deepEqual(publicAuthor(author, now), { id: "author", name: "Demo", username: null, accountTier: "FREE", proBadge: false });
+  assert.deepEqual(publicAuthor(author, now), { id: "author", name: "Demo", username: null, image: null, accountTier: "FREE", proBadge: false });
   const visible = { ...author, showProBadge: true };
   assert.equal(publicAuthor(visible, now).proBadge, true);
   assert.equal(publicAuthor(visible, new Date("2032-01-01")).proBadge, false);
@@ -141,13 +141,11 @@ const evaluation = await import("../src/app/api/projects/[slug]/solutions/[solut
 const vote = await import("../src/app/api/projects/[slug]/vote/route.ts");
 hooks.deregister();
 
-it("runs GET /api/projects through guest, preview, free, Pro and mixed preview/SSO cases without leaking membership", async () => {
+it("runs GET /api/projects through guest, preview, free, Pro and requireAuthToBrowse cases without leaking membership", async () => {
   const request = new Request(origin + "/api/projects?sort=rewards&tag=transit&tag=civic&q=Bus");
   fixture.user = null;
-  fixture.config = config;
+  fixture.config = { ...config, requireAuthToBrowse: true };
   assert.equal((await feed.GET(request)).status, 401); // No DB fixture installed yet.
-  fixture.config = { ...config, allowReadOnlyPreview: true, enabledSsoProviders: ["google"] };
-  assert.equal((await feed.GET(request)).status, 401);
   fixture.config = { ...config, allowReadOnlyPreview: true, requireAuthToBrowse: true };
   assert.equal((await feed.GET(request)).status, 401);
   db.project = {
@@ -161,7 +159,7 @@ it("runs GET /api/projects through guest, preview, free, Pro and mixed preview/S
     },
   };
   for (const viewer of [null, { ...user, accountTier: "FREE", hasActiveProSubscription: false }, user]) {
-    fixture.config = { ...config, allowReadOnlyPreview: !viewer };
+    fixture.config = config;
     fixture.user = viewer;
     const response = await feed.GET(request);
     assert.equal(response.status, 200);
@@ -170,6 +168,7 @@ it("runs GET /api/projects through guest, preview, free, Pro and mixed preview/S
     assert.equal(body.sort, "bounties");
     assert.equal(body.projects[0].viewerHasVoted, !!viewer);
     assert.equal(body.projects[0].author.accountTier, "FREE");
+    assert.equal(body.pagination.page, 1);
     assert.doesNotMatch(JSON.stringify(body), /subscriptions|pinnedSolutionId|showProBadge|featuredUntil|userId/);
   }
 });

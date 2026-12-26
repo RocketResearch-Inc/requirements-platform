@@ -36,7 +36,11 @@ import { filterVisibleSolutionsForViewer, type SolutionStatus } from "./solution
 import { ConflictError } from "./errors.ts";
 
 export type AbuseReportStatusValue = "OPEN" | "REVIEWED_DISMISSED" | "ACTION_TAKEN";
-export type ImplementedModerationAction = "DISMISS_REPORT" | "RECORD_ACTION" | "HIDE_IMAGE";
+export type PersistedModerationAction = "DISMISS_REPORT" | "RECORD_ACTION" | "HIDE_IMAGE";
+export type ImplementedModerationAction =
+  | PersistedModerationAction
+  | "CANCEL_PROJECT"
+  | "REMOVE_AUTHOR";
 
 export interface AbuseReportRecord {
   id: string;
@@ -126,10 +130,17 @@ export type ModerateAbuseReportOutcome =
 
 const UNIMPLEMENTED_POLICY_ACTIONS = new Set([
   "REMOVE_IMAGE",
-  "CANCEL_PROJECT",
   "HIDE_PROJECT",
   "SUSPEND_USER",
   "BAN_USER",
+]);
+
+const IMPLEMENTED_ACTIONS = new Set<ImplementedModerationAction>([
+  "DISMISS_REPORT",
+  "RECORD_ACTION",
+  "HIDE_IMAGE",
+  "CANCEL_PROJECT",
+  "REMOVE_AUTHOR",
 ]);
 
 export async function submitAbuseReport(params: {
@@ -252,13 +263,15 @@ export async function executeAdminModerationAction(params: {
       error: detail,
     };
   }
-  if (rawAction !== "DISMISS_REPORT" && rawAction !== "RECORD_ACTION" && rawAction !== "HIDE_IMAGE") {
+  if (!IMPLEMENTED_ACTIONS.has(rawAction as ImplementedModerationAction)) {
     return {
       ok: false,
       statusCode: 400,
-      error: 'Moderation action must be "DISMISS_REPORT", "RECORD_ACTION", or "HIDE_IMAGE".',
+      error:
+        'Moderation action must be "DISMISS_REPORT", "RECORD_ACTION", "HIDE_IMAGE", "CANCEL_PROJECT", or "REMOVE_AUTHOR".',
     };
   }
+  const action = rawAction as ImplementedModerationAction;
 
   const resolutionNote = typeof input.resolutionNote === "string" ? input.resolutionNote.trim() : "";
   if (resolutionNote.length < 5 || resolutionNote.length > 1000 || resolutionNote.includes("\0")) {
@@ -276,18 +289,25 @@ export async function executeAdminModerationAction(params: {
   if (existing.status !== "OPEN") {
     return { ok: false, statusCode: 409, error: "This report has already been resolved." };
   }
-  if (rawAction === "HIDE_IMAGE" && existing.targetType !== "IMAGE") {
+  if (action === "HIDE_IMAGE" && existing.targetType !== "IMAGE") {
     return {
       ok: false,
       statusCode: 400,
       error: 'Moderation action "HIDE_IMAGE" is only valid for IMAGE reports.',
     };
   }
+  if (action === "CANCEL_PROJECT" && existing.targetType !== "PROJECT") {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Moderation action "CANCEL_PROJECT" is only valid for PROJECT reports.',
+    };
+  }
 
   const applied = await params.repo.applyModerationAction({
     reportId: params.reportId,
-    action: rawAction,
-    nextStatus: rawAction === "DISMISS_REPORT" ? "REVIEWED_DISMISSED" : "ACTION_TAKEN",
+    action,
+    nextStatus: action === "DISMISS_REPORT" ? "REVIEWED_DISMISSED" : "ACTION_TAKEN",
     actorId: params.user.id,
     resolutionNote,
     reviewedAt: params.now ?? new Date(),

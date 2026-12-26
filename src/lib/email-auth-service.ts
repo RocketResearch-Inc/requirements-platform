@@ -20,6 +20,7 @@ import bcrypt from "bcryptjs";
 import { newBetaSessionToken } from "./auth-policy.ts";
 import type { PlatformConfig } from "./config.ts";
 import { isEmailAllowedForInstance } from "./entitlements.ts";
+import { generateDefaultUsernameBase, validateProfileInput } from "./profile-service.ts";
 import type { TransactionalMailer } from "./mailer.ts";
 
 export const MIN_PASSWORD_LENGTH = 12;
@@ -101,6 +102,7 @@ export interface EmailAuthRepository {
   createUnverifiedEmailUser(data: {
     email: string;
     name: string;
+    username?: string | null;
     passwordHash: string;
     selfEnrollBeta: boolean;
   }): Promise<{ id: string; email: string }>;
@@ -172,6 +174,17 @@ export async function registerWithEmail(params: {
     return { ok: false, statusCode: 400, error: passwordCheck.error };
   }
 
+  let requestedUsername: string | null = null;
+  if (input.username !== undefined && input.username !== null && String(input.username).trim() !== "") {
+    const uCheck = validateProfileInput({ username: input.username });
+    if (!uCheck.ok) {
+      return { ok: false, statusCode: 400, error: uCheck.error };
+    }
+    requestedUsername = uCheck.data.username ?? null;
+  } else {
+    requestedUsername = generateDefaultUsernameBase(nameCheck.value, email);
+  }
+
   if (!isEmailAllowedForInstance(email, params.config)) {
     return { ok: false, statusCode: 400, error: "This email address is not eligible for registration." };
   }
@@ -208,6 +221,7 @@ export async function registerWithEmail(params: {
   await params.repo.createUnverifiedEmailUser({
     email,
     name: nameCheck.value,
+    username: requestedUsername,
     passwordHash,
     selfEnrollBeta: params.config.selfEnrollBeta,
   });

@@ -36,6 +36,7 @@ export interface ProjectInviteRecord {
 
 export interface ProjectInviteRepository {
   findUserIdByEmail(email: string): Promise<string | null>;
+  findUserByUsername?(username: string): Promise<{ id: string; email: string } | null>;
   listInvites(projectId: string): Promise<ProjectInviteRecord[]>;
   createInvite(data: {
     projectId: string;
@@ -118,7 +119,7 @@ export async function listProjectInvites(params: {
     statusCode: 200,
     invites: invites.map((inv) => ({
       ...inv,
-      sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(project.slug, inv.token, config.restrictedBeta),
+      sharePath: buildInviteSharePath(project.slug, inv.token, config.restrictedBeta),
     })),
   };
 }
@@ -161,20 +162,42 @@ export async function createProjectInvite(params: {
     return { ok: false, statusCode: 400, errors: validation.errors };
   }
 
-  const email = validation.data.email ?? null;
+  let email = validation.data.email ?? null;
+  let invitedUserId: string | null = null;
+
+  if (validation.data.username) {
+    if (!repo.findUserByUsername) {
+      return { ok: false, statusCode: 400, error: "Inviting by @username is not supported here." };
+    }
+    const found = await repo.findUserByUsername(validation.data.username);
+    if (!found) {
+      return { ok: false, statusCode: 404, error: `No member found with username @${validation.data.username}.` };
+    }
+    if (found.id === user.id) {
+      return { ok: false, statusCode: 400, error: "You already own this project." };
+    }
+    invitedUserId = found.id;
+    email = found.email.trim().toLowerCase();
+  }
+
+  if (email && email === user.email.trim().toLowerCase()) {
+    return { ok: false, statusCode: 400, error: "You already own this project." };
+  }
+
   if (config.restrictedBeta && (!email || !isEmailAllowedForInstance(email, config))) {
     return {
       ok: false,
       statusCode: 400,
-      error: "Enter an eligible Google account email address.",
+      error: config.selfEnrollBeta
+        ? "Enter a recipient email address or @username."
+        : "Enter an eligible Google account email address.",
     };
   }
 
-  if (config.selfEnrollBeta) {
-    return { ok: false, statusCode: 400, error: "Use the invitation code flow." };
-  }
   const now = params.now ?? new Date();
-  const invitedUserId = email ? await repo.findUserIdByEmail(email) : null;
+  if (!invitedUserId && email) {
+    invitedUserId = await repo.findUserIdByEmail(email);
+  }
   const days = validation.data.expiresInDays;
   const expiresAt = days ? new Date(now.getTime() + days * 86400000) : null;
   const invite = await repo.createInvite({
@@ -186,7 +209,7 @@ export async function createProjectInvite(params: {
     ok: true,
     statusCode: 201,
     invite,
-    sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(project.slug, invite.token, config.restrictedBeta),
+    sharePath: buildInviteSharePath(project.slug, invite.token, config.restrictedBeta),
   };
 }
 

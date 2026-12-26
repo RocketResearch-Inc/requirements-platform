@@ -1,5 +1,6 @@
 "use client";
 
+import "@/app/design-preview.css";
 import { useLayoutEffect, useState } from "react";
 import { RotateCcw, SwatchBook } from "lucide-react";
 import {

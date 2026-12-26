@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ReportButton } from "@/components/ReportButton";
+import { UserAvatar } from "@/components/UserAvatar";
 import {
   buildProposalAnchorId,
   resolveVisibleProposalHashTarget,
@@ -24,6 +25,7 @@ export interface SolutionPanelItem {
   id: string;
   authorId: string;
   authorLabel: string;
+  authorImage?: string | null;
   proBadge?: boolean;
   pinnedWork?: { title: string; href: string } | null;
   authorAccountTier?: "FREE" | "PRO" | "OFFICIAL";
@@ -342,6 +344,7 @@ export function SolutionsPanel({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <UserAvatar image={sol.authorImage} label={sol.authorLabel} size="xs" />
                     <span className="text-sm font-bold text-slate-100">@{sol.authorLabel}</span>
                     {(() => {
                       const badge = resolveEarnedCompletionBadge(sol.authorPublicAcceptedCount ?? 0);

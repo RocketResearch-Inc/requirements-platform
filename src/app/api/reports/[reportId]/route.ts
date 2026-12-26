@@ -50,14 +50,61 @@ const prismaModerationRepo: Pick<AbuseReportRepository, "findById" | "applyModer
         });
       }
 
+      if (action === "CANCEL_PROJECT" && report.targetType === "PROJECT") {
+        await tx.project.updateMany({
+          where: {
+            id: report.targetId,
+            status: { in: ["DRAFT", "OPEN", "EVALUATING"] },
+            OR: [{ bounty: null }, { bounty: { status: { not: "FUNDED" } } }],
+          },
+          data: {
+            status: "CANCELLED",
+            featuredUntil: null,
+          },
+        });
+      }
+
+      if (action === "REMOVE_AUTHOR") {
+        let targetUserId: string | null = null;
+        if (report.targetType === "PROJECT") {
+          targetUserId = (await tx.project.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ?? null;
+        } else if (report.targetType === "SOLUTION") {
+          targetUserId = (await tx.solution.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ?? null;
+        } else if (report.targetType === "COMMENT") {
+          targetUserId = (await tx.solutionComment.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ?? null;
+        } else if (report.targetType === "IMAGE") {
+          targetUserId = (await tx.projectImage.findUnique({ where: { id: report.targetId }, select: { uploadedById: true } }))?.uploadedById ?? null;
+        } else if (report.targetType === "PLEDGE") {
+          targetUserId = (await tx.servicePledge.findUnique({ where: { id: report.targetId }, select: { donorId: true } }))?.donorId ?? null;
+        }
+        if (targetUserId && targetUserId !== actorId) {
+          const targetUser = await tx.user.findUnique({ where: { id: targetUserId }, select: { role: true } });
+          if (targetUser && targetUser.role !== "ADMIN") {
+            await tx.betaRemoval.upsert({
+              where: { userId: targetUserId },
+              create: { userId: targetUserId, requestedAt: reviewedAt, revokedAt: reviewedAt },
+              update: { revokedAt: reviewedAt },
+            });
+            await tx.session.deleteMany({ where: { userId: targetUserId } });
+          }
+        }
+      }
+
+      const persistedAction =
+        action === "DISMISS_REPORT" || action === "HIDE_IMAGE" ? action : "RECORD_ACTION";
+      const auditReason =
+        action === "CANCEL_PROJECT" || action === "REMOVE_AUTHOR"
+          ? `[${action}] ${resolutionNote}`
+          : resolutionNote;
+
       const audit = await tx.moderationAuditLog.create({
         data: {
           actorId,
           reportId: report.id,
-          action,
+          action: persistedAction,
           targetType: report.targetType,
           targetId: report.targetId,
-          reason: resolutionNote,
+          reason: auditReason,
         },
       });
 

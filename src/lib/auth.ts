@@ -11,6 +11,7 @@
  */
 
 import { acceptedBetaRules, betaEnrollmentVersion, betaState } from "./beta-access.ts";
+import { assignUsernameIfMissing } from "./username-assignment.ts";
 import NextAuth, { AuthError } from "next-auth";
 import { registerInviteRecipient, registerProviderUser } from "./invitation-identity.ts";
 import { PrismaAdapter } from "@auth/prisma-adapter";
@@ -179,6 +180,12 @@ const { handlers, auth, signIn: authSignIn, signOut } = NextAuth({
           })
           .catch(() => console.error("[auth][error] OAuth email verification write failed"));
       }
+      if (user.id) {
+        await assignUsernameIfMissing(db, user.id, {
+          name: user.name,
+          email: verifiedEmail ?? user.email,
+        }).catch(() => undefined);
+      }
     },
   },
   callbacks: {
@@ -258,6 +265,9 @@ export async function getCurrentEntitlementUser(): Promise<EntitlementUser | nul
     id: user.id,
     email: user.email,
     emailVerified: user.emailVerified,
+    username: user.username ?? null,
+    name: user.name ?? null,
+    image: user.image ?? null,
     role: user.role,
     accountTier: getEffectiveAccountTier(user.subscriptions, now),
     hasActiveOfficialSubscription,
@@ -284,7 +294,7 @@ export async function pendingBetaUserId(): Promise<string | null> {
 export async function enrollBeta(expectedUserId: string, form: FormData): Promise<boolean> {
   const version = betaEnrollmentVersion(getConfig());
   if (!version || !acceptedBetaRules(form, version) || !expectedUserId || await pendingBetaUserId() !== expectedUserId) return false;
-  return db.$transaction(async (tx) => {
+  const enrolled = await db.$transaction(async (tx) => {
     // Take the same lock as the removal trigger in a separate statement.
     // The subsequent INSERT sees removals committed during the wait.
     await tx.$queryRaw`SELECT 1 AS locked FROM reqcore_lock_beta_removal(${expectedUserId}::text)`;
@@ -298,4 +308,13 @@ export async function enrollBeta(expectedUserId: string, form: FormData): Promis
     `;
     return count === 1;
   }, { isolationLevel: "ReadCommitted" });
+  if (enrolled) {
+    const rawPreferred = form.get("username");
+    const preferred = typeof rawPreferred === "string" && rawPreferred.trim().length > 0 ? rawPreferred.trim() : null;
+    await assignUsernameIfMissing(db, expectedUserId, {
+      preferred,
+      overwrite: Boolean(preferred),
+    }).catch(() => undefined);
+  }
+  return enrolled;
 }

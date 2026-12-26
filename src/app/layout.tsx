@@ -3,8 +3,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { ComposerModalButton, ComposerModalHost } from "@/components/ComposerModal";
-import { DesignPreview } from "@/components/DesignPreview";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import { NotificationsMenu } from "@/components/NotificationsMenu";
+import { UserAvatar } from "@/components/UserAvatar";
 import { buildSiteMetadata } from "@/lib/account-summary";
 import { getCurrentEntitlementUser, signOut } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
@@ -12,7 +12,10 @@ import { defaultLook, previewEnabled } from "@/lib/design-preview";
 import { canOfferBounty } from "@/lib/entitlements";
 import { THEME_INIT_SCRIPT } from "@/lib/theme-mode";
 import "./globals.css";
-import "./design-preview.css";
+import "./townsquare.css";
+
+const SYSTEM_DEFAULT_THEME_SCRIPT =
+  "try{delete document.documentElement.dataset.theme;}catch(e){}";
 
 export function generateMetadata(): Metadata {
   return buildSiteMetadata(getConfig());
@@ -26,11 +29,18 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");
   const showReadOnlyPreviewBanner =
     !showSyntheticDemoBanner && config.allowReadOnlyPreview && config.enabledSsoProviders.length === 0;
+  const PreviewBar = previewEnabled(config.appUrl)
+    ? (await import("@/components/DesignPreview")).DesignPreview
+    : null;
 
   return (
     <html lang="en" data-look={defaultLook} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: user ? THEME_INIT_SCRIPT : SYSTEM_DEFAULT_THEME_SCRIPT,
+          }}
+        />
       </head>
       <body className="min-h-screen antialiased">
         <a
@@ -39,13 +49,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         >
           Skip to main content
         </a>
-
-        {config.restrictedBeta && (
-          <div className="beta-notice-banner border-b border-slate-800 bg-slate-900 px-4 py-2 text-center text-xs text-slate-300 sm:text-sm">
-            18+ only · All members can see public projects. Keep sensitive information out of posts and links.
-            {" "}<Link className="font-medium text-sky-300 underline hover:text-sky-200" href="/moderation#how-to-report">Report a concern</Link>
-          </div>
-        )}
 
         {showSyntheticDemoBanner && (
           <div
@@ -65,7 +68,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </div>
         )}
 
-        {previewEnabled(config.appUrl) && <DesignPreview />}
+        {PreviewBar && <PreviewBar />}
 
         <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-md">
           <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
@@ -91,18 +94,23 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <Link href="/" prefetch={Boolean(user)} className="font-medium text-slate-300 hover:text-slate-100">
                 {config.appName} Feed
               </Link>
-              <ThemeToggle />
               {!showReadOnlyPreviewBanner && <ComposerModalButton className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-1.5 font-semibold text-slate-950">
                 <Plus size={15} aria-hidden="true" />
                 Post Requirements
               </ComposerModalButton>}
               {user ? (
                 <div className="header-account-actions flex items-center gap-2">
+                  <NotificationsMenu userId={user.id} />
                   <Link
                     href="/account"
-                    className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 py-1 pl-1.5 pr-3 text-xs text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
                   >
-                    My Account
+                    <UserAvatar
+                      image={user.image}
+                      label={user.username ?? user.name ?? user.email}
+                      size="xs"
+                    />
+                    <span>{user.username ? `@${user.username}` : "My Account"}</span>
                   </Link>
                   <form
                     action={async () => {

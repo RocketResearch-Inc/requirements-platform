@@ -1,6 +1,6 @@
 /**
  * Pure domain service for updating a member's public handle (`username`),
- * display name (`name`), and short profile bio (`bio`).
+ * display name (`name`), avatar/icon (`image`), and short profile bio (`bio`).
  */
 
 import type { EntitlementUser } from "./entitlements.ts";
@@ -31,16 +31,79 @@ const RESERVED_USERNAMES = new Set([
   "terms",
 ]);
 
+export const AVATAR_PRESET_IDS = [
+  "compass",
+  "rocket",
+  "sparkles",
+  "terminal",
+  "layers",
+  "cpu",
+  "shield",
+  "globe",
+] as const;
+
+export type AvatarPresetId = (typeof AVATAR_PRESET_IDS)[number];
+
+const AVATAR_PRESET_SET = new Set<string>(AVATAR_PRESET_IDS);
+
+export function parseAvatarPreset(image: string | null | undefined): AvatarPresetId | null {
+  if (!image || !image.startsWith("preset:")) return null;
+  const id = image.slice("preset:".length);
+  return AVATAR_PRESET_SET.has(id) ? (id as AvatarPresetId) : null;
+}
+
+export function isValidAvatarImage(raw: string): boolean {
+  if (parseAvatarPreset(raw)) return true;
+  if (raw.length > 500 || /[\u0000-\u001f\u007f]/.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Generates a clean, valid, non-reserved base username slug from a user's
+ * display name or email local-part (max 22 chars so a collision suffix fits cleanly).
+ */
+export function generateDefaultUsernameBase(
+  name?: string | null,
+  email?: string | null,
+): string {
+  const candidates: string[] = [];
+  if (name?.trim()) candidates.push(name.trim());
+  if (email?.includes("@")) candidates.push(email.split("@")[0] ?? "");
+
+  for (const raw of candidates) {
+    const cleaned = raw
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[-_]+|[-_]+$/g, "")
+      .replace(/-{2,}/g, "-")
+      .slice(0, 22)
+      .replace(/[-_]+$/g, "");
+    if (cleaned.length >= 2 && USERNAME_RE.test(cleaned) && !RESERVED_USERNAMES.has(cleaned)) {
+      return cleaned;
+    }
+  }
+  return "builder";
+}
+
 export interface UpdateProfileInput {
   username?: string | null;
   name?: string | null;
   bio?: string | null;
+  image?: string | null;
 }
 
 export interface ProfileRecord {
   username: string | null;
   name: string | null;
   bio: string | null;
+  image?: string | null;
 }
 
 export interface ProfileRepository {
@@ -105,6 +168,23 @@ export function validateProfileInput(
         return { ok: false, error: "Bio must be at most 300 characters." };
       }
       data.bio = trimmed;
+    }
+  }
+
+  if (input.image !== undefined) {
+    if (input.image === null || (typeof input.image === "string" && input.image.trim() === "")) {
+      data.image = null;
+    } else if (typeof input.image !== "string") {
+      return { ok: false, error: "Avatar image must be a string." };
+    } else {
+      const trimmed = input.image.trim();
+      if (!isValidAvatarImage(trimmed)) {
+        return {
+          ok: false,
+          error: "Avatar must be a built-in icon preset or a valid https:// image URL (max 500 chars).",
+        };
+      }
+      data.image = trimmed;
     }
   }
 

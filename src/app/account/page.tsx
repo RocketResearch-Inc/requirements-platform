@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
-import { ClaimInvitation } from "@/components/ClaimInvitation";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ProMembershipPanel } from "@/components/ProMembershipPanel";
 import { ProfileSettingsPanel } from "@/components/ProfileSettingsPanel";
+import { UserAvatar } from "@/components/UserAvatar";
 import { getCurrentEntitlementUser, signOut } from "@/lib/auth";
 
 export function generateMetadata(): Metadata {
@@ -33,8 +33,11 @@ const sharesPerPage = 50;
 async function enrolledShares(userId: string, email: string | null, page: number) {
   if (!email) return [];
   const active = {
-    invitedUserId: userId, email: { equals: email, mode: "insensitive" as const },
-    revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+    revokedAt: null,
+    AND: [
+      { OR: [{ invitedUserId: userId }, { email: { equals: email, mode: "insensitive" as const } }] },
+      { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+    ],
   };
   // Page projects before selecting a grant. Duplicate grants cannot crowd out other projects.
   const projects = await db.project.findMany({
@@ -216,14 +219,14 @@ export default async function AccountPage({ searchParams }: {
     db.user
       ? db.user.findUnique({
           where: { id: user.id },
-          select: { stripeCustomerId: true, username: true, name: true, bio: true },
+          select: { stripeCustomerId: true, username: true, name: true, bio: true, image: true },
         })
       : Promise.resolve(null),
   ]);
 
   const moreShares = config.selfEnrollBeta && candidateInvites.length > sharesPerPage;
   const sharedPrivateInvites = selectActiveSharedPrivateProjects(
-    config.restrictedBeta ? candidateInvites.slice(0, sharesPerPage).filter((invite) => invite.email && (!config.selfEnrollBeta || invite.invitedUserId)) : candidateInvites, user,
+    config.restrictedBeta ? candidateInvites.slice(0, sharesPerPage).filter((invite) => Boolean(invite.email || invite.invitedUserId)) : candidateInvites, user,
   );
   const visibleSolutions = selectVisibleAccountSolutions(
     mySolutions.map((sol) => ({
@@ -303,10 +306,22 @@ export default async function AccountPage({ searchParams }: {
             )}
           </div>
 
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-100">
-            My Projects &amp; Solutions
-          </h1>
-          <p className="font-mono text-xs text-slate-400">{user.email}</p>
+          <div className="flex items-center gap-3 pt-1">
+            <UserAvatar
+              image={billingAccount?.image ?? user.image ?? null}
+              label={billingAccount?.username ?? billingAccount?.name ?? user.email}
+              size="lg"
+            />
+            <div>
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-100">
+                My Projects &amp; Solutions
+              </h1>
+              <p className="font-mono text-xs text-slate-400">
+                {billingAccount?.username ? `@${billingAccount.username} · ` : ""}
+                {user.email}
+              </p>
+            </div>
+          </div>
           <p className="max-w-2xl text-xs leading-relaxed text-slate-400">
             Every account holder can create both public and private projects, vote on public projects, and propose
             solutions.
@@ -339,12 +354,11 @@ export default async function AccountPage({ searchParams }: {
         </div>
       </section>
 
-      {config.selfEnrollBeta && <ClaimInvitation email={user.email} />}
-
       <ProfileSettingsPanel
         initialUsername={billingAccount?.username ?? null}
         initialName={billingAccount?.name ?? null}
         initialBio={billingAccount?.bio ?? null}
+        initialImage={billingAccount?.image ?? user.image ?? null}
       />
 
       <ProMembershipPanel

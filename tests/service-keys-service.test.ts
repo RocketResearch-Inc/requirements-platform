@@ -197,7 +197,7 @@ describe("legacy mock grant revocation follows pledge authorization", () => {
       }
       assert.equal(result.statusCode, 403);
       assert.equal(grants.get(grant.id)?.revokedAt, null);
-      assert.equal((await revokeBoundServiceKey({ ...args, user: { ...donor, emailVerified: null } })).statusCode, 404);
+      assert.equal((await revokeBoundServiceKey({ ...args, user: { ...donor, emailVerified: null } })).statusCode, mode === "self-enroll-beta" ? 403 : 404);
       assert.equal((await revokeBoundServiceKey({ ...args, user: donor, project: { ...project, id: "other" } })).statusCode, 404);
       assert.equal(grants.get(grant.id)?.status, "ACTIVE");
       assert.equal((await revokeBoundServiceKey({ ...args, user: donor })).statusCode, 200);

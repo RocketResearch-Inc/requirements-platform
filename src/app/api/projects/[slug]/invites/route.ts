@@ -3,8 +3,7 @@ import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
 import { getConfig } from "@/lib/config";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { isEmailAllowedForInstance } from "@/lib/entitlements";
-import { readInvitationBody } from "@/lib/invitation-proof";
-import { issueInvitation, listOwnedShares } from "@/lib/pending-invitations";
+import { readBoundedJsonBody } from "@/lib/request-body";
 import { db } from "@/lib/db";
 import {
   createProjectInvite,
@@ -20,8 +19,18 @@ interface RouteContext {
 
 const prismaInviteRepo: ProjectInviteRepository = {
   async findUserIdByEmail(email) {
-    const user = await db.user.findUnique({ where: { email }, select: { id: true } });
+    const user = await db.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
     return user?.id ?? null;
+  },
+  async findUserByUsername(username) {
+    const user = await db.user.findUnique({
+      where: { username },
+      select: { id: true, email: true },
+    });
+    return user ? { id: user.id, email: user.email } : null;
   },
   async listInvites(projectId) {
     return db.projectInvite.findMany({
@@ -48,14 +57,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
   if (!user) return NextResponse.json({ error: "Sign in required." }, { status: 401, headers });
-  if (config.selfEnrollBeta) {
-    try {
-      const result = await listOwnedShares(user, slug);
-      return result ? NextResponse.json(result, { headers }) : new Response(null, { status: 404, headers });
-    } catch {
-      return new Response(null, { status: 503, headers });
-    }
-  }
+
   const project = await db.project.findUnique({
     where: { slug },
     select: {
@@ -76,8 +78,9 @@ export async function GET(_request: Request, context: RouteContext) {
   }
 
   const invites = config.restrictedBeta
-    ? outcome.invites.map(({ token: _token, invitedUserId, ...invite }) => ({
-        ...invite, unavailableInBeta: !invite.email || !isEmailAllowedForInstance(invite.email, config) || (config.selfEnrollBeta && !invitedUserId),
+    ? outcome.invites.map(({ token: _token, invitedUserId: _uid, ...invite }) => ({
+        ...invite,
+        unavailableInBeta: !invite.email || !isEmailAllowedForInstance(invite.email, config),
       }))
     : outcome.invites;
   return NextResponse.json({ invites }, { headers });
@@ -88,41 +91,18 @@ export async function POST(request: Request, context: RouteContext) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
   if (!user) return NextResponse.json({ error: "Sign in required." }, { status: 401, headers });
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "invite-create",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
-  }
 
-  if (config.selfEnrollBeta) {
-    if (request.headers.get("origin") !== new URL(config.appUrl).origin) {
-      return new Response(null, { status: 403, headers });
-    }
-    const input = await readInvitationBody(request);
-    if (!input) return NextResponse.json({ error: "An invitation form is required." }, { status: 400, headers });
-    try {
-      const owned = await db.project.findFirst({ where: { slug, authorId: user.id, visibility: "PRIVATE" },
-        select: { id: true } });
-      if (!owned) return new Response(null, { status: 404, headers });
-      const pending = await issueInvitation(user, owned.id, input);
-      if (!pending) return NextResponse.json({ error: "Check the recipient, duration and form version." },
-        { status: 400, headers });
-      return NextResponse.json({ pending }, { status: 201, headers });
-    } catch {
-      return NextResponse.json({ error: "Unable to issue a code. Refresh before retrying." }, { status: 503, headers });
-    }
-  }
+  const limited = await enforceWriteRateLimit({
+    bucket: "invite-create",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
-  let body: unknown = {};
-  try {
-    const text = await request.text();
-    body = text ? JSON.parse(text) : {};
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400, headers });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 16 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status, headers });
   }
 
   const project = await db.project.findUnique({
@@ -142,7 +122,7 @@ export async function POST(request: Request, context: RouteContext) {
   const outcome = await createProjectInvite({
     user,
     project,
-    rawBody: body,
+    rawBody: parsed.value,
     repo: prismaInviteRepo,
     config,
   });
@@ -155,7 +135,12 @@ export async function POST(request: Request, context: RouteContext) {
   }
 
   return NextResponse.json(
-    { invite: config.restrictedBeta ? { ...outcome.invite, token: undefined, invitedUserId: undefined } : outcome.invite, sharePath: outcome.sharePath },
+    {
+      invite: config.restrictedBeta
+        ? { ...outcome.invite, token: undefined, invitedUserId: undefined }
+        : outcome.invite,
+      sharePath: outcome.sharePath,
+    },
     { status: outcome.statusCode, headers },
   );
 }

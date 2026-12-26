@@ -360,7 +360,7 @@ export function ProjectEditForm({
 
         <div>
           <label htmlFor="edit-visibility" className="mb-1 block text-xs font-semibold text-slate-300">
-            Visibility (All Account Holders)
+            Visibility
           </label>
           <select
             id="edit-visibility"
@@ -368,8 +368,8 @@ export function ProjectEditForm({
             onChange={(e) => setVisibility(e.target.value as ProjectVisibility)}
             className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
           >
-            <option value="PUBLIC">Public (Community Ranked)</option>
-            <option value="PRIVATE">Private (Invite-Only · No Upgrade Needed)</option>
+            <option value="PUBLIC">Public — Anyone can browse and vote</option>
+            <option value="PRIVATE">Private — Only people you invite</option>
           </select>
         </div>
       </div>

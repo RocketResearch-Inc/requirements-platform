@@ -12,6 +12,7 @@ type AuthTab = "login" | "register" | "forgot" | "reset";
 export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthFormProps) {
   const [tab, setTab] = useState<AuthTab>(initialResetToken ? "reset" : "login");
   const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [resetToken, setResetToken] = useState(initialResetToken ?? "");
@@ -52,7 +53,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ name, username: username.trim() || undefined, email, password }),
       });
       const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
       if (!res.ok || !json.ok) {
@@ -226,6 +227,21 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
               autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label htmlFor="email-register-username" className="block text-xs font-medium text-slate-300">
+              Username (optional — auto-assigned if blank)
+            </label>
+            <input
+              id="email-register-username"
+              type="text"
+              maxLength={30}
+              autoComplete="username"
+              placeholder="e.g. alex-dev"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
             />
           </div>

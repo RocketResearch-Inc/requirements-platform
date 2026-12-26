@@ -5,6 +5,8 @@ import { EmailAuthForm } from "@/components/EmailAuthForm";
 import { betaEnrollmentVersion } from "@/lib/beta-access";
 import { pendingBetaUserId, enrollBeta, getCurrentEntitlementUser, signIn, signOut } from "@/lib/auth";
 import { getConfig, type SsoProviderId } from "@/lib/config";
+import { db } from "@/lib/db";
+import { generateDefaultUsernameBase } from "@/lib/profile-service";
 import { sanitizeReturnPath } from "@/lib/validation";
 
 export function generateMetadata(): Metadata {
@@ -45,6 +47,15 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
   const user = await getCurrentEntitlementUser().catch(() => null);
   const version = betaEnrollmentVersion(config);
   const pending = config.restrictedBeta && version && !user ? await pendingBetaUserId() : null;
+  const pendingProfile =
+    pending && db.user?.findUnique
+      ? await db.user
+          .findUnique({ where: { id: pending }, select: { username: true, name: true, email: true } })
+          .catch(() => null)
+      : null;
+  const suggestedUsername =
+    pendingProfile?.username ??
+    (pendingProfile ? generateDefaultUsernameBase(pendingProfile.name, pendingProfile.email) : "");
   const params = await searchParams;
   const returnTo = sanitizeReturnPath(params.returnTo, "/");
   if (user && params.resume === "1") redirect(returnTo);
@@ -132,6 +143,23 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
             redirect(ok ? returnTo : "/signin?error=enrollment");
           }}>
             <input type="hidden" name="rulesVersion" value={version} />
+            <div>
+              <label htmlFor="enroll-username" className="mb-1 block text-xs font-semibold text-slate-300">
+                Choose your @username (handle)
+              </label>
+              <input
+                id="enroll-username"
+                name="username"
+                type="text"
+                defaultValue={suggestedUsername}
+                maxLength={30}
+                placeholder="e.g. alex-dev"
+                className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                Shown on public posts and proposals. You can change it anytime in Account.
+              </p>
+            </div>
             <label className="block"><input required type="checkbox" name="adult" value="yes" /> I am at least 18 years old.</label>
             <label className="block"><input required type="checkbox" name="content" value="yes" /> I agree to post only non-sensitive content, including in private projects and linked material. I will leave out credentials, confidential information and sensitive personal details.</label>
             {config.selfEnrollBeta && (
