@@ -50,15 +50,19 @@ export async function POST(request: Request, context: RouteContext) {
 
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "project-vote",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to vote on projects." },
+      { status: 401, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "project-vote",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
   const project = await db.project.findUnique({
     where: { slug },

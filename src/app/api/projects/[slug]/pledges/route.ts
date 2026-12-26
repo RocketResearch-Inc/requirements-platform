@@ -8,6 +8,7 @@ import {
   listProjectServicePledges,
   type ServicePledgeRepository,
 } from "@/lib/service-pledges-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 
 interface RouteContext {
   params: Promise<{ slug: string }>;
@@ -80,22 +81,25 @@ export async function POST(request: Request, context: RouteContext) {
   const inviteToken = new URL(request.url).searchParams.get("invite");
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "pledge-create",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to post a service pledge." },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "pledge-create",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 32 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status, headers: NO_STORE_HEADERS });
   }
+  const body = parsed.value;
 
   const project = await loadPledgeProject(slug);
   const outcome = await createServicePledge({

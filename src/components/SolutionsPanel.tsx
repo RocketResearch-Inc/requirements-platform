@@ -375,9 +375,12 @@ export function SolutionsPanel({
                   </span>
                 </div>
 
-                <p className="text-sm text-slate-200">{sol.summary}</p>
+                <p className="whitespace-pre-wrap break-words text-sm text-slate-200">{sol.summary}</p>
                 {currentUserId && <ReportButton targetType="SOLUTION" targetId={sol.id} inviteToken={inviteToken} />}
-                {sol.approach && <p className="text-xs text-slate-400">{sol.approach}</p>}
+                {sol.approach && <p className="whitespace-pre-wrap break-words text-xs text-slate-400">{sol.approach}</p>}
+                {sol.deliverableNotes && (
+                  <p className="whitespace-pre-wrap break-words text-xs text-slate-400">{sol.deliverableNotes}</p>
+                )}
 
                 {(sol.repositoryUrl || sol.deliverableUrl) && (
                   <div className="flex flex-wrap gap-3 font-mono text-xs text-sky-300">
@@ -592,7 +595,7 @@ export function SolutionsPanel({
                     {sol.comments.map((c) => (
                       <div key={c.id} id={`comment-${c.id}`} tabIndex={-1} className="scroll-mt-24 target:ring-2 target:ring-sky-400 rounded-lg bg-[#07090e] px-3 py-2 text-xs">
                         <span className="font-semibold text-slate-300">@{c.authorLabel}: </span>
-                        <span className="text-slate-400">{c.body}</span>
+                        <span className="whitespace-pre-wrap break-words text-slate-400">{c.body}</span>
                         {currentUserId && <ReportButton targetType="COMMENT" targetId={c.id} inviteToken={inviteToken} />}
                       </div>
                     ))}

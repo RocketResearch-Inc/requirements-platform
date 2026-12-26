@@ -1,8 +1,17 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { canBrowsePublic, canOfferBounty } from "@/lib/entitlements";
 import { QuickAddComposer } from "@/components/QuickAddComposer";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  return {
+    title: `Post Requirements — ${config.appName}`,
+    description: `Draft and publish structured project requirements on ${config.appName}.`,
+  };
+}
 
 export default async function NewProjectPage() {
   const config = getConfig();

@@ -9,23 +9,33 @@ interface RouteContext {
   params: Promise<{ slug: string }>;
 }
 
+function isUniqueConstraintError(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002");
+}
+
 const prismaStarRepo: ProjectStarRepository = {
   async toggleStar(projectId, userId) {
     return db.$transaction(async (tx) => {
-      const existing = await tx.projectStar.findUnique({
-        where: { userId_projectId: { userId, projectId } },
+      const deleted = await tx.projectStar.deleteMany({
+        where: { userId, projectId },
       });
-      if (existing) {
-        await tx.projectStar.delete({
-          where: { userId_projectId: { userId, projectId } },
-        });
-      } else {
-        await tx.projectStar.create({
-          data: { userId, projectId },
-        });
+      let starred = false;
+      if (deleted.count === 0) {
+        try {
+          await tx.projectStar.create({
+            data: { userId, projectId },
+          });
+          starred = true;
+        } catch (err) {
+          if (isUniqueConstraintError(err)) {
+            starred = true;
+          } else {
+            throw err;
+          }
+        }
       }
       const starCount = await tx.projectStar.count({ where: { projectId } });
-      return { starred: !existing, starCount };
+      return { starred, starCount };
     });
   },
 };
@@ -35,15 +45,19 @@ export async function POST(request: Request, context: RouteContext) {
   const inviteToken = new URL(request.url).searchParams.get("invite");
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "project-star",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to star this project." },
+      { status: 401, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "project-star",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
   const project = await db.project.findUnique({
     where: { slug },

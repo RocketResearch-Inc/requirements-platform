@@ -365,7 +365,7 @@
   [data-look] main { padding-block: 24px; }
   [data-look] header nav { gap: 5px 12px; font-size: 13px; }
   [data-look] header nav a:is([href="/projects/new"],[href="/signin"]) { padding: 6px 9px; }
-  [data-look] header nav > div { width: 100%; }
+  [data-look] header nav > .header-account-actions { width: 100%; }
   [data-look] .feed-intro { background: none; padding: 0; }
   [data-look] .feed-intro p { font-size: 14px; }
   [data-look] .feed-sorts { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
@@ -1415,6 +1415,31 @@
 
 
 /* Keep account controls reachable on looks that predate the discovery rail. */
+[data-look] .beta-notice-banner {
+  background: var(--soft);
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+}
+[data-look] .beta-notice-banner a {
+  color: var(--accent);
+}
+[data-look] .signin-card h1 {
+  font-size: clamp(1.5rem, 2.5vw, 1.85rem);
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+[data-look] .signin-overview h2 {
+  font-size: clamp(1.35rem, 2.2vw, 1.65rem);
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+[data-look] .signin-eligibility {
+  color: var(--muted);
+}
+[data-look] .theme-toggle {
+  width: auto;
+  flex-shrink: 0;
+}
 :is(html:not([data-look]), [data-look="market"], [data-look="ledger"], [data-look="studio"]) .community-rail {
   display: block;
   padding: 12px;

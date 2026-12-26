@@ -1,8 +1,18 @@
+import type { Metadata } from "next";
 import { ClaimInvitation } from "@/components/ClaimInvitation";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ProMembershipPanel } from "@/components/ProMembershipPanel";
+import { ProfileSettingsPanel } from "@/components/ProfileSettingsPanel";
 import { getCurrentEntitlementUser, signOut } from "@/lib/auth";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  return {
+    title: `My Account — ${config.appName}`,
+    description: `Manage your profile, projects, proposed solutions, stars, and saved filters on ${config.appName}.`,
+  };
+}
 import {
   buildProposalDeepLink,
   selectActiveSharedPrivateProjects,
@@ -203,10 +213,10 @@ export default async function AccountPage({ searchParams }: {
           orderBy: { updatedAt: "desc" },
         })
       : Promise.resolve([]),
-    config.proBillingEnabled && db.user
+    db.user
       ? db.user.findUnique({
           where: { id: user.id },
-          select: { stripeCustomerId: true },
+          select: { stripeCustomerId: true, username: true, name: true, bio: true },
         })
       : Promise.resolve(null),
   ]);
@@ -330,6 +340,12 @@ export default async function AccountPage({ searchParams }: {
       </section>
 
       {config.selfEnrollBeta && <ClaimInvitation email={user.email} />}
+
+      <ProfileSettingsPanel
+        initialUsername={billingAccount?.username ?? null}
+        initialName={billingAccount?.name ?? null}
+        initialBio={billingAccount?.bio ?? null}
+      />
 
       <ProMembershipPanel
         key={user.id}

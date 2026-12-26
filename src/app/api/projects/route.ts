@@ -6,6 +6,7 @@ import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { canAccessFeed } from "@/lib/entitlements";
 import { createProjectWithRequirements, type ProjectCreateRepository } from "@/lib/projects-service";
+import { readBoundedJsonBody } from "@/lib/request-body";
 import { rankPublicFeed } from "@/lib/ranking";
 import { parseFeedQuery } from "@/lib/feed-query";
 import { publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
@@ -120,22 +121,25 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (user) {
-    const limited = await enforceWriteRateLimit({
-      bucket: "project-create",
-      request,
-      userId: user.id,
-      trustedProxyMode: config.trustedProxyMode,
-    });
-    if (limited) return limited;
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in with an account to publish requirements." },
+      { status: 401, headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" } },
+    );
   }
+  const limited = await enforceWriteRateLimit({
+    bucket: "project-create",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 128 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status });
   }
+  const body = parsed.value;
 
   const billing = createBillingProvider(config);
   const outcome = await createProjectWithRequirements({

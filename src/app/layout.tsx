@@ -41,9 +41,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         </a>
 
         {config.restrictedBeta && (
-          <div className="bg-slate-900 p-2 text-center text-sm text-sky-100">
+          <div className="beta-notice-banner border-b border-slate-800 bg-slate-900 px-4 py-2 text-center text-xs text-slate-300 sm:text-sm">
             18+ only · All members can see public projects. Keep sensitive information out of posts and links.
-            {" "}<Link className="underline" href="/moderation#how-to-report">Report a concern</Link>
+            {" "}<Link className="font-medium text-sky-300 underline hover:text-sky-200" href="/moderation#how-to-report">Report a concern</Link>
           </div>
         )}
 
@@ -69,7 +69,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
         <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-md">
           <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
-            <Link href="/" className="brand-lockup flex items-center gap-2.5 font-bold tracking-tight text-slate-100">
+            <Link href="/" prefetch={Boolean(user)} className="brand-lockup flex items-center gap-2.5 font-bold tracking-tight text-slate-100">
               <span
                 aria-hidden="true"
                 className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-sky-400 to-emerald-400 font-mono text-xs font-extrabold text-slate-950"
@@ -88,7 +88,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </Link>
 
             <nav aria-label="Primary" className="flex items-center gap-3 text-sm text-slate-300">
-              <Link href="/" className="font-medium text-slate-300 hover:text-slate-100">
+              <Link href="/" prefetch={Boolean(user)} className="font-medium text-slate-300 hover:text-slate-100">
                 {config.appName} Feed
               </Link>
               <ThemeToggle />
@@ -97,7 +97,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 Post Requirements
               </ComposerModalButton>}
               {user ? (
-                <div className="flex items-center gap-2">
+                <div className="header-account-actions flex items-center gap-2">
                   <Link
                     href="/account"
                     className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-slate-200 hover:border-sky-400/50 hover:text-sky-200"

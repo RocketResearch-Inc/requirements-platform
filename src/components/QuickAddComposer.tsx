@@ -120,6 +120,7 @@ export function QuickAddComposer({
   const reqListRef = useRef<HTMLUListElement | null>(null);
   const publishedCardRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusRef = useRef<RequirementFocusTarget | null>(null);
+  const stagedImagesRef = useRef<StagedImageDraft[]>([]);
   const submittingRef = useRef(false);
   const [activeTemplate, setActiveTemplate] = useState<string | null>(null);
   const [title, setTitle] = useState("");
@@ -182,6 +183,18 @@ export function QuickAddComposer({
       reqInputRef.current?.focus();
     }
   }, [requirements]);
+
+  useEffect(() => {
+    stagedImagesRef.current = stagedImages;
+  }, [stagedImages]);
+
+  useEffect(() => {
+    return () => {
+      for (const item of stagedImagesRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!createdResult) return;
@@ -837,7 +850,7 @@ export function QuickAddComposer({
               onChange={(e) => setDeliverable(e.target.value)}
               required
               aria-invalid={Boolean(fieldErrors.deliverable)}
-              placeholder="e.g. Open-source repo + Docker image + tests"
+              placeholder="e.g. Open-source repo + Docker image"
               className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
             />
           </div>
