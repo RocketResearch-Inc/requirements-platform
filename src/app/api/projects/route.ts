@@ -9,7 +9,7 @@ import { createProjectWithRequirements, type ProjectCreateRepository } from "@/l
 import { readBoundedJsonBody } from "@/lib/request-body";
 import { rankPublicFeed } from "@/lib/ranking";
 import { parseFeedQuery } from "@/lib/feed-query";
-import { publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
+import { DEFAULT_FEED_PAGE_SIZE, paginateFeedItems, publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
 import { displayAuthorSelect, publicAuthor } from "@/lib/member-display";
 
 const prismaProjectRepo: ProjectCreateRepository = {
@@ -74,31 +74,36 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const search = parseFeedQuery(searchParams);
-  const { sort } = search;
+  const { sort, page } = search;
+  const rawLimit = Number(searchParams.get("limit") ?? DEFAULT_FEED_PAGE_SIZE);
+  const pageSize = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 50 ? rawLimit : DEFAULT_FEED_PAGE_SIZE;
   const now = new Date();
-  const ids = await selectFeedIds(search, now, (args) => db.project.findMany(args));
-  const projects = await db.project.findMany({
-    where: { ...publicFeedWhere, id: { in: ids } },
-    orderBy: { id: "asc" },
-    include: {
-      author: { select: displayAuthorSelect },
-      requirements: {
-        orderBy: { order: "asc" },
-      },
-      bounty: {
-        select: { amountCents: true, currency: true, status: true, provider: true },
-      },
-      votes: user
-        ? {
-            where: { userId: user.id },
-            select: { userId: true },
-          }
-        : false,
-      _count: {
-        select: { solutions: true },
-      },
-    },
-  });
+  const allRankedIds = await selectFeedIds(search, now, (args) => db.project.findMany(args));
+  const { items: pageIds, pagination } = paginateFeedItems(allRankedIds, page, pageSize);
+  const projects = pageIds.length
+    ? await db.project.findMany({
+        where: { ...publicFeedWhere, id: { in: pageIds } },
+        orderBy: { id: "asc" },
+        include: {
+          author: { select: displayAuthorSelect },
+          requirements: {
+            orderBy: { order: "asc" },
+          },
+          bounty: {
+            select: { amountCents: true, currency: true, status: true, provider: true },
+          },
+          votes: user
+            ? {
+                where: { userId: user.id },
+                select: { userId: true },
+              }
+            : false,
+          _count: {
+            select: { solutions: true },
+          },
+        },
+      })
+    : [];
 
   const ranked = rankPublicFeed(
     projects.map(({ votes, featuredUntil: _placement, author, ...p }) => ({
@@ -113,7 +118,7 @@ export async function GET(request: Request) {
     search,
   );
 
-  return NextResponse.json({ sort, projects: ranked }, {
+  return NextResponse.json({ sort, projects: ranked, pagination }, {
     headers: { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" },
   });
 }

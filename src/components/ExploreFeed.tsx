@@ -5,6 +5,7 @@ import { ComposerModalButton } from "@/components/ComposerModal";
 import { DismissibleFeedGuidance } from "@/components/DismissibleFeedGuidance";
 import { ProjectPrint } from "@/components/ProjectPrint";
 import { ReportButton } from "@/components/ReportButton";
+import { UserAvatar } from "@/components/UserAvatar";
 import { VoteButton } from "@/components/VoteButton";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { formatBountyListLabel, isSimulatedBounty } from "@/lib/bounty-display";
@@ -19,7 +20,7 @@ import {
 } from "@/lib/entitlements";
 import { buildProjectImageUrl, getDemoSampleIllustration } from "@/lib/images-service";
 import { buildFeedHref, buildSavedFilterHref, parseFeedQuery, type FeedSearchParams } from "@/lib/feed-query";
-import { publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
+import { DEFAULT_FEED_PAGE_SIZE, paginateFeedItems, publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
 import { displayAuthorSelect, featuredWhere, publicAuthor } from "@/lib/member-display";
 import { hasActiveFundedBounty, rankPublicFeed, type FeedSort } from "@/lib/ranking";
 import { sanitizeReturnPath } from "@/lib/validation";
@@ -132,7 +133,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
     publicAcceptedRows.map((row) => [row.authorId, row._count._all]),
   );
 
-  const ranked = rankPublicFeed(
+  const rankedAll = rankPublicFeed(
     projects.map((p) => ({
       ...p,
       bountyAmountCents: p.bounty?.amountCents ?? 0,
@@ -143,6 +144,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
     now,
     search,
   );
+  const { items: ranked, pagination } = paginateFeedItems(rankedAll, search.page, DEFAULT_FEED_PAGE_SIZE);
 
   const tabs: Array<{ id: FeedSort; label: string }> = [
     { id: "trending", label: "Trending" },
@@ -176,7 +178,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
       <div className="feed-tools flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#111725] p-3">
         <nav aria-label="Sort public projects" className="feed-sorts flex flex-wrap gap-1.5">
           {tabs.map((tab) => {
-            const href = buildFeedHref(basePath, { ...search, sort: tab.id });
+            const href = buildFeedHref(basePath, { ...search, sort: tab.id, page: 1 });
             const active = sort === tab.id;
             const Icon = sortIcons[tab.id];
             return (
@@ -311,14 +313,22 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
               <dd>{totalServicePledges}</dd>
             </div>
           </dl>
-          {user && <div className="community-rail-actions">
-            <ComposerModalButton className="community-rail-primary">
-              + Post Requirements
-            </ComposerModalButton>
-            <Link href="/account" className="community-rail-secondary">
-              My Account &amp; Pro Tools
-            </Link>
-          </div>}
+          {user ? (
+            <div className="community-rail-actions">
+              <ComposerModalButton className="community-rail-primary">
+                + Post Requirements
+              </ComposerModalButton>
+              <Link href="/account" className="community-rail-secondary">
+                My Account &amp; Pro Tools
+              </Link>
+            </div>
+          ) : (
+            <div className="community-rail-actions">
+              <Link href={`/signin?returnTo=${encodeURIComponent(requestedPath)}`} className="community-rail-primary">
+                Sign In to Post &amp; Vote
+              </Link>
+            </div>
+          )}
           {config.platformMode === "self-hosted" && (
             <p className="border-t border-slate-800 pt-2.5 text-[11px] text-slate-400">
               Self-hosted edition
@@ -387,11 +397,11 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                   {/* Streamlined single top kicker: quiet author line on left, at most one highlight chip on right */}
                   <div className="post-kicker flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="post-author inline-flex items-center gap-1.5 text-slate-400">
-                      {preview && (
-                        <span className="author-initial" aria-hidden="true">
-                          {(project.author.username ?? project.author.name ?? "M").slice(0, 1).toUpperCase()}
-                        </span>
-                      )}
+                      <UserAvatar
+                        image={author.image}
+                        label={project.author.username ?? project.author.name ?? "member"}
+                        size="xs"
+                      />
                       <span className="font-medium text-slate-300">
                         @{project.author.username ?? project.author.name ?? "member"}
                       </span>
@@ -525,6 +535,35 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
               </article>
             );
           })}
+
+          {pagination.totalPages > 1 && (
+            <nav
+              aria-label="Feed pagination"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#111725] px-4 py-3 text-xs text-slate-300"
+            >
+              <span className="font-mono text-slate-400">
+                Page {pagination.page} of {pagination.totalPages} · {pagination.totalCount} specs
+              </span>
+              <div className="flex items-center gap-2">
+                {pagination.hasPrevPage && (
+                  <Link
+                    href={buildFeedHref(basePath, { ...search, page: pagination.page - 1 })}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-semibold text-slate-100 hover:border-sky-400/50"
+                  >
+                    ← Previous
+                  </Link>
+                )}
+                {pagination.hasNextPage && (
+                  <Link
+                    href={buildFeedHref(basePath, { ...search, page: pagination.page + 1 })}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-semibold text-slate-100 hover:border-sky-400/50"
+                  >
+                    Next →
+                  </Link>
+                )}
+              </div>
+            </nav>
+          )}
         </div>
       )}
     </div>

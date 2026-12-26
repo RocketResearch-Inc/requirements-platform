@@ -95,16 +95,21 @@ it("renders exactly Sign In, public privacy text and a safe error without exposi
   assert.match(notice, /You can hide it in your account/);
 });
 
-it("renders both interactive feed paths with the correct guide, tags, sponsored placement and error state", async () => {
-  fixture.config = config;
+it("renders both interactive feed paths with anonymous browsing, auth gating when configured, guide, tags, sponsored placement and error state", async () => {
   const params = { searchParams: Promise.resolve({ q: "guide", tag: ["transit", "civic"], sort: "top" }) };
   for (const [page, path] of [[Home, "/"], [Explore, "/explore"]] as const) {
     const element = await page(params);
+    fixture.config = { ...config, requireAuthToBrowse: true };
     fixture.user = null;
     await assert.rejects(element.type(element.props), { message: "/signin?returnTo=" + encodeURIComponent(path + "?sort=top&q=guide&tag=transit&tag=civic") });
+    fixture.config = config;
     db.project = { findMany: async () => [project], findFirst: async () => project, findUnique: async () => project };
     db.solution = { groupBy: async () => [], findMany: async () => [solution], count: async () => 1 };
     db.savedFilter = { findMany: async () => [filter] };
+    // Anonymous guests can browse the public feed when requireAuthToBrowse is false
+    const guestHtml = renderToStaticMarkup(await element.type(element.props));
+    assert.match(guestHtml, /Transit access/);
+    assert.match(guestHtml, /Sign In to Post &amp; Vote/);
     for (const dismissed of [false, true]) {
       fixture.user = { ...pro, feedInstructionsDismissedAt: dismissed ? new Date() : null };
       const html = renderToStaticMarkup(await element.type(element.props));
@@ -261,14 +266,14 @@ it("pages enrolled shares by project and rechecks recipient bindings before disp
   db.projectInvite = { findMany: async () => assert.fail("unexpected raw invite pagination") };
   db.project = { findMany: async (query: any) => {
     if (!query.where.invites) return [];
-    assert.equal(query.where.invites.some.invitedUserId, pro.id);
     assert.equal(query.where.invites.some.revokedAt, null);
+    assert.equal(query.where.invites.some.AND[0].OR[0].invitedUserId, pro.id);
     assert.equal(query.select.invites.take, 1);
     assert.equal(query.skip, 50);
     assert.equal(query.take, 51);
     return Array.from({ length: 51 }, (_, i) => ({
       ...project, id: String(i), authorId: "owner", visibility: "PRIVATE", title: "Fixture " + i + " end",
-      invites: [{ id: String(i), email: pro.email, invitedUserId: i === 1 ? null : pro.id,
+      invites: [{ id: String(i), email: i === 1 ? "other@example.com" : pro.email, invitedUserId: i === 1 ? "other" : pro.id,
         expiresAt: null, revokedAt: null }],
     }));
   } };

@@ -550,7 +550,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     restrictedBeta,
     selfEnrollBeta,
     betaAllowedEmails: restrictedBeta ? parseBetaEmails(env.BETA_ALLOWED_EMAILS) : [],
-    requireAuthToBrowse: restrictedBeta || parseBoolean(env.REQUIRE_AUTH_TO_BROWSE, false),
+    requireAuthToBrowse: (restrictedBeta && !selfEnrollBeta) || parseBoolean(env.REQUIRE_AUTH_TO_BROWSE, false),
     allowedEmailDomains: parseEmailDomains(env.ALLOWED_EMAIL_DOMAINS),
     billingProvider: effectiveBillingProvider,
     liveBillingEnabled,

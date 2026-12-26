@@ -59,51 +59,6 @@ const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "i
 const MAX_STAGED_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_STAGED_IMAGES = 6;
 
-const STARTER_TEMPLATES: Record<
-  string,
-  {
-    label: string;
-    title: string;
-    description: string;
-    deliverable: string;
-    tags: string[];
-    requirements: RequirementDraftInput[];
-  }
-> = {
-  cli: {
-    label: "⚡ CLI Tool",
-    title: "Local Postgres Migration Diff & Drift Guard CLI",
-    description:
-      "AI coding agents generate schema migrations rapidly. Build a zero-config CLI that checks migrations for destructive locks or column drops before CI.",
-    deliverable: "Open-source CLI package + GitHub Action + test suite",
-    tags: ["postgres", "cli", "devtools"],
-    requirements: [
-      { title: "Parse SQL & Prisma migrations without needing a live production DB", priority: "MUST_HAVE" },
-      { title: "Flag destructive ops (DROP COLUMN, full table rewrites)", priority: "MUST_HAVE" },
-      { title: "Emit terminal table and JSON output for CI annotations", priority: "NICE_TO_HAVE" },
-    ],
-  },
-  webapp: {
-    label: "🎨 Web App",
-    title: "Shared Design-Token Diff Viewer",
-    description: "Compare two CSS/JSON token files side-by-side with live previews and contrast checks.",
-    deliverable: "Hosted web app + shareable diff links + Markdown release notes export",
-    tags: ["design-systems", "web", "accessibility"],
-    requirements: [
-      { title: "Accept CSS variable or W3C Design Token JSON inputs", priority: "MUST_HAVE" },
-      { title: "Display WCAG contrast ratio warnings on modified colors", priority: "MUST_HAVE" },
-    ],
-  },
-  blank: {
-    label: "✨ Fresh Blank",
-    title: "",
-    description: "",
-    deliverable: "",
-    tags: [],
-    requirements: [],
-  },
-};
-
 export function QuickAddComposer({
   isAuthenticated,
   canOfferBounty,
@@ -122,7 +77,6 @@ export function QuickAddComposer({
   const pendingFocusRef = useRef<RequirementFocusTarget | null>(null);
   const stagedImagesRef = useRef<StagedImageDraft[]>([]);
   const submittingRef = useRef(false);
-  const [activeTemplate, setActiveTemplate] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [deliverable, setDeliverable] = useState("");
@@ -204,7 +158,6 @@ export function QuickAddComposer({
 
   function resetComposerFields() {
     const empty = createEmptyComposerState();
-    setActiveTemplate(empty.activeTemplate);
     setTitle(empty.title);
     setDescription(empty.description);
     setDeliverable(empty.deliverable);
@@ -268,20 +221,6 @@ export function QuickAddComposer({
     setCreatedResult(null);
     resetComposerFields();
     setTimeout(() => titleInputRef.current?.focus(), 0);
-  }
-
-  function applyTemplate(key: string) {
-    const tpl = STARTER_TEMPLATES[key];
-    if (!tpl) return;
-    setActiveTemplate(key);
-    setTitle(tpl.title);
-    setDescription(tpl.description);
-    setDeliverable(tpl.deliverable);
-    setTagsText(tpl.tags.join(", "));
-    setRequirements([...tpl.requirements]);
-    setError(null);
-    setFieldErrors({});
-    setLiveAnnouncement(`Loaded ${tpl.label} template with ${tpl.requirements.length} requirements.`);
   }
 
   function handleAddRequirement() {
@@ -597,9 +536,9 @@ export function QuickAddComposer({
   const readyCount = readinessSteps.filter(Boolean).length;
   const readinessLabel =
     readyCount === 4
-      ? "✨ Ready to launch!"
+      ? "✨ Ready to publish"
       : readyCount === 0
-        ? "0/4 steps · Pick a starter or type below"
+        ? "0/4 steps · Fill in the details below"
         : `${readyCount}/4 steps ready`;
 
   return (
@@ -617,10 +556,10 @@ export function QuickAddComposer({
       {!inModal && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2 id="quick-add-heading" className="text-lg font-bold text-slate-100">
-            Quick-Add Requirements
+            Post Requirements
           </h2>
           <span className="font-mono text-xs text-slate-400">
-            Draft now · Public by default · Privacy included for all accounts
+            Public by default · Or make private and invite specific people
           </span>
         </div>
       )}
@@ -678,25 +617,6 @@ export function QuickAddComposer({
           {error}
         </div>
       )}
-
-      <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label="Starter templates">
-        <span className="font-mono text-[11px] text-slate-400">Starter:</span>
-        {Object.entries(STARTER_TEMPLATES).map(([key, tpl]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={activeTemplate === key}
-            onClick={() => applyTemplate(key)}
-            className={`rounded-full border px-3 py-1 text-xs transition ${
-              activeTemplate === key
-                ? "border-sky-400/60 bg-sky-400/15 text-sky-200"
-                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400/50 hover:text-sky-300"
-            }`}
-          >
-            {tpl.label}
-          </button>
-        ))}
-      </div>
 
       <div className="space-y-4">
         <div>
@@ -775,7 +695,7 @@ export function QuickAddComposer({
 
           {requirements.length === 0 ? (
             <p className="mt-2 text-xs text-slate-500">
-              No requirements added yet. Type one above and press Enter (or pick a starter template).
+              No requirements added yet. Type one above and press Enter.
             </p>
           ) : (
             <ul ref={reqListRef} className="mt-2 space-y-1.5" aria-label="Added requirements">
@@ -876,7 +796,7 @@ export function QuickAddComposer({
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label htmlFor="req-visibility" className="mb-1 block text-xs font-semibold text-slate-300">
-              Visibility (All Account Holders)
+              Visibility
             </label>
             <select
               id="req-visibility"
@@ -884,8 +804,8 @@ export function QuickAddComposer({
               onChange={(e) => setVisibility(e.target.value as ProjectVisibility)}
               className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
             >
-              <option value="PUBLIC">Public (Default · Community Voted)</option>
-              <option value="PRIVATE">Private (Invite-Only · Included for All Accounts)</option>
+              <option value="PUBLIC">Public — Anyone can browse and vote</option>
+              <option value="PRIVATE">Private — Only people you invite</option>
             </select>
           </div>
 
@@ -919,78 +839,83 @@ export function QuickAddComposer({
           )}
         </div>
 
-        {uploadsEnabled && (
-          <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor="req-image-file" className="text-xs font-semibold text-slate-300">
-                Project Images (Optional · PNG/JPEG/WebP/GIF, max 5 MB)
-              </label>
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="req-image-file" className="text-xs font-semibold text-slate-300">
+              Project Images (Optional · PNG/JPEG/WebP/GIF, max 5 MB)
+            </label>
+            {uploadsEnabled && (
               <span className="font-mono text-[11px] text-slate-500">
                 {stagedImages.length}/{MAX_STAGED_IMAGES} staged
               </span>
-            </div>
-
-            {isAuthenticated ? (
-              <>
-                <input
-                  id="req-image-file"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  onChange={handleStageImageFile}
-                  disabled={stagedImages.length >= MAX_STAGED_IMAGES}
-                  className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-200"
-                />
-                {stagedImageError && (
-                  <p role="alert" className="text-xs text-rose-300">
-                    {stagedImageError}
-                  </p>
-                )}
-                {stagedImages.length > 0 && (
-                  <ul className="space-y-2 pt-1" aria-label="Staged project images">
-                    {stagedImages.map((img) => (
-                      <li
-                        key={img.id}
-                        className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-800 bg-[#07090e] p-2"
-                      >
-                        <img
-                          src={img.previewUrl}
-                          alt={img.altText || "Staged project image"}
-                          className="h-12 w-16 shrink-0 rounded object-cover"
-                        />
-                        <input
-                          type="text"
-                          value={img.altText}
-                          onChange={(e) =>
-                            setStagedImages((prev) =>
-                              prev.map((item) => (item.id === img.id ? { ...item, altText: e.target.value } : item)),
-                            )
-                          }
-                          aria-label={`Alt text for ${img.file.name}`}
-                          maxLength={200}
-                          placeholder="Describe this image for accessibility..."
-                          className="min-w-0 flex-1 rounded-md border border-slate-700 bg-[#0d111a] px-2.5 py-1 text-xs text-slate-100"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => removeStagedImage(img.id)}
-                          aria-label={`Remove staged image ${img.file.name}`}
-                          className="rounded px-2 py-1 text-xs text-slate-400 hover:text-rose-300"
-                        >
-                          ✕
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            ) : (
-              <p className="text-xs text-slate-400">
-                Sign in first to attach screenshots, wireframes, or mockups (you can also add images right after
-                publishing).
-              </p>
             )}
           </div>
-        )}
+
+          {!uploadsEnabled ? (
+            <p className="text-xs text-slate-400">
+              Image uploads are not yet enabled on this deployment (requires object storage configuration). You can
+              add images later once storage is enabled.
+            </p>
+          ) : isAuthenticated ? (
+            <>
+              <input
+                id="req-image-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleStageImageFile}
+                disabled={stagedImages.length >= MAX_STAGED_IMAGES}
+                className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-200"
+              />
+              {stagedImageError && (
+                <p role="alert" className="text-xs text-rose-300">
+                  {stagedImageError}
+                </p>
+              )}
+              {stagedImages.length > 0 && (
+                <ul className="space-y-2 pt-1" aria-label="Staged project images">
+                  {stagedImages.map((img) => (
+                    <li
+                      key={img.id}
+                      className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-800 bg-[#07090e] p-2"
+                    >
+                      <img
+                        src={img.previewUrl}
+                        alt={img.altText || "Staged project image"}
+                        className="h-12 w-16 shrink-0 rounded object-cover"
+                      />
+                      <input
+                        type="text"
+                        value={img.altText}
+                        onChange={(e) =>
+                          setStagedImages((prev) =>
+                            prev.map((item) => (item.id === img.id ? { ...item, altText: e.target.value } : item)),
+                          )
+                        }
+                        aria-label={`Alt text for ${img.file.name}`}
+                        maxLength={200}
+                        placeholder="Describe this image for accessibility..."
+                        className="min-w-0 flex-1 rounded-md border border-slate-700 bg-[#0d111a] px-2.5 py-1 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeStagedImage(img.id)}
+                        aria-label={`Remove staged image ${img.file.name}`}
+                        className="rounded px-2 py-1 text-xs text-slate-400 hover:text-rose-300"
+                      >
+                        ✕
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-slate-400">
+              Sign in first to attach screenshots, wireframes, or mockups (you can also add images right after
+              publishing).
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">

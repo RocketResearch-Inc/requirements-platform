@@ -343,8 +343,8 @@ test("UI pages and components wire sign-out, /account, locked-requirement edit, 
   assert.match(panel, /Revise & Resubmit/);
   assert.match(panel, /Save & Resubmit/);
 
-  assert.match(invites, /aria-label=\{restrictedBeta \? "Invitee email" : "Optional invitee email"\}/);
-  assert.match(invites, /required=\{restrictedBeta\}/);
+  assert.match(invites, /aria-label="Invitee email or @username"/);
+  assert.match(invites, /required=\{requireRecipient\}/);
   assert.match(invites, /role="status"/);
   assert.match(invites, /role="alert"/);
 });

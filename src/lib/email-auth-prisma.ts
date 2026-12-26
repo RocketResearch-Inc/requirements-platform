@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { EmailAuthRepository } from "./email-auth-service.ts";
 import { lockInviteAddress } from "./invitation-identity.ts";
 import { invitationAddressTag } from "./invitation-proof.ts";
+import { generateDefaultUsernameBase } from "./profile-service.ts";
 
 export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthRepository {
   return {
@@ -28,17 +30,27 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
       };
     },
 
-    async createUnverifiedEmailUser({ email, name, passwordHash, selfEnrollBeta }) {
+    async createUnverifiedEmailUser({ email, name, username, passwordHash, selfEnrollBeta }) {
       const tag = selfEnrollBeta ? invitationAddressTag(email, process.env.AUTH_SECRET) : null;
+      const baseUsername = username?.trim() || generateDefaultUsernameBase(name, email);
       return prisma.$transaction(
         async (tx) => {
           if (tag !== null) {
             await lockInviteAddress(tx, tag);
           }
+          let assignedUsername: string | null = baseUsername;
+          const existingHandle = await tx.user.findUnique({
+            where: { username: assignedUsername },
+            select: { id: true },
+          });
+          if (existingHandle) {
+            assignedUsername = `${baseUsername.slice(0, 24)}-${randomBytes(2).toString("hex")}`;
+          }
           const created = await tx.user.create({
             data: {
               email,
               name,
+              username: assignedUsername,
               passwordHash,
               emailVerified: null,
               role: "USER",

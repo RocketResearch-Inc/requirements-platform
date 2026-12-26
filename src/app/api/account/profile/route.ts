@@ -40,7 +40,7 @@ export async function PATCH(request: Request) {
         return db.user.update({
           where: { id: userId },
           data,
-          select: { username: true, name: true, bio: true },
+          select: { username: true, name: true, bio: true, image: true },
         });
       },
     },

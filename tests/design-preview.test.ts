@@ -61,17 +61,22 @@ test("both composer surfaces disable tab draft storage for restricted beta", () 
 
 test("layout defaults to Town Square + Requirements branding, Explore home, popup composer, and system dark/light theme", () => {
   const layout = read("src/app/layout.tsx");
+  const profileSettings = read("src/components/ProfileSettingsPanel.tsx");
   const home = read("src/app/page.tsx");
-  const css = read("src/app/design-preview.css");
+  const prodCss = read("src/app/townsquare.css");
+  const previewCss = read("src/app/design-preview.css");
   const explore = read("src/components/ExploreFeed.tsx");
   const modal = read("src/components/ComposerModal.tsx");
   const detail = read("src/app/projects/[slug]/page.tsx");
 
   assert.match(layout, /data-look=\{defaultLook\}/);
   assert.match(layout, /\{site\.tagline\}/);
-  assert.match(layout, /<ThemeToggle \/>/);
+  assert.doesNotMatch(layout, /<ThemeToggle \/>/);
+  assert.doesNotMatch(layout, /beta-notice-banner/);
+  assert.match(profileSettings, /<ThemeToggle \/>/);
   assert.match(layout, /<ComposerModalHost/);
   assert.match(layout, /THEME_INIT_SCRIPT/);
+  assert.match(layout, /SYSTEM_DEFAULT_THEME_SCRIPT/);
   assert.match(home, /<ExploreFeed/);
 
   // Verbose intro block removed; streamlined post kicker and "Reward" wording used instead of "Bounties"
@@ -85,15 +90,17 @@ test("layout defaults to Town Square + Requirements branding, Explore home, popu
   // Popup composer modal uses blurred backdrop and accessible dialog semantics
   assert.match(modal, /role="dialog"/);
   assert.match(modal, /aria-modal="true"/);
-  assert.match(css, /backdrop-filter:\s*blur\(/);
+  assert.match(prodCss, /backdrop-filter:\s*blur\(/);
 
-  // System-default dark/light mode rules + all 6 alternate looks preserved
-  assert.match(css, /\.community-rail,\s*\.detail-crumb\s*\{\s*display:\s*none;\s*\}/);
-  assert.match(css, /@media \(prefers-color-scheme: dark\)/);
-  assert.match(css, /\[data-look="townsquare"\]\[data-theme="dark"\]/);
-  assert.match(css, /\[data-look="townsquare"\]\[data-theme="light"\]/);
+  // Production CSS ships Town Square + system-default dark/light mode only; preview CSS retains all 6 alternate looks
+  assert.match(prodCss, /@media \(prefers-color-scheme: dark\)/);
+  assert.match(prodCss, /\[data-look="townsquare"\]\[data-theme="dark"\]/);
+  assert.match(prodCss, /\[data-look="townsquare"\]\[data-theme="light"\]/);
+  for (const unused of ["ledger", "market", "studio", "bulletin", "nightdesk"]) {
+    assert.doesNotMatch(prodCss, new RegExp(`\\[data-look="${unused}"\\]`), `Production CSS should not include ${unused}`);
+  }
   for (const id of ["ledger", "market", "studio", "townsquare", "bulletin", "nightdesk"]) {
-    assert.match(css, new RegExp(`\\[data-look="${id}"\\]`), `Missing CSS rules for ${id}`);
+    assert.match(previewCss, new RegExp(`\\[data-look="${id}"\\]`), `Missing preview CSS rules for ${id}`);
   }
   assert.match(detail, /className="detail-crumb"/);
 

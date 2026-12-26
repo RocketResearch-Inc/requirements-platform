@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export default function robots(): MetadataRoute.Robots {
   const config = getConfig();
-  if (config.allowReadOnlyPreview || config.restrictedBeta) {
+  if (config.allowReadOnlyPreview || config.requireAuthToBrowse || (config.restrictedBeta && !config.selfEnrollBeta)) {
     return {
       rules: {
         userAgent: "*",

@@ -848,8 +848,8 @@ test("Abuse reporting enforces private 404 indistinguishability, atomic duplicat
     403,
   );
 
-  // Unimplemented/destructive policy actions (REMOVE_IMAGE, CANCEL_PROJECT, HIDE_PROJECT, SUSPEND_USER) fail closed with 501
-  for (const unimplemented of ["REMOVE_IMAGE", "CANCEL_PROJECT", "HIDE_PROJECT", "SUSPEND_USER"]) {
+  // Unimplemented/destructive policy actions (REMOVE_IMAGE, HIDE_PROJECT, SUSPEND_USER, BAN_USER) fail closed with 501
+  for (const unimplemented of ["REMOVE_IMAGE", "HIDE_PROJECT", "SUSPEND_USER", "BAN_USER"]) {
     const res = await executeAdminModerationAction({
       user: adminUser,
       reportId: "rep_1",

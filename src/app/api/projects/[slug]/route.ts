@@ -4,6 +4,7 @@ import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
+import { canBrowsePublic } from "@/lib/entitlements";
 import { ConflictError } from "@/lib/errors";
 import {
   resolveProjectDetailAccess,
@@ -78,7 +79,7 @@ export async function GET(request: Request, context: RouteContext) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
   const headers = { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" };
-  if (config.restrictedBeta && !user) {
+  if (!canBrowsePublic(user, config)) {
     return NextResponse.json({ error: "Sign in required." }, { status: 401, headers });
   }
 

@@ -180,8 +180,9 @@ describe("Google sign-in, authenticated feed gating, dismissible guidance & Pro 
     assert.doesNotMatch(explore, /\/pro-concept/);
   });
 
-  it("gates Requirements Feed strictly behind login server-side and in GET /api/projects before DB queries", () => {
-    assert.equal(canAccessFeed(null, interactiveHostedConfig), false);
+  it("allows anonymous public feed browsing by default and enforces login when REQUIRE_AUTH_TO_BROWSE is enabled", () => {
+    assert.equal(canAccessFeed(null, interactiveHostedConfig), true);
+    assert.equal(canAccessFeed(null, { ...interactiveHostedConfig, requireAuthToBrowse: true }), false);
     assert.equal(canAccessFeed(freeUser, interactiveHostedConfig), true);
     assert.equal(canAccessFeed(proUser, interactiveHostedConfig), true);
 

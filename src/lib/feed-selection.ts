@@ -6,19 +6,55 @@ type Candidate = RankableProject & {
   bounty: { amountCents: number; status: NonNullable<RankableProject["bountyStatus"]> } | null;
 };
 
+export const DEFAULT_FEED_PAGE_SIZE = 20;
+const MAX_RANKED_CANDIDATES = 100;
+
 export const publicFeedWhere = {
   visibility: "PUBLIC" as const,
   status: { in: ["OPEN" as const, "EVALUATING" as const, "ACCEPTED" as const] },
 };
 
+export interface FeedPaginationMeta {
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+  hasPrevPage: boolean;
+  hasNextPage: boolean;
+}
+
+export function paginateFeedItems<T>(
+  items: readonly T[],
+  page: number,
+  pageSize = DEFAULT_FEED_PAGE_SIZE,
+): { items: T[]; pagination: FeedPaginationMeta } {
+  const safeSize = Math.min(Math.max(pageSize, 1), 100);
+  const totalCount = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / safeSize));
+  const safePage = Math.min(Math.max(page, 1), totalPages);
+  const start = (safePage - 1) * safeSize;
+  return {
+    items: items.slice(start, start + safeSize),
+    pagination: {
+      page: safePage,
+      pageSize: safeSize,
+      totalCount,
+      totalPages,
+      hasPrevPage: safePage > 1,
+      hasNextPage: safePage < totalPages,
+    },
+  };
+}
+
 /**
- * Rank lightweight pages, keeping only the best 100 matches. Fetch full relations
+ * Rank lightweight pages, keeping only the top matches. Fetch full relations
  * for those IDs only and recheck visibility when reading the actual cards.
  */
 export async function selectFeedIds(
   search: Search,
   now: Date,
   readPage: (args: ReturnType<typeof candidatePage>) => Promise<Candidate[]>,
+  maxItems = MAX_RANKED_CANDIDATES,
 ) {
   let best: RankableProject[] = [];
   let after: string | undefined;
@@ -30,7 +66,7 @@ export async function selectFeedIds(
       bountyAmountCents: p.bounty?.amountCents,
       bountyStatus: p.bounty?.status,
     }));
-    best = rankPublicFeed([...best, ...candidates], search.sort, now, search).slice(0, 100);
+    best = rankPublicFeed([...best, ...candidates], search.sort, now, search).slice(0, maxItems);
     if (rows.length < args.take) break;
     after = rows[rows.length - 1].id;
   }

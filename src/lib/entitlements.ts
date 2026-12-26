@@ -24,6 +24,9 @@ export interface EntitlementUser {
   id: string;
   email: string;
   emailVerified: Date | null;
+  username?: string | null;
+  name?: string | null;
+  image?: string | null;
   role: UserRole;
   accountTier: AccountTier;
   hasActiveOfficialSubscription: boolean;
@@ -164,25 +167,28 @@ export function canBrowsePublic(
   user: EntitlementUser | null | undefined,
   config: PlatformConfig,
 ): boolean {
-  if (config.restrictedBeta) return isAdmittedAccount(user, config);
+  if (config.restrictedBeta && !config.selfEnrollBeta) return isAdmittedAccount(user, config);
   if (config.requireAuthToBrowse) {
-    return Boolean(user);
+    return config.restrictedBeta ? isAdmittedAccount(user, config) : Boolean(user);
   }
   return true;
 }
 
 /**
- * Requirements Feed (`/`, `/explore`, `GET /api/projects`) is accessible ONLY after login.
- * Only an explicit zero-SSO read-only preview (`allowReadOnlyPreview=true` with 0 providers)
- * permits anonymous feed viewing so the existing read-only preview remains intact.
+ * Requirements Feed (`/`, `/explore`, `GET /api/projects`) is browsable without signing in
+ * whenever `REQUIRE_AUTH_TO_BROWSE` is false (the default for `public` and `self-enroll-beta`).
+ * Strict allowlist `restricted-beta` always requires an admitted signed-in account.
  */
 export function canAccessFeed(
   user: EntitlementUser | null | undefined,
   config: PlatformConfig,
 ): boolean {
-  if (config.restrictedBeta) return isAdmittedAccount(user, config);
-  if (user) return !config.allowReadOnlyPreview;
-  return config.allowReadOnlyPreview === true && !config.requireAuthToBrowse && config.enabledSsoProviders.length === 0;
+  if (config.restrictedBeta && !config.selfEnrollBeta) return isAdmittedAccount(user, config);
+  if (user) {
+    if (config.allowReadOnlyPreview) return false;
+    return config.restrictedBeta ? isAdmittedAccount(user, config) : true;
+  }
+  return !config.requireAuthToBrowse;
 }
 
 /** Any authenticated account holder can create public (default) requirements. */
@@ -230,16 +236,18 @@ export function canAccessProject(
   config: PlatformConfig,
   context: ProjectAccessContext = {},
 ): boolean {
-  if (config.restrictedBeta && !isAdmittedAccount(user, config)) return false;
   if (project.visibility === "PUBLIC") {
     if (!canBrowsePublic(user, config)) return false;
     if (project.status === "DRAFT") {
+      if (config.restrictedBeta && !isAdmittedAccount(user, config)) return false;
       return Boolean(user && (user.id === project.authorId || user.role === "ADMIN"));
     }
     return true;
   }
 
-  // Private project access checks
+  // Private project access checks: always require an admitted account in restricted/self-enroll beta.
+  if (config.restrictedBeta && !isAdmittedAccount(user, config)) return false;
+
   if (user && (user.id === project.authorId || user.role === "ADMIN")) {
     return true;
   }
@@ -256,11 +264,8 @@ export function canAccessProject(
   });
 
   for (const invite of activeInvites) {
-    // Legacy bearer and ID-only grants are preserved but inactive in the restricted beta.
+    // Legacy bearer and ID-only grants are preserved but inactive in restricted/self-enroll beta.
     if (config.restrictedBeta && !invite.email) continue;
-    // A deleted recipient's ID becomes NULL. Never fall back to email alone
-    // when a replacement account can self-enroll under the same address.
-    if (config.selfEnrollBeta && !invite.invitedUserId) continue;
     if (invite.email || invite.invitedUserId) {
       if (user && matchesTargetedInvite(user, invite)) return true;
     } else if (context.inviteToken?.trim() && invite.token === context.inviteToken) {

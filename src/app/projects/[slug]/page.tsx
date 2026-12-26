@@ -6,7 +6,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
-import { isEmailAllowedForInstance } from "@/lib/entitlements";
+import { canBrowsePublic, isEmailAllowedForInstance } from "@/lib/entitlements";
 import { db } from "@/lib/db";
 import { formatBountyDetailLabel, isSimulatedBounty } from "@/lib/bounty-display";
 import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
@@ -22,6 +22,7 @@ import { ServicePledgesPanel } from "@/components/ServicePledgesPanel";
 import { SolutionProposalForm } from "@/components/SolutionProposalForm";
 import { SolutionsPanel } from "@/components/SolutionsPanel";
 import { StarButton } from "@/components/StarButton";
+import { UserAvatar } from "@/components/UserAvatar";
 import { VoteButton } from "@/components/VoteButton";
 
 interface ProjectDetailPageProps {
@@ -35,7 +36,7 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
   const inviteToken = typeof invite === "string" ? invite : undefined;
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
-  if (config.restrictedBeta && !user) {
+  if (!canBrowsePublic(user, config)) {
     return { title: `Project — ${config.appName}` };
   }
 
@@ -90,7 +91,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
   const signInPath = `/signin?returnTo=${encodeURIComponent(`/projects/${encodeURIComponent(slug)}`)}`;
-  if (config.restrictedBeta && !user) redirect(signInPath);
+  if (!canBrowsePublic(user, config)) redirect(signInPath);
 
   const project = await db.project.findUnique({
     where: { slug },
@@ -173,13 +174,6 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
 
   const record = outcome.project;
   const visibleInvites = project?.invites.filter(inv => !config.selfEnrollBeta || inv.createdById === user?.id) ?? [];
-  const pendingInvites = config.selfEnrollBeta && outcome.permissions.canManageInvites && project
-    ? await db.pendingProjectInvite.findMany({
-        where: { projectId: project.id, createdById: user!.id, claimUntil: { gt: new Date() } },
-        orderBy: { createdAt: "desc" },
-        select: { id: true, claimUntil: true, createdAt: true, accessDays: true },
-      })
-    : [];
   const viewerHasVoted = Boolean(project && Array.isArray(project.votes) && project.votes.length > 0);
   const viewerHasStarred = Boolean(project && Array.isArray(project.stars) && project.stars.length > 0);
   const showFundedBounty =
@@ -240,6 +234,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     id: sol.id,
     authorId: sol.authorId,
     authorLabel: sol.author.username ?? sol.author.name ?? "member",
+    authorImage: sol.author.image ?? null,
     authorAccountTier: publicAuthor(sol.author, now).accountTier,
     proBadge: publicAuthor(sol.author, now).proBadge,
     pinnedWork: publicPin(sol.author, pinsById.get(sol.author.pinnedSolutionId ?? ""), now),
@@ -361,6 +356,11 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
 
             <div className="project-meta flex flex-wrap items-center gap-3 pt-1 font-mono text-xs text-slate-500">
               <span className="inline-flex flex-wrap items-center gap-1.5">
+                <UserAvatar
+                  image={author.image}
+                  label={record.author.username ?? record.author.name ?? "member"}
+                  size="xs"
+                />
                 <span>Posted by @{record.author.username ?? record.author.name ?? "member"}</span>
                 {author.accountTier === "OFFICIAL" && (
                   <span
@@ -519,20 +519,17 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
           appUrl={config.appUrl}
           restrictedBeta={config.restrictedBeta}
           selfEnrollBeta={config.selfEnrollBeta}
-          key={pendingInvites.map(i => i.id).join(",") + ":" + visibleInvites.map(i => i.id).join(",")}
-          initialInvites={[...pendingInvites.map(i => ({
-            id: i.id, email: null, expiresAt: i.claimUntil.toISOString(), revokedAt: null,
-            createdAt: i.createdAt.toISOString(), sharePath: "/signin", pending: true, accessDays: i.accessDays,
-          })), ...visibleInvites.map((inv) => ({
+          key={visibleInvites.map(i => i.id).join(",")}
+          initialInvites={visibleInvites.map((inv) => ({
             id: inv.id,
             email: inv.email,
-            sharePath: config.selfEnrollBeta ? "/account" : buildInviteSharePath(record.slug, inv.token, config.restrictedBeta),
+            sharePath: buildInviteSharePath(record.slug, inv.token, config.restrictedBeta),
             expiresAt: inv.expiresAt ? inv.expiresAt.toISOString() : null,
             revokedAt: inv.revokedAt ? inv.revokedAt.toISOString() : null,
             createdAt: inv.createdAt.toISOString(),
             unavailableInBeta: config.restrictedBeta === true
-              && (!inv.email || (config.selfEnrollBeta && !inv.invitedUserId) || !isEmailAllowedForInstance(inv.email, config)),
-          }))]}
+              && (!inv.email || !isEmailAllowedForInstance(inv.email, config)),
+          }))}
         />
       )}
     </div>

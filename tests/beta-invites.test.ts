@@ -125,22 +125,25 @@ test("an out-of-cohort admin cannot use invite creation to check recipient eligi
   assert.deepEqual(lookedUpEmails, []);
 });
 
-test("self-enrollment denies direct grants and legacy unbound grants", async () => {
+test("self-enrollment supports direct email/username grants while enforcing verified email and expiry", async () => {
   const config = loadConfig({ PLATFORM_MODE: "hosted", REQCORE_ACCESS_MODE: "self-enroll-beta" });
   const { repo, records } = makeRepo();
   const email = "returning@example.invalid";
-  repo.findUserIdByEmail = async () => assert.fail("recipient lookup");
-  assert.equal((await createProjectInvite({ user: owner, project, config, repo, now, rawBody: { email } })).ok, false);
-  assert.equal(records.size, 0);
+  const created = await createProjectInvite({ user: owner, project, config, repo, now, rawBody: { email } });
+  assert.equal(created.ok, true);
+  assert.equal(records.size, 1);
+  if (created.ok) {
+    assert.equal(created.sharePath, "/projects/test-private-project");
+  }
   const original = { ...owner, id: "first", email };
   const grant = { token: "test", email, invitedUserId: "first", expiresAt: new Date(now.getTime() + 86400000), revokedAt: null };
   assert.equal(canAccessProject(original, project, config, { invites: [grant], now }), true);
   assert.equal(canAccessProject(original, project, config, { invites: [grant], now: grant.expiresAt }), false);
   assert.equal(canAccessProject(original, project, config, { invites: [{ ...grant, revokedAt: now }], now }), false);
-  for (const invitedUserId of ["first", null]) {
-    assert.equal(canAccessProject({ ...original, id: "replacement" }, project, config,
-      { invites: [{ ...grant, invitedUserId }], now }), false);
-  }
+  // Mismatched invitedUserId is denied even with same email; pending email-only grant works once verified.
+  assert.equal(canAccessProject({ ...original, id: "replacement" }, project, config, { invites: [grant], now }), false);
+  assert.equal(canAccessProject({ ...original, id: "new-user" }, project, config, { invites: [{ ...grant, invitedUserId: null }], now }), true);
+  assert.equal(canAccessProject({ ...original, id: "new-user", emailVerified: null }, project, config, { invites: [{ ...grant, invitedUserId: null }], now }), false);
 });
 
 test("invitation tags preserve aliases, normalize case and expire on key change", () => {
@@ -170,9 +173,9 @@ test("recipient history is not reused for client keys or membership disclosures"
   const {readFileSync} = await import("node:fs");
   const page = readFileSync(new URL("../src/app/projects/[slug]/page.tsx", import.meta.url),"utf8");
   assert.match(page, /visibleInvites = project\?\.invites\.filter.*createdById === user\?\.id/);
-  assert.match(page, /key=\{pendingInvites.*visibleInvites\.map/);
-  assert.doesNotMatch(page, /key=\{pendingInvites.*project\.invites/);
-  assert.match(page, /\.\.\.visibleInvites\.map/);
+  assert.match(page, /key=\{visibleInvites\.map/);
+  assert.doesNotMatch(page, /key=\{.*project\.invites/);
+  assert.match(page, /visibleInvites\.map/);
   const migration = readFileSync(new URL("../prisma/migrations/20261221223000_recipient_lifecycle/migration.sql",import.meta.url),"utf8");
   assert.match(migration, /REFERENCES "User"\(id\) ON DELETE SET NULL/);
   assert.match(migration, /INSERT INTO "PendingInviteRecipient" \("inviteId"\) SELECT id FROM "PendingProjectInvite"/);

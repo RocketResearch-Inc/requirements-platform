@@ -82,7 +82,8 @@ test("public launch and zero-provider preview retain separate access semantics",
   assert.equal(canAccessProject(null, published, launch), true);
   assert.equal(loadConfig({ ...env, REQCORE_ACCESS_MODE: "public",
     BETA_ALLOWED_EMAILS: undefined, IMAGE_UPLOADS_ENABLED: "true" }).imageUploadsEnabled, false);
-  assert.equal(canAccessFeed(null, launch), false);
+  assert.equal(canAccessFeed(null, launch), true);
+  assert.equal(canAccessFeed(null, loadConfig({ ...env, BETA_ALLOWED_EMAILS: undefined, REQCORE_ACCESS_MODE: "public", REQUIRE_AUTH_TO_BROWSE: "true" })), false);
   assert.equal(canAccessProject(null, privateItem, launch, { invites: [{ token: "fixture" }], inviteToken: "fixture" }), true);
   const preview = loadConfig({ NODE_ENV: "production", ALLOW_READ_ONLY_PREVIEW: "true", BILLING_PROVIDER: "disabled" });
   assert.equal(canAccessFeed(null, preview), true);

@@ -13,13 +13,27 @@ const ACTION_LABELS: Record<ImplementedModerationAction, string> = {
   DISMISS_REPORT: "Dismiss flag",
   RECORD_ACTION: "Record completed action",
   HIDE_IMAGE: "Hide image (quarantine)",
+  CANCEL_PROJECT: "Cancel project",
+  REMOVE_AUTHOR: "Revoke author access",
 };
 
 const AUDIT_ACTION_LABELS: Record<ImplementedModerationAction, string> = {
   DISMISS_REPORT: "Flag dismissed",
   RECORD_ACTION: "Completed action recorded",
   HIDE_IMAGE: "Image hidden (evidence preserved)",
+  CANCEL_PROJECT: "Project cancelled",
+  REMOVE_AUTHOR: "Author access revoked",
 };
+
+function availableActionsForTarget(targetType: AbuseReportRecord["targetType"]): ImplementedModerationAction[] {
+  return [
+    "DISMISS_REPORT",
+    "RECORD_ACTION",
+    ...(targetType === "IMAGE" ? (["HIDE_IMAGE"] as const) : []),
+    ...(targetType === "PROJECT" ? (["CANCEL_PROJECT"] as const) : []),
+    "REMOVE_AUTHOR",
+  ];
+}
 
 export type ModerationQueueItem = Pick<AbuseReportRecord,
   "id" | "targetType" | "targetId" | "reason" | "details" | "status" | "resolutionNote"
@@ -151,13 +165,17 @@ export function AdminModerationPanel({ reports, auditLogs, pagination }: AdminMo
                       <p id={`note-error-${rep.id}`} role="alert" className="text-sm text-rose-200">{error.message}</p>
                     )}
                     <div className="flex flex-wrap gap-2">
-                      {(Object.keys(ACTION_LABELS) as ImplementedModerationAction[]).map((action) => (
+                      {availableActionsForTarget(rep.targetType).map((action) => (
                         <button
                           key={action}
                           type="button"
                           disabled={busyId !== null || refreshing}
                           onClick={() => runAction(rep.id, action)}
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-sm font-semibold text-slate-200 hover:border-sky-400/50 disabled:opacity-60"
+                          className={`rounded-lg border px-3 py-1 text-sm font-semibold disabled:opacity-60 ${
+                            action === "REMOVE_AUTHOR" || action === "CANCEL_PROJECT"
+                              ? "border-rose-500/40 bg-rose-500/10 text-rose-200 hover:border-rose-400/70"
+                              : "border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/50"
+                          }`}
                         >
                           {ACTION_LABELS[action]}
                         </button>

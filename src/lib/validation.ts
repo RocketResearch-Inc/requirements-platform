@@ -157,6 +157,7 @@ export interface UpdateProjectInput {
 
 export interface CreateInviteInput {
   email?: string;
+  username?: string;
   expiresInDays?: number;
 }
 
@@ -276,6 +277,7 @@ export function validateUpdateProjectInput(raw: unknown): ValidationResult<Updat
 }
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVITE_USERNAME_RE = /^[a-z0-9](?:[a-z0-9_-]{1,28}[a-z0-9])?$/;
 
 export function validateCreateInviteInput(raw: unknown): ValidationResult<CreateInviteInput> {
   if (raw === undefined || raw === null) {
@@ -289,7 +291,30 @@ export function validateCreateInviteInput(raw: unknown): ValidationResult<Create
   const errors: string[] = [];
   const data: CreateInviteInput = {};
 
-  if (input.email !== undefined && input.email !== null && input.email !== "") {
+  if (typeof input.recipient === "string" && input.recipient.trim() !== "") {
+    const trimmed = input.recipient.trim().toLowerCase();
+    if (trimmed.includes("@") && !trimmed.startsWith("@")) {
+      if (!SIMPLE_EMAIL_RE.test(trimmed) || trimmed.length > 254) {
+        errors.push("Enter a valid email address or @username.");
+      } else {
+        data.email = trimmed;
+      }
+    } else {
+      const handle = trimmed.replace(/^@/, "");
+      if (!INVITE_USERNAME_RE.test(handle)) {
+        errors.push("Enter a valid email address or @username.");
+      } else {
+        data.username = handle;
+      }
+    }
+  } else if (input.username !== undefined && input.username !== null && input.username !== "") {
+    const handle = typeof input.username === "string" ? input.username.trim().toLowerCase().replace(/^@/, "") : "";
+    if (!INVITE_USERNAME_RE.test(handle)) {
+      errors.push("Invite username must be a valid @handle.");
+    } else {
+      data.username = handle;
+    }
+  } else if (input.email !== undefined && input.email !== null && input.email !== "") {
     const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
     if (!SIMPLE_EMAIL_RE.test(email) || email.length > 254) {
       errors.push("Invite email must be a valid email address.");

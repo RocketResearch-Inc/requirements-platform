@@ -3,7 +3,7 @@ import { resolveVisiblePinnedSolution, shouldDisplayProSupporterBadge, type Pinn
 import { buildProposalDeepLink } from "./account-summary.ts";
 
 export const displayAuthorSelect = {
-  id: true, username: true, name: true, showProBadge: true,
+  id: true, username: true, name: true, image: true, showProBadge: true,
   subscriptions: {
     where: { status: "ACTIVE" },
     select: { plan: true, status: true, currentPeriodEnd: true },
@@ -14,6 +14,7 @@ type DisplayAuthor = {
   id: string;
   name: string | null;
   username: string | null;
+  image?: string | null;
   subscriptions: readonly SubscriptionRecord[];
   showProBadge: boolean;
   pinnedSolutionId?: string | null;
@@ -34,7 +35,7 @@ export function publicAuthor(author: DisplayAuthor, now = new Date()) {
   const owner = membership(author, now);
   const proBadge = shouldDisplayProSupporterBadge(owner);
   const accountTier = owner.accountTier === "OFFICIAL" || proBadge ? owner.accountTier : "FREE";
-  return { id: author.id, username: author.username, name: author.name, accountTier, proBadge };
+  return { id: author.id, username: author.username, name: author.name, image: author.image ?? null, accountTier, proBadge };
 }
 
 export function publicPin(author: DisplayAuthor, candidate?: PinnedSolutionCandidate, now = new Date()) {

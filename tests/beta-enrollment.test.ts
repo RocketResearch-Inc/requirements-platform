@@ -18,10 +18,11 @@ const env = {
 };
 const config = loadConfig(env);
 
-test("self-enrollment opens Google sign-up while keeping anonymous details and legacy shares closed", () => {
+test("self-enrollment opens Google sign-up and anonymous public browsing while keeping private projects closed", () => {
   assert.equal(validateRuntimeReadiness(config, env).ready, true);
   assert.equal(validateRuntimeReadiness(config, { ...env, AUTH_SECRET: "short" }).ready, false);
-  assert.equal(config.selfEnrollBeta && config.restrictedBeta && config.requireAuthToBrowse, true);
+  assert.equal(config.selfEnrollBeta && config.restrictedBeta, true);
+  assert.equal(config.requireAuthToBrowse, false);
   assert.equal(config.imageUploadsEnabled || config.authDevLogin || config.liveBillingEnabled, false);
   const input = { provider: "google", email: "new@example.org", emailVerifiedClaim: true };
   assert.equal(evaluateSignInPolicy(input, config).allowed, true);
@@ -34,7 +35,8 @@ test("self-enrollment opens Google sign-up while keeping anonymous details and l
     assert.equal(validateRuntimeReadiness(config, { ...env, REQCORE_NOTICE_KEY: candidate }).ready, false);
   }
   const project = { id: "p", authorId: "owner", status: "OPEN", visibility: "PUBLIC" } as const;
-  assert.equal(canAccessProject(null, project, config), false);
+  assert.equal(canAccessProject(null, project, config), true);
+  assert.equal(canAccessProject(null, project, loadConfig({ ...env, REQUIRE_AUTH_TO_BROWSE: "true" })), false);
   assert.equal(canAccessProject(null, { ...project, visibility: "PRIVATE" }, config,
     { invites: [{ token: "old" }], inviteToken: "old" }), false);
 });
