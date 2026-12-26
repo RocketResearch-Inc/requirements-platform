@@ -275,8 +275,12 @@ test("Wave 2 UI cleanup removes persistent banner, ClaimInvitation, Starter temp
 
   assert.doesNotMatch(layout, /18\+ only · All members can see public projects/);
   assert.doesNotMatch(layout, /<ThemeToggle/);
+  assert.doesNotMatch(layout, /design-preview\.css/);
   assert.match(layout, /<NotificationsMenu/);
   assert.match(layout, /<UserAvatar/);
+
+  const designPreview = read("src/components/DesignPreview.tsx");
+  assert.doesNotMatch(designPreview, /design-preview\.css/);
 
   assert.doesNotMatch(account, /ClaimInvitation/);
   assert.match(account, /<UserAvatar/);

@@ -346,14 +346,65 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
       </aside>
 
       {ranked.length === 0 ? (
-        <div className="feed-empty rounded-2xl border border-slate-800 bg-[#111725] p-10 text-center">
+        <div className="feed-empty rounded-2xl border border-slate-800 bg-[#111725] p-8 sm:p-10">
           {query || tags.length > 0 || sort === "bounties" ? (
-            <p>No public requirements match these filters. <Link className="underline" href={basePath}>Clear filters</Link></p>
-          ) : user ? (
-          <ComposerModalButton className="mt-4 inline-block rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-4 py-2 text-xs font-bold text-slate-950">
-            Post the first requirement spec
-          </ComposerModalButton>
-          ) : <p>No public requirements yet.</p>}
+            <p className="text-center text-sm text-slate-300">
+              No public requirements match these filters.{" "}
+              <Link className="text-sky-300 underline" href={basePath}>
+                Clear filters
+              </Link>
+            </p>
+          ) : (
+            <div className="mx-auto max-w-2xl space-y-5 text-center">
+              <div className="space-y-2">
+                <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-300">
+                  Requirements First
+                </p>
+                <h2 className="text-xl font-bold text-slate-100">
+                  Turn clear needs into comparable solutions
+                </h2>
+                <p className="text-sm leading-relaxed text-slate-400">
+                  No public requirements have been posted yet. Define what should be built with itemized
+                  Must-Have and Nice-to-Have criteria, let members prioritize shared needs with equal
+                  1-account = 1-vote ranking, and evaluate deliverables side by side.
+                </p>
+              </div>
+              <div className="grid gap-3 text-left text-xs sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
+                  <div className="font-semibold text-slate-100">1. Post clear specs</div>
+                  <p className="mt-1 text-slate-400">
+                    Share public specs for community ranking, or keep requests private and invite specific builders.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
+                  <div className="font-semibold text-slate-100">2. Prioritize together</div>
+                  <p className="mt-1 text-slate-400">
+                    Every verified member gets one equal vote per public project so builders spot real demand.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
+                  <div className="font-semibold text-slate-100">3. Compare &amp; accept</div>
+                  <p className="mt-1 text-slate-400">
+                    Review proposals mapped directly to your requirements, request revisions, and accept the best fit.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                {user ? (
+                  <ComposerModalButton className="inline-block rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-5 py-2.5 text-xs font-bold text-slate-950">
+                    + Post the first requirement spec
+                  </ComposerModalButton>
+                ) : (
+                  <Link
+                    href={`/signin?returnTo=${encodeURIComponent(requestedPath)}`}
+                    className="inline-block rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-5 py-2.5 text-xs font-bold text-slate-950"
+                  >
+                    Sign In to Post Requirements
+                  </Link>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="project-list space-y-3">

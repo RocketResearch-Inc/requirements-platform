@@ -83,7 +83,7 @@ it("renders exactly Sign In, public privacy text and a safe error without exposi
   const html = renderToStaticMarkup(await SignIn({ searchParams: Promise.resolve({
     returnTo: ["/account", "//invalid"], error: "sensitive-fixture",
   }) }));
-  assert.match(html, /aria-label="Sign In with Google"[^>]*>Sign In<\/button>/);
+  assert.match(html, /aria-label="Sign In with Google"[^>]*>Sign In with Google<\/button>/);
   assert.match(html, /role="alert"/);
   assert.doesNotMatch(html, /sensitive-fixture/);
   assert.match(html, /href="\/privacy"/);

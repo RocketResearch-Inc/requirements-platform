@@ -18,7 +18,7 @@ export function generateMetadata(): Metadata {
 }
 
 const PROVIDER_LABELS: Record<Exclude<SsoProviderId, "dev-credentials">, string> = {
-  google: "Sign In",
+  google: "Sign In with Google",
   github: "Sign In with GitHub",
   "microsoft-entra-id": "Sign In with Microsoft",
   oidc: "Sign In with Workplace Account",
@@ -107,7 +107,9 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
       <div className="signin-card mx-auto w-full max-w-md rounded-2xl border border-slate-800 bg-[#111725] p-7 shadow-2xl lg:mx-0">
       <h1 className="text-2xl font-bold text-slate-100">Sign in to {config.appName}</h1>
       <p className="mt-1.5 text-sm text-slate-400">
-        Sign in to browse the {config.appName} Feed, post public or private requirements, vote equally, and propose solutions.
+        {config.requireAuthToBrowse
+          ? `Sign in to browse the ${config.appName} Feed, post public or private requirements, vote equally, and propose solutions.`
+          : "Sign in to post public or private requirements, vote equally, and propose solutions."}
       </p>
 
       {config.selfEnrollBeta && !version && (

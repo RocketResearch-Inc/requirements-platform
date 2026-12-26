@@ -29,7 +29,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");
   const showReadOnlyPreviewBanner =
     !showSyntheticDemoBanner && config.allowReadOnlyPreview && config.enabledSsoProviders.length === 0;
-  const PreviewBar = previewEnabled(config.appUrl)
+  const isPreview = previewEnabled(config.appUrl);
+  const PreviewBar = isPreview
     ? (await import("@/components/DesignPreview")).DesignPreview
     : null;
 
@@ -41,6 +42,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             __html: user ? THEME_INIT_SCRIPT : SYSTEM_DEFAULT_THEME_SCRIPT,
           }}
         />
+        {isPreview && <link rel="stylesheet" href="/api/dev-preview-css" />}
       </head>
       <body className="min-h-screen antialiased">
         <a
