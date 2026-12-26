@@ -123,7 +123,7 @@ describe("Google sign-in, authenticated feed gating, dismissible guidance & Pro 
     assert.doesNotMatch(signin, /Sign in with SSO/);
     assert.doesNotMatch(proposalForm, /Sign in with SSO/);
     assert.match(layout, />\s*Sign In\s*</);
-    assert.match(signin, /google:\s*"Sign In"/);
+    assert.match(signin, /google:\s*"Sign In with Google"/);
     assert.match(authSrc, /GOOGLE_MINIMAL_AUTH_PARAMS/);
     assert.match(authSrc, /sanitizeLinkedAccountForStorage/);
     assert.match(authSrc, /emailVerified:\s*new Date\(\)/);
