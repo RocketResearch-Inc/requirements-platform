@@ -105,7 +105,7 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
             url: canonicalPath,
             ...(coverImageUrl && coverImage
               ? { images: [{ url: coverImageUrl, alt: coverImage.altText }] }
-              : {}),
+              : { images: [{ url: new URL("/og-card.png", config.appUrl).toString(), alt: config.appName }] }),
           },
           ...(coverImageUrl
             ? {

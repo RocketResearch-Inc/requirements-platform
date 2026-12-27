@@ -14,6 +14,19 @@ export const publicFeedWhere = {
   status: { in: ["OPEN" as const, "EVALUATING" as const, "ACCEPTED" as const] },
 };
 
+// Identical eligibility for direct reads, metadata, discovery and sitemap.
+// A username alone never makes a profile public.
+export const publicPortfolioWhere = {
+  betaRemoval: null,
+  OR: [
+    { projects: { some: publicFeedWhere } },
+    { solutions: { some: {
+      status: "ACCEPTED" as const,
+      project: { visibility: "PUBLIC" as const, status: "ACCEPTED" as const },
+    } } },
+  ],
+};
+
 export interface FeedPaginationMeta {
   page: number;
   pageSize: number;

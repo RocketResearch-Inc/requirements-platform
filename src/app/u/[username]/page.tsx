@@ -7,7 +7,7 @@ import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { canBrowsePublic } from "@/lib/entitlements";
-import { publicFeedWhere } from "@/lib/feed-selection";
+import { publicFeedWhere, publicPortfolioWhere } from "@/lib/feed-selection";
 import { publicAuthor, publicPin } from "@/lib/member-display";
 
 interface MemberProfilePageProps {
@@ -24,7 +24,7 @@ function normalizeHandleParam(raw: string): string | null {
 async function loadPublicMember(handle: string) {
   const member = await db.user
     .findUnique({
-      where: { username: handle },
+      where: { username: handle, ...publicPortfolioWhere },
       select: {
         id: true,
         username: true,
@@ -77,7 +77,8 @@ async function loadPublicMember(handle: string) {
     })
     .catch(() => null);
 
-  if (!member || !member.username || member.betaRemoval) return null;
+  if (!member || !member.username || member.betaRemoval ||
+      (!member.projects.length && !member.solutions.length)) return null;
   return member;
 }
 

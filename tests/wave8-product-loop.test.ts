@@ -130,12 +130,15 @@ describe("Wave 8 product loop: Copy Spec, feed status filters, activity notifica
     assert.doesNotMatch(profileSrc, /\bemail\s*:/);
     assert.match(profileSrc, /betaRemoval/);
     assert.match(profileSrc, /publicFeedWhere/);
+    assert.match(profileSrc, /username: handle, \.\.\.publicPortfolioWhere/);
+    assert.match(profileSrc, /!member.projects.length && !member.solutions.length/);
 
     const projectPageSrc = readFileSync(new URL("../src/app/projects/[slug]/page.tsx", import.meta.url), "utf8");
     assert.match(projectPageSrc, /CopySpecButton/);
     assert.match(projectPageSrc, /buildProjectImageUrl\(outcome\.project\.slug, coverImage\.id\)/);
 
     const sitemapSrc = readFileSync(new URL("../src/app/sitemap.ts", import.meta.url), "utf8");
+    assert.match(sitemapSrc, /\.\.\.publicPortfolioWhere/);
     assert.match(sitemapSrc, /\/u\/\$\{encodeURIComponent\(member\.username\)\}/);
   });
 });

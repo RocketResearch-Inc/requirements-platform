@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
-import { publicFeedWhere } from "@/lib/feed-selection";
+import { publicFeedWhere, publicPortfolioWhere } from "@/lib/feed-selection";
 
 export const dynamic = "force-dynamic";
 
@@ -38,11 +38,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       .findMany({
         where: {
           username: { not: null },
-          betaRemoval: null,
-          OR: [
-            { projects: { some: publicFeedWhere } },
-            { solutions: { some: { status: "ACCEPTED", project: { visibility: "PUBLIC", status: "ACCEPTED" } } } },
-          ],
+          ...publicPortfolioWhere,
         },
         orderBy: { updatedAt: "desc" },
         take: 250,
