@@ -47,48 +47,67 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
   const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
   const now = new Date();
 
-  const [projects, featuredProject, userSavedFilters] = await Promise.all([
-    selectFeedIds(search, now, (args) => db.project.findMany(args)).then((ids) =>
-      db.project.findMany({
-        where: { ...publicFeedWhere, id: { in: ids } },
-        orderBy: { id: "asc" },
-        include: {
-          author: { select: displayAuthorSelect },
-          requirements: {
-            orderBy: { order: "asc" },
-            select: { id: true, priority: true },
-          },
-          bounty: {
-            select: { amountCents: true, currency: true, status: true, provider: true },
-          },
-          votes: user
-            ? {
-                where: { userId: user.id },
-                select: { userId: true },
-              }
-            : false,
-          _count: {
-            select: { solutions: true, servicePledges: true, stars: true, images: true },
-          },
-          images: {
-            where: { hiddenAt: null },
-            orderBy: { order: "asc" },
-            take: 1,
-            select: { id: true, altText: true },
-          },
-          acceptedSolution: {
-            select: {
-              id: true,
-              deliverableUrl: true,
-              author: { select: { username: true, name: true, image: true } },
-              responses: { select: { status: true } },
+  const projects = await selectFeedIds(search, now, (args) => db.project.findMany(args))
+    .then((ids) =>
+      ids.length === 0
+        ? []
+        : db.project.findMany({
+            where: { ...publicFeedWhere, id: { in: ids } },
+            orderBy: { id: "asc" },
+            include: {
+              author: { select: displayAuthorSelect },
+              requirements: {
+                orderBy: { order: "asc" },
+                select: { id: true, priority: true },
+              },
+              bounty: {
+                select: { amountCents: true, currency: true, status: true, provider: true },
+              },
+              votes: user
+                ? {
+                    where: { userId: user.id },
+                    select: { userId: true },
+                  }
+                : false,
+              _count: {
+                select: { solutions: true, servicePledges: true, stars: true, images: true },
+              },
+              images: {
+                where: { hiddenAt: null },
+                orderBy: { order: "asc" },
+                take: 1,
+                select: { id: true, altText: true },
+              },
+              acceptedSolution: {
+                select: {
+                  id: true,
+                  deliverableUrl: true,
+                  author: { select: { username: true, name: true, image: true } },
+                },
+              },
             },
-          },
-        },
-      }),
-    ).catch(() => null),
+          }),
+    )
+    .catch((err: unknown) => {
+      const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+      if (code) console.error(`[explore-feed] project load failed (${code})`);
+      return null;
+    });
+
+  if (projects === null) {
+    return (
+      <section role="alert" className="space-y-3 rounded-2xl border p-6">
+        <h1 className="text-lg font-bold">The {config.appName} Feed couldn’t load</h1>
+        <a href={requestedPath} className="underline">Try again</a>
+      </section>
+    );
+  }
+
+  // Run lightweight secondary queries sequentially to keep connection pool pressure minimal
+  // under tight PostgreSQL role CONNECTION LIMITs.
+  const featuredProject =
     config.platformMode === "hosted"
-      ? db.project
+      ? await db.project
           .findFirst({
             where: featuredWhere(now),
             orderBy: { featuredUntil: "desc" },
@@ -102,26 +121,18 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             },
           })
           .catch(() => null)
-      : Promise.resolve(null),
+      : null;
+
+  const userSavedFilters =
     user && canUseProFeatures(user)
-      ? db.savedFilter
+      ? await db.savedFilter
           .findMany({
             where: { userId: user.id },
             orderBy: { createdAt: "desc" },
             take: 8,
           })
           .catch(() => [])
-      : Promise.resolve([]),
-  ]);
-
-  if (projects === null) {
-    return (
-      <section role="alert" className="space-y-3 rounded-2xl border p-6">
-        <h1 className="text-lg font-bold">The {config.appName} Feed couldn’t load</h1>
-        <a href={requestedPath} className="underline">Try again</a>
-      </section>
-    );
-  }
+      : [];
 
   // Public-only requester-accepted counts per author (strictly excludes private projects).
   const authorIds = [...new Set(projects.map((p) => p.author.id))];
@@ -141,6 +152,31 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
       : [];
   const publicAcceptedByUser = new Map<string, number>(
     publicAcceptedRows.map((row) => [row.authorId, row._count._all]),
+  );
+
+  // Single lightweight GROUP BY for accepted-solution MET counts (avoids nested responses join).
+  const acceptedSolutionIds = [
+    ...new Set(
+      projects
+        .filter((p) => p.status === "ACCEPTED" && p.acceptedSolution?.id)
+        .map((p) => p.acceptedSolution!.id),
+    ),
+  ];
+  const acceptedMetRows =
+    acceptedSolutionIds.length > 0 && typeof db.solutionRequirementResponse?.groupBy === "function"
+      ? await db.solutionRequirementResponse
+          .groupBy({
+            by: ["solutionId"],
+            where: {
+              solutionId: { in: acceptedSolutionIds },
+              status: "MET",
+            },
+            _count: { _all: true },
+          })
+          .catch(() => [])
+      : [];
+  const acceptedMetBySolution = new Map<string, number>(
+    acceptedMetRows.map((row) => [row.solutionId, row._count._all]),
   );
 
   const rankedAll = rankPublicFeed(
@@ -509,7 +545,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                   {shipped.map((item) => {
                     const builder = item.acceptedSolution?.author;
                     const builderLabel = builder?.username ? `@${builder.username}` : (builder?.name ?? "builder");
-                    const metCount = item.acceptedSolution?.responses?.filter((r) => r.status === "MET").length ?? 0;
+                    const metCount = item.acceptedSolution?.id ? (acceptedMetBySolution.get(item.acceptedSolution.id) ?? 0) : 0;
                     const totalReqs = item.requirements.length;
                     return (
                       <Link
@@ -552,7 +588,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             const niceCount = project.requirements.length - mustCount;
             const relativeAge = formatRelativeTime(project.createdAt, now);
             const acceptedSol = project.status === "ACCEPTED" ? project.acceptedSolution ?? null : null;
-            const acceptedMetCount = acceptedSol?.responses?.filter((r) => r.status === "MET").length ?? 0;
+            const acceptedMetCount = acceptedSol?.id ? (acceptedMetBySolution.get(acceptedSol.id) ?? 0) : 0;
             const acceptedBuilder = acceptedSol?.author?.username
               ? `@${acceptedSol.author.username}`
               : acceptedSol?.author?.name ?? null;
