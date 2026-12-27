@@ -23,6 +23,7 @@ import { buildFeedHref, buildSavedFilterHref, parseFeedQuery, type FeedSearchPar
 import { DEFAULT_FEED_PAGE_SIZE, paginateFeedItems, publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
 import { displayAuthorSelect, featuredWhere, publicAuthor } from "@/lib/member-display";
 import { hasActiveFundedBounty, rankPublicFeed, type FeedSort } from "@/lib/ranking";
+import { site } from "@/lib/site";
 import { sanitizeReturnPath } from "@/lib/validation";
 
 export interface ExploreFeedProps {
@@ -174,8 +175,35 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
   const popular = [...topics].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name]) => name);
   for (const tag of tags) if (!popular.includes(tag)) popular.unshift(tag);
 
+  const baseUrl = config.appUrl.replace(/\/+$/, "");
+  const websiteJsonLd =
+    basePath === "/" &&
+    !config.allowReadOnlyPreview &&
+    !config.requireAuthToBrowse &&
+    (!config.restrictedBeta || config.selfEnrollBeta) &&
+    /^https?:\/\//.test(baseUrl)
+      ? JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "WebSite",
+          name: config.appName,
+          url: baseUrl,
+          description: site.description,
+          potentialAction: {
+            "@type": "SearchAction",
+            target: `${baseUrl}/explore?q={search_term_string}`,
+            "query-input": "required name=search_term_string",
+          },
+        }).replace(/</g, "\\u003c")
+      : null;
+
   return (
     <div className="discovery space-y-5">
+      {websiteJsonLd && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: websiteJsonLd }}
+        />
+      )}
       <h1 className="sr-only">{config.appName} Feed</h1>
 
       <div className="feed-tools flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#111725] p-3">

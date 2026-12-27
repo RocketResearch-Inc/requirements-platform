@@ -77,10 +77,23 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
   }
 
   const summary = outcome.project.description.replace(/\s+/g, " ").trim().slice(0, 160);
+  const title = `${outcome.project.title} — ${config.appName}`;
+  const isIndexablePublic = outcome.project.visibility === "PUBLIC" && outcome.project.status !== "DRAFT";
+  const canonicalPath = `/projects/${encodeURIComponent(outcome.project.slug)}`;
   return {
-    title: `${outcome.project.title} — ${config.appName}`,
+    title,
     description: summary,
-    ...(outcome.project.visibility === "PRIVATE" ? { robots: { index: false, follow: false } } : {}),
+    ...(isIndexablePublic
+      ? {
+          alternates: { canonical: canonicalPath },
+          openGraph: {
+            type: "article",
+            title,
+            description: summary,
+            url: canonicalPath,
+          },
+        }
+      : { robots: { index: false, follow: false } }),
   };
 }
 

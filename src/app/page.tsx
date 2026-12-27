@@ -1,5 +1,15 @@
+import type { Metadata } from "next";
+import { getConfig } from "@/lib/config";
 import type { FeedSearchParams } from "@/lib/feed-query";
 import { ExploreFeed } from "@/components/ExploreFeed";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  return {
+    alternates: { canonical: "/" },
+    openGraph: { url: config.appUrl.replace(/\/+$/, "") || "/" },
+  };
+}
 
 interface HomePageProps {
   searchParams: Promise<FeedSearchParams>;
