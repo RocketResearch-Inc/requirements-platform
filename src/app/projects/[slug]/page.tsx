@@ -16,7 +16,9 @@ import { resolveProjectDetailAccess } from "@/lib/projects-service";
 import { resolveEffectivePledgeStatus } from "@/lib/service-pledges-service";
 import { filterVisibleSolutionsForViewer } from "@/lib/solutions-service";
 import { PrivateInviteManager } from "@/components/PrivateInviteManager";
+import { CopySpecButton } from "@/components/CopySpecButton";
 import { ProjectImagesManager } from "@/components/ProjectImagesManager";
+import { formatProjectSpecMarkdown } from "@/lib/spec-markdown";
 import { ReportButton } from "@/components/ReportButton";
 import { ServicePledgesPanel } from "@/components/ServicePledgesPanel";
 import { SolutionProposalForm } from "@/components/SolutionProposalForm";
@@ -56,6 +58,12 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
         voteCount: true,
         requirements: { select: { order: true, title: true, details: true, priority: true } },
         acceptedSolution: { select: { authorId: true } },
+        images: {
+          where: { hiddenAt: null },
+          orderBy: { order: "asc" },
+          take: 1,
+          select: { id: true, altText: true },
+        },
         invites: {
           select: { invitedUserId: true, email: true, token: true, expiresAt: true, revokedAt: true },
         },
@@ -80,6 +88,10 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
   const title = `${outcome.project.title} — ${config.appName}`;
   const isIndexablePublic = outcome.project.visibility === "PUBLIC" && outcome.project.status !== "DRAFT";
   const canonicalPath = `/projects/${encodeURIComponent(outcome.project.slug)}`;
+  const coverImage = isIndexablePublic ? project?.images?.[0] ?? null : null;
+  const coverImageUrl = coverImage
+    ? `${config.appUrl.replace(/\/+$/, "")}${buildProjectImageUrl(outcome.project.slug, coverImage.id)}`
+    : null;
   return {
     title,
     description: summary,
@@ -91,7 +103,20 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
             title,
             description: summary,
             url: canonicalPath,
+            ...(coverImageUrl && coverImage
+              ? { images: [{ url: coverImageUrl, alt: coverImage.altText }] }
+              : {}),
           },
+          ...(coverImageUrl
+            ? {
+                twitter: {
+                  card: "summary_large_image" as const,
+                  title,
+                  description: summary,
+                  images: [coverImageUrl],
+                },
+              }
+            : {}),
         }
       : { robots: { index: false, follow: false } }),
   };
@@ -374,7 +399,19 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
                   label={record.author.username ?? record.author.name ?? "member"}
                   size="xs"
                 />
-                <span>Posted by @{record.author.username ?? record.author.name ?? "member"}</span>
+                {record.author.username ? (
+                  <span>
+                    Posted by{" "}
+                    <Link
+                      href={`/u/${encodeURIComponent(record.author.username)}`}
+                      className="text-slate-300 hover:text-sky-300 hover:underline"
+                    >
+                      @{record.author.username}
+                    </Link>
+                  </span>
+                ) : (
+                  <span>Posted by @{record.author.name ?? "member"}</span>
+                )}
                 {author.accountTier === "OFFICIAL" && (
                   <span
                     title="Official account, separate from earned completion history"
@@ -409,6 +446,23 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <CopySpecButton
+            filenameSlug={record.slug}
+            markdown={formatProjectSpecMarkdown({
+              appName: config.appName,
+              title: record.title,
+              description: record.description,
+              deliverable: record.deliverable,
+              status: record.status,
+              visibility: record.visibility,
+              tags: record.tags,
+              requirements: record.requirements,
+              projectUrl:
+                record.visibility === "PUBLIC"
+                  ? `${config.appUrl.replace(/\/+$/, "")}/projects/${encodeURIComponent(record.slug)}`
+                  : null,
+            })}
+          />
           {!readOnly && <StarButton
             slug={record.slug}
             inviteToken={inviteToken}

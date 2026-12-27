@@ -73,12 +73,19 @@ export async function selectFeedIds(
   return best.map((p) => p.id);
 }
 
-function candidatePage({ tags, query, sort }: Search, after?: string) {
+function candidatePage({ tags, query, sort, status }: Search, after?: string) {
   const normalizedQuery = query.trim();
   const normalizedTagQuery = normalizedQuery.toLowerCase().replace(/[^a-z0-9-]/g, "");
+  const statusFilter =
+    status === "open"
+      ? { in: ["OPEN" as const, "EVALUATING" as const] }
+      : status === "accepted"
+        ? { in: ["ACCEPTED" as const] }
+        : publicFeedWhere.status;
   return {
     where: {
       ...publicFeedWhere,
+      status: statusFilter,
       ...(after ? { id: { gt: after } } : {}),
       ...(tags.length ? { tags: { hasEvery: tags } } : {}),
       ...(normalizedQuery

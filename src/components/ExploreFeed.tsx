@@ -37,7 +37,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
   const search = parseFeedQuery(await searchParams);
-  const { sort, query, tags } = search;
+  const { sort, status, query, tags } = search;
   const requestedPath = sanitizeReturnPath(buildFeedHref(basePath, search), basePath);
   if (!canAccessFeed(user, config)) {
     redirect(`/signin?returnTo=${encodeURIComponent(requestedPath)}`);
@@ -207,31 +207,61 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
       <h1 className="sr-only">{config.appName} Feed</h1>
 
       <div className="feed-tools flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#111725] p-3">
-        <nav aria-label="Sort public projects" className="feed-sorts flex flex-wrap gap-1.5">
-          {tabs.map((tab) => {
-            const href = buildFeedHref(basePath, { ...search, sort: tab.id, page: 1 });
-            const active = sort === tab.id;
-            const Icon = sortIcons[tab.id];
-            return (
-              <Link
-                key={tab.id}
-                aria-current={active ? "page" : undefined}
-                href={href}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  active
-                    ? "bg-slate-800 text-sky-300 ring-1 ring-sky-400/30"
-                    : "text-slate-400 hover:text-slate-100"
-                }`}
-              >
-                <Icon className="preview-icon" size={15} aria-hidden="true" />
-                {tab.label}
-              </Link>
-            );
-          })}
-        </nav>
+        <div className="flex flex-wrap items-center gap-2">
+          <nav aria-label="Sort public projects" className="feed-sorts flex flex-wrap gap-1.5">
+            {tabs.map((tab) => {
+              const href = buildFeedHref(basePath, { ...search, sort: tab.id, page: 1 });
+              const active = sort === tab.id;
+              const Icon = sortIcons[tab.id];
+              return (
+                <Link
+                  key={tab.id}
+                  aria-current={active ? "page" : undefined}
+                  href={href}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    active
+                      ? "bg-slate-800 text-sky-300 ring-1 ring-sky-400/30"
+                      : "text-slate-400 hover:text-slate-100"
+                  }`}
+                >
+                  <Icon className="preview-icon" size={15} aria-hidden="true" />
+                  {tab.label}
+                </Link>
+              );
+            })}
+          </nav>
+
+          <nav aria-label="Filter by project status" className="flex items-center gap-1 border-l border-slate-800 pl-2">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "open", label: "Open" },
+                { id: "accepted", label: "Accepted" },
+              ] as const
+            ).map((opt) => {
+              const href = buildFeedHref(basePath, { ...search, status: opt.id, page: 1 });
+              const active = status === opt.id;
+              return (
+                <Link
+                  key={opt.id}
+                  aria-current={active ? "page" : undefined}
+                  href={href}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                    active
+                      ? "bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/35"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {opt.label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
 
         <form role="search" method="GET" action={basePath} className="flex flex-wrap items-center gap-2">
           <input type="hidden" name="sort" value={sort === "bounties" ? "rewards" : sort} />
+          {status !== "all" && <input type="hidden" name="status" value={status} />}
           {tags.map((tag) => <input key={tag} type="hidden" name="tag" value={tag} />)}
           <Search className="preview-icon" size={16} aria-hidden="true" />
           <input
@@ -249,7 +279,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
           >
             Search
           </button>
-          {(query || tags.length > 0) && (
+          {(query || tags.length > 0 || status !== "all") && (
             <Link href={buildFeedHref(basePath, { sort })} className="text-xs text-slate-400 hover:text-slate-200">
               Clear
             </Link>
@@ -262,7 +292,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             {["", ...popular].map((topic) => (
               <Link
                 key={topic}
-                href={buildFeedHref(basePath, { sort, query, tags: topic ? [topic] : [] })}
+                href={buildFeedHref(basePath, { sort, status, query, tags: topic ? [topic] : [] })}
                 aria-current={(topic ? tags.includes(topic) : !tags.length) ? "page" : undefined}
               >
                 {topic || "All topics"}
@@ -385,7 +415,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
 
       {ranked.length === 0 ? (
         <div className="feed-empty rounded-2xl border border-slate-800 bg-[#111725] p-8 sm:p-10">
-          {query || tags.length > 0 || sort === "bounties" ? (
+          {query || tags.length > 0 || sort === "bounties" || status !== "all" ? (
             <p className="text-center text-sm text-slate-300">
               No public requirements match these filters.{" "}
               <Link className="text-sky-300 underline" href={basePath}>
@@ -491,9 +521,18 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                         label={project.author.username ?? project.author.name ?? "member"}
                         size="xs"
                       />
-                      <span className="font-medium text-slate-300">
-                        @{project.author.username ?? project.author.name ?? "member"}
-                      </span>
+                      {project.author.username ? (
+                        <Link
+                          href={`/u/${encodeURIComponent(project.author.username)}`}
+                          className="font-medium text-slate-300 hover:text-sky-300 hover:underline"
+                        >
+                          @{project.author.username}
+                        </Link>
+                      ) : (
+                        <span className="font-medium text-slate-300">
+                          @{project.author.name ?? "member"}
+                        </span>
+                      )}
                       {author.accountTier === "OFFICIAL" && (
                         <span
                           title="Official account, separate from completion history"

@@ -5,6 +5,7 @@ import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { ConflictError } from "@/lib/errors";
 import { evaluateSolution, type SolutionRepository } from "@/lib/solutions-service";
+import { dispatchActivityNotification } from "@/lib/activity-email-notifications";
 import { readBoundedJsonBody } from "@/lib/request-body";
 
 interface RouteContext {
@@ -136,7 +137,7 @@ export async function POST(request: Request, context: RouteContext) {
   const solution = project
     ? await db.solution.findUnique({
         where: { id: solutionId },
-        include: { responses: true },
+        include: { responses: true, author: { select: { email: true } } },
       })
     : null;
 
@@ -166,6 +167,24 @@ export async function POST(request: Request, context: RouteContext) {
       outcome.errors ? { errors: outcome.errors } : { error: outcome.error },
       { status: outcome.statusCode },
     );
+  }
+
+  const nextStatus = outcome.solution.status;
+  if (
+    project &&
+    solution?.author?.email &&
+    (nextStatus === "SHORTLISTED" || nextStatus === "CHANGES_REQUESTED" || nextStatus === "ACCEPTED")
+  ) {
+    void dispatchActivityNotification({
+      kind: "SOLUTION_EVALUATED",
+      recipientEmail: solution.author.email,
+      appName: config.appName,
+      appUrl: config.appUrl,
+      projectVisibility: project.visibility,
+      projectTitle: project.title,
+      projectSlug: project.slug,
+      nextStatus,
+    }).catch(() => undefined);
   }
 
   return NextResponse.json({

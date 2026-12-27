@@ -25,14 +25,31 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${base}/moderation`, changeFrequency: "monthly", priority: 0.4 },
   ];
 
-  const projects = await db.project
-    .findMany({
-      where: publicFeedWhere,
-      orderBy: { updatedAt: "desc" },
-      take: 500,
-      select: { slug: true, updatedAt: true },
-    })
-    .catch(() => []);
+  const [projects, members] = await Promise.all([
+    db.project
+      .findMany({
+        where: publicFeedWhere,
+        orderBy: { updatedAt: "desc" },
+        take: 500,
+        select: { slug: true, updatedAt: true },
+      })
+      .catch(() => []),
+    db.user
+      .findMany({
+        where: {
+          username: { not: null },
+          betaRemoval: null,
+          OR: [
+            { projects: { some: publicFeedWhere } },
+            { solutions: { some: { status: "ACCEPTED", project: { visibility: "PUBLIC", status: "ACCEPTED" } } } },
+          ],
+        },
+        orderBy: { updatedAt: "desc" },
+        take: 250,
+        select: { username: true, updatedAt: true },
+      })
+      .catch(() => []),
+  ]);
 
   for (const project of projects) {
     entries.push({
@@ -40,6 +57,16 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       lastModified: project.updatedAt,
       changeFrequency: "weekly",
       priority: 0.7,
+    });
+  }
+
+  for (const member of members) {
+    if (!member.username) continue;
+    entries.push({
+      url: `${base}/u/${encodeURIComponent(member.username)}`,
+      lastModified: member.updatedAt,
+      changeFrequency: "weekly",
+      priority: 0.5,
     });
   }
 
