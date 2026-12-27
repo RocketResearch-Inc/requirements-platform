@@ -225,7 +225,7 @@ export function buildSiteMetadata(
   const ogImageUrl = metadataBase ? new URL("/og-card.png", metadataBase).toString() : "/og-card.png";
 
   return {
-    ...(metadataBase ? { metadataBase, alternates: { canonical: "/" } } : {}),
+    ...(metadataBase ? { metadataBase } : {}),
     title,
     description,
     ...(robots ? { robots } : {}),
@@ -234,7 +234,6 @@ export function buildSiteMetadata(
       siteName: config.appName,
       title,
       description,
-      ...(config.appUrl ? { url: config.appUrl } : {}),
       images: [{ url: ogImageUrl, width: 1200, height: 630, alt: title }],
     },
     twitter: {

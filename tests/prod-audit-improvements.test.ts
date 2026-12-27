@@ -221,12 +221,18 @@ describe("Wave 5 SEO, sitemap, favicon, OG card, and feed stats polish", () => {
       appUrl: "https://getreqs.io",
     });
     assert.equal(meta.metadataBase?.toString(), "https://getreqs.io/");
-    assert.deepEqual(meta.alternates, { canonical: "/" });
+    assert.equal(meta.alternates, undefined);
     assert.equal(meta.openGraph.images[0]?.url, "https://getreqs.io/og-card.png");
     assert.equal(meta.openGraph.images[0]?.width, 1200);
     assert.equal(meta.openGraph.images[0]?.height, 630);
     assert.equal(meta.twitter.card, "summary_large_image");
     assert.deepEqual(meta.twitter.images, ["https://getreqs.io/og-card.png"]);
+
+    const homePageSrc = readFileSync(new URL("../src/app/page.tsx", import.meta.url), "utf8");
+    assert.match(homePageSrc, /canonical:\s*"\/"/);
+    const projectPageSrc = readFileSync(new URL("../src/app/projects/[slug]/page.tsx", import.meta.url), "utf8");
+    assert.match(projectPageSrc, /isIndexablePublic/);
+    assert.match(projectPageSrc, /alternates:\s*\{\s*canonical:/);
 
     const fav = readFileSync(new URL("../public/favicon.ico", import.meta.url));
     assert.equal(fav[0], 0);

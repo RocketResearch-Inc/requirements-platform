@@ -5,10 +5,17 @@ import { ExploreFeed } from "@/components/ExploreFeed";
 
 export function generateMetadata(): Metadata {
   const config = getConfig();
+  const title = `Explore Requirements — ${config.appName}`;
+  const description = `Browse, search, and vote on public project requirements on ${config.appName}.`;
   return {
-    title: `Explore Requirements — ${config.appName}`,
-    description: `Browse, search, and vote on public project requirements on ${config.appName}.`,
+    title,
+    description,
     alternates: { canonical: "/explore" },
+    openGraph: {
+      title,
+      description,
+      url: "/explore",
+    },
   };
 }
 
