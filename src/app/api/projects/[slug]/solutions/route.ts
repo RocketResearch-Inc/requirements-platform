@@ -9,6 +9,7 @@ import {
   submitSolution,
   type SolutionRepository,
 } from "@/lib/solutions-service";
+import { dispatchActivityNotification } from "@/lib/activity-email-notifications";
 import { readBoundedJsonBody } from "@/lib/request-body";
 
 interface RouteContext {
@@ -78,6 +79,7 @@ async function loadProjectContext(slug: string) {
   const project = await db.project.findUnique({
     where: { slug },
     include: {
+      author: { select: { email: true } },
       requirements: { select: { id: true } },
       invites: {
         select: { invitedUserId: true, email: true, token: true, expiresAt: true, revokedAt: true },
@@ -90,7 +92,10 @@ async function loadProjectContext(slug: string) {
   if (!project) return null;
   return {
     id: project.id,
+    slug: project.slug,
+    title: project.title,
     authorId: project.authorId,
+    authorEmail: project.author?.email ?? null,
     visibility: project.visibility,
     status: project.status,
     acceptedSolutionAuthorId: project.acceptedSolution?.authorId ?? null,
@@ -169,6 +174,19 @@ export async function POST(request: Request, context: RouteContext) {
       outcome.errors ? { errors: outcome.errors } : { error: outcome.error },
       { status: outcome.statusCode },
     );
+  }
+
+  if (project?.authorEmail) {
+    void dispatchActivityNotification({
+      kind: "SOLUTION_SUBMITTED",
+      recipientEmail: project.authorEmail,
+      appName: config.appName,
+      appUrl: config.appUrl,
+      projectVisibility: project.visibility,
+      projectTitle: project.title,
+      projectSlug: project.slug,
+      actorLabel: user.username ? `@${user.username}` : user.name ?? "A member",
+    }).catch(() => undefined);
   }
 
   return NextResponse.json({ solution: outcome.solution }, { status: 201 });

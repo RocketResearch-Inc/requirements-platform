@@ -3,6 +3,7 @@ import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
 import { getConfig } from "@/lib/config";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { isEmailAllowedForInstance } from "@/lib/entitlements";
+import { dispatchActivityNotification } from "@/lib/activity-email-notifications";
 import { readBoundedJsonBody } from "@/lib/request-body";
 import { db } from "@/lib/db";
 import {
@@ -132,6 +133,16 @@ export async function POST(request: Request, context: RouteContext) {
       outcome.errors ? { errors: outcome.errors } : { error: outcome.error },
       { status: outcome.statusCode, headers },
     );
+  }
+
+  if (outcome.invite.email) {
+    void dispatchActivityNotification({
+      kind: "PRIVATE_INVITE",
+      recipientEmail: outcome.invite.email,
+      appName: config.appName,
+      appUrl: config.appUrl,
+      inviterLabel: user.username ? `@${user.username}` : user.name ?? "A member",
+    }).catch(() => undefined);
   }
 
   return NextResponse.json(

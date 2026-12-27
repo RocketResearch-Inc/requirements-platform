@@ -31,7 +31,7 @@ const project = {
 it("round trips all tags and the keyword through account links, both pages, sign-in and feed API", () => {
   const saved = buildSavedFilterHref({ sort: "rewards", query: "Bus & rail", tags: ["transit", "civic"] });
   const view = parseFeedQuery(new URL(saved, origin).searchParams);
-  assert.deepEqual(view, { sort: "bounties", query: "Bus & rail", tags: ["transit", "civic"], page: 1 });
+  assert.deepEqual(view, { sort: "bounties", status: "all", query: "Bus & rail", tags: ["transit", "civic"], page: 1 });
   assert.deepEqual(parseFeedQuery({ q: ["Bus & rail", "other"], tag: ["Transit,civic", "transit"], sort: ["bounties", "top"] }), view);
   for (const path of ["/", "/explore"] as const) {
     const href = buildFeedHref(path, view);

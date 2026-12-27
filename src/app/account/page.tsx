@@ -332,6 +332,14 @@ export default async function AccountPage({ searchParams }: {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {billingAccount?.username && (
+            <Link
+              href={`/u/${encodeURIComponent(billingAccount.username)}`}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
+            >
+              Public Profile
+            </Link>
+          )}
           <Link
             href="/projects/new"
             className="rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-4 py-2 text-xs font-bold text-slate-950"
