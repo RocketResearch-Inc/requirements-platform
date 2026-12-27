@@ -120,9 +120,54 @@ describe("Wave 8 product loop: Copy Spec, feed status filters, activity notifica
       projectTitle: "Open Spec",
       projectSlug: "open-spec",
       nextStatus: "ACCEPTED",
+      evaluationComment: "Shipped cleanly with <script>alert(1)</script> tests!",
     });
     assert.match(pubEval.subject, /Open Spec.*accepted/);
     assert.match(pubEval.text, /https:\/\/getreqs\.io\/projects\/open-spec/);
+    assert.match(pubEval.html, /<!doctype html>/i);
+    assert.match(pubEval.html, /Solution Accepted/);
+    assert.match(pubEval.html, /View Accepted Solution/);
+    assert.match(pubEval.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.doesNotMatch(pubEval.html, /<script/i);
+    assert.doesNotMatch(pubEval.html, /<img\b/i);
+    assert.ok(Buffer.byteLength(pubEval.html, "utf8") < 8192);
+    for (const line of pubEval.html.split("\n")) {
+      assert.ok(line.length < 900, `Expected SMTP-safe HTML line length, got ${line.length}`);
+    }
+
+    const privEval = buildActivityNotificationEmail({
+      kind: "SOLUTION_EVALUATED",
+      recipientEmail: "bob@example.invalid",
+      appName: "GetReqs",
+      appUrl: "https://getreqs.io",
+      projectVisibility: "PRIVATE",
+      projectTitle: "Secret Spec",
+      projectSlug: "secret-spec",
+      nextStatus: "CHANGES_REQUESTED",
+      evaluationComment: "Confidential note XYZ",
+    });
+    assert.doesNotMatch(
+      privEval.subject + privEval.text + privEval.html,
+      /Secret Spec|secret-spec|Confidential note XYZ/,
+    );
+    assert.match(privEval.html, /Changes Requested/);
+    assert.match(privEval.html, /Private project/);
+
+    const privSubmit = buildActivityNotificationEmail({
+      kind: "SOLUTION_SUBMITTED",
+      recipientEmail: "owner@example.invalid",
+      appName: "GetReqs",
+      appUrl: "https://getreqs.io",
+      projectVisibility: "PRIVATE",
+      projectTitle: "Hidden Project",
+      projectSlug: "hidden-project",
+      actorLabel: "@bob",
+      solutionSummary: "Private summary secret 123",
+    });
+    assert.doesNotMatch(
+      privSubmit.subject + privSubmit.text + privSubmit.html,
+      /Hidden Project|hidden-project|Private summary secret 123/,
+    );
   });
 
   it("wires public /u/[username] portfolios safely without leaking private fields, plus CopySpecButton and project OG image", () => {

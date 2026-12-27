@@ -4,6 +4,7 @@ import { newBetaSessionToken } from "./auth-policy.ts";
 import { betaEnrollmentVersion } from "./beta-access.ts";
 import type { PlatformConfig } from "./config.ts";
 import { SESSION_TTL_MS } from "./email-auth-service.ts";
+import { renderBrandedEmailHtml } from "./email-template.ts";
 import { isEmailAllowedForInstance } from "./entitlements.ts";
 import type { TransactionalMailer } from "./mailer.ts";
 
@@ -50,15 +51,43 @@ export function deviceFlow(config: PlatformConfig, secret: string) {
     if (!user || expires.getTime() <= Date.now()) return;
     const identifier = prefix + "waiting:" + user.id + ":" + user.stamp;
     await db.verificationToken.create({ data: { token, identifier, expires } });
+    const code = label(token);
+    const host = new URL(config.appUrl).host;
     // The fragment never goes through a GET, referrer or redirect. No GET approves a device.
-    const link = config.appUrl + "/signin/approve#" + label(token) + "." + token + "." + mac("mail", token);
-    const message = "A browser requested sign-in at " + new URL(config.appUrl).host +
-      ". Only approve if you started this request and the browser shows " + label(token) +
+    const link = config.appUrl + "/signin/approve#" + code + "." + token + "." + mac("mail", token);
+    const message = "A browser requested sign-in at " + host +
+      ". Only approve if you started this request and the browser shows " + code +
       ". This signs in that browser, not this phone. Ignore unsolicited requests. Never forward this link. It expires in 10 minutes.";
     try {
-      await mailer.send({ to: user.email, subject: "Review a browser sign-in request",
+      await mailer.send({
+        to: user.email,
+        subject: "Review a browser sign-in request",
         text: message + "\n\n" + link,
-        html: '<p>' + message + '</p><p><a href="' + link + '">Review sign-in</a></p>' });
+        html: renderBrandedEmailHtml({
+          appName: config.appName,
+          appUrl: config.appUrl,
+          eyebrow: "Security",
+          preheader: `Match label ${code} on your browser to approve sign-in at ${host}.`,
+          badge: { text: "Browser Sign-In", tone: "sky" },
+          heading: "Review a browser sign-in request",
+          paragraphs: [
+            `A browser requested passwordless sign-in to your ${config.appName} account at ${host}.`,
+          ],
+          codeBlock: {
+            label: "Request Label",
+            code,
+            caption: "Confirm this 8-character label matches the browser tab where you started sign-in.",
+          },
+          callout: {
+            tone: "warning",
+            label: "Before you approve",
+            text: "Approving signs in that browser, not this phone. Ignore unsolicited requests and never forward this email. Expires in 10 minutes.",
+          },
+          cta: { label: "Review Sign-In Request", url: link, tone: "dark" },
+          footnote: "After approving, return to your original browser tab and select Finish sign-in.",
+          showFallbackUrl: false,
+        }),
+      });
     } catch {
       await db.verificationToken.deleteMany({ where: { token, identifier } });
       throw new Error("Email delivery failed");

@@ -170,6 +170,13 @@ export async function POST(request: Request, context: RouteContext) {
   }
 
   const nextStatus = outcome.solution.status;
+  const evaluationComment =
+    project?.visibility === "PUBLIC" &&
+    body &&
+    typeof body === "object" &&
+    typeof (body as Record<string, unknown>).comment === "string"
+      ? (body as Record<string, unknown>).comment as string
+      : undefined;
   if (
     project &&
     solution?.author?.email &&
@@ -184,6 +191,7 @@ export async function POST(request: Request, context: RouteContext) {
       projectTitle: project.title,
       projectSlug: project.slug,
       nextStatus,
+      evaluationComment,
     }).catch(() => undefined);
   }
 
