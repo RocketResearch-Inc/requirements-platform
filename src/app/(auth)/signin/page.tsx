@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { DeviceSignIn } from "@/components/DeviceSignIn";
+import { deviceEnabled } from "@/lib/email-device";
 import { EmailAuthForm } from "@/components/EmailAuthForm";
 import { betaEnrollmentVersion } from "@/lib/beta-access";
 import { pendingBetaUserId, enrollBeta, getCurrentEntitlementUser, signIn, signOut } from "@/lib/auth";
@@ -261,10 +263,13 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
         ))}
 
         {config.emailAuthEnabled && !pending && !user && (!config.restrictedBeta || Boolean(version)) && (
-          <EmailAuthForm
-            returnTo={providerReturn}
-            initialResetToken={typeof params.resetToken === "string" ? params.resetToken : null}
-          />
+          <>
+            {!params.resetToken && deviceEnabled(config) && <DeviceSignIn returnTo={providerReturn} />}
+            <EmailAuthForm
+              returnTo={providerReturn}
+              initialResetToken={typeof params.resetToken === "string" ? params.resetToken : null}
+            />
+          </>
         )}
 
         {oauthProviders.length === 0 && !config.emailAuthEnabled && !pending && !localExamples && version && (

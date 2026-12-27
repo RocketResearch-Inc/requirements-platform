@@ -1,3 +1,4 @@
+import { deviceEnabled } from "@/lib/email-device";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { GOOGLE_MINIMAL_AUTH_PARAMS, shouldShortCircuitAnonymousSession } from "@/lib/auth-policy";
@@ -21,6 +22,7 @@ export default function PrivacyPolicyPage() {
       <header className="space-y-2 border-b border-slate-800 pb-5">
         <h1 className="text-2xl font-bold text-slate-100">{config.appName} privacy notice</h1>
         {preview && !config.restrictedBeta && <p>This read-only preview allows anonymous browsing. Sign-in is disabled.</p>}
+        {deviceEnabled(config) && <p>For passwordless sign-in, we email an approval link. We use a temporary browser cookie and a one-time request record to sign in the requesting tab. Requests expire after ten minutes and expired records are cleared on subsequent requests.</p>}
       </header>
 
       <section className="space-y-2">
