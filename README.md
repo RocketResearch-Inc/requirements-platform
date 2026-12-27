@@ -8,7 +8,9 @@ The first-party platform is available under the [MIT License](LICENSE). You can 
 
 **Runtime qualification is deferred.** The instructions below describe the intended setup. A fresh install, database migrations, full test suite, production build and browser workflows still need verification for this revision.
 
-Optional hosted reference — [getreqs.io](https://getreqs.io/) currently serves a read-only preview. Self-hosting requires no connection to it.
+[GetReqs](https://getreqs.io) is the live site powered by this platform. You can also self-host independently.
+
+Once you’ve agreed on requirements, RocketResearch’s [Intention Ally](https://compair.sh) can help you spot where Codex or Claude Code may have strayed from your instructions. Self-hosting requires no connection to either service.
 
 ## Try a fresh installation
 
