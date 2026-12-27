@@ -63,38 +63,37 @@ export default async function AdminModerationPage({ searchParams }: AdminModerat
   const backwards = Boolean(cursor && typeof query.before === "string");
   const direction = backwards ? "desc" : "asc";
 
-  const [rows, auditLogs] = await Promise.all([
-    db.abuseReport.findMany({
-      where: {
-        status,
-        ...(cursor && {
-          OR: [
-            { createdAt: backwards ? { lt: cursor.createdAt } : { gt: cursor.createdAt } },
-            { createdAt: cursor.createdAt, id: backwards ? { lt: cursor.id } : { gt: cursor.id } },
-          ],
-        }),
-      },
-      orderBy: [{ createdAt: direction }, { id: direction }],
-      take: PAGE_SIZE + 1,
-      select: {
-        id: true,
-        targetType: true,
-        targetId: true,
-        reason: true,
-        details: true,
-        status: true,
-        resolutionNote: true,
-        createdAt: true,
-        project: { select: { slug: true } },
-        notice: { select: { attempts: true, acceptedAt: true } },
-      },
-    }),
-    db.moderationAuditLog.findMany({
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 25,
-      include: { actor: { select: { email: true } } },
-    }),
-  ]);
+  const rows = await db.abuseReport.findMany({
+    where: {
+      status,
+      ...(cursor && {
+        OR: [
+          { createdAt: backwards ? { lt: cursor.createdAt } : { gt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: backwards ? { lt: cursor.id } : { gt: cursor.id } },
+        ],
+      }),
+    },
+    orderBy: [{ createdAt: direction }, { id: direction }],
+    take: PAGE_SIZE + 1,
+    select: {
+      id: true,
+      targetType: true,
+      targetId: true,
+      reason: true,
+      details: true,
+      status: true,
+      resolutionNote: true,
+      createdAt: true,
+      project: { select: { slug: true } },
+      notice: { select: { attempts: true, acceptedAt: true } },
+    },
+  });
+
+  const auditLogs = await db.moderationAuditLog.findMany({
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 25,
+    include: { actor: { select: { email: true } } },
+  });
 
   const reports = rows.slice(0, PAGE_SIZE);
   if (backwards) reports.reverse();

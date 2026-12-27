@@ -73,156 +73,163 @@ export default async function AccountPage({ searchParams }: {
     ? Number(sharedPage) : 1;
   const normalizedEmail = user.email?.trim().toLowerCase() ?? null;
 
-  const [myProjects, candidateInvites, mySolutions, myStars, myPledges, publicAcceptedCount, mySavedFilters, pinOptions, billingAccount] =
-    await Promise.all([
-    db.project.findMany({
-      where: { authorId: user.id },
-      orderBy: { updatedAt: "desc" },
-      include: {
-        bounty: {
-          select: { amountCents: true, currency: true, status: true, provider: true },
-        },
-        _count: {
-          select: { requirements: true, solutions: true },
-        },
+  // Run sequentially to keep connection usage strictly bounded under tight role limits.
+  const myProjects = await db.project.findMany({
+    where: { authorId: user.id },
+    orderBy: { updatedAt: "desc" },
+    include: {
+      bounty: {
+        select: { amountCents: true, currency: true, status: true, provider: true },
       },
-      take: 100,
-    }),
-    config.selfEnrollBeta ? enrolledShares(user.id, normalizedEmail, page) : db.projectInvite.findMany({
-      where: {
-        revokedAt: null,
-        OR: [
-          { invitedUserId: user.id },
-          ...(normalizedEmail ? [{ email: { equals: normalizedEmail, mode: "insensitive" as const } }] : []),
-        ],
+      _count: {
+        select: { requirements: true, solutions: true },
       },
-      orderBy: { createdAt: "desc" },
-      include: {
-        project: {
-          select: {
-            id: true,
-            slug: true,
-            title: true,
-            status: true,
-            visibility: true,
-            authorId: true,
-            author: { select: { name: true, username: true } },
+    },
+    take: 100,
+  });
+
+  const candidateInvites = config.selfEnrollBeta
+    ? await enrolledShares(user.id, normalizedEmail, page)
+    : await db.projectInvite.findMany({
+        where: {
+          revokedAt: null,
+          OR: [
+            { invitedUserId: user.id },
+            ...(normalizedEmail ? [{ email: { equals: normalizedEmail, mode: "insensitive" as const } }] : []),
+          ],
+        },
+        orderBy: { createdAt: "desc" },
+        include: {
+          project: {
+            select: {
+              id: true,
+              slug: true,
+              title: true,
+              status: true,
+              visibility: true,
+              authorId: true,
+              author: { select: { name: true, username: true } },
+            },
           },
         },
-      },
-      take: 50,
-    }),
-    db.solution.findMany({
-      where: { authorId: user.id },
-      orderBy: { updatedAt: "desc" },
-      include: {
-        project: {
-          select: {
-            id: true,
-            authorId: true,
-            slug: true,
-            title: true,
-            visibility: true,
-            status: true,
-            acceptedSolution: { select: { authorId: true } },
-            invites: {
-              select: {
-                invitedUserId: true,
-                email: true,
-                token: true,
-                expiresAt: true,
-                revokedAt: true,
-              },
+        take: 50,
+      });
+
+  const mySolutions = await db.solution.findMany({
+    where: { authorId: user.id },
+    orderBy: { updatedAt: "desc" },
+    include: {
+      project: {
+        select: {
+          id: true,
+          authorId: true,
+          slug: true,
+          title: true,
+          visibility: true,
+          status: true,
+          acceptedSolution: { select: { authorId: true } },
+          invites: {
+            select: {
+              invitedUserId: true,
+              email: true,
+              token: true,
+              expiresAt: true,
+              revokedAt: true,
             },
           },
         },
       },
-      take: 50,
-    }),
-    db.projectStar.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: "desc" },
-      include: {
-        project: {
-          select: {
-            id: true,
-            authorId: true,
-            slug: true,
-            title: true,
-            visibility: true,
-            status: true,
-            voteCount: true,
-            acceptedSolution: { select: { authorId: true } },
-            invites: {
-              select: {
-                invitedUserId: true,
-                email: true,
-                token: true,
-                expiresAt: true,
-                revokedAt: true,
-              },
+    },
+    take: 50,
+  });
+
+  const myStars = await db.projectStar.findMany({
+    where: { userId: user.id },
+    orderBy: { createdAt: "desc" },
+    include: {
+      project: {
+        select: {
+          id: true,
+          authorId: true,
+          slug: true,
+          title: true,
+          visibility: true,
+          status: true,
+          voteCount: true,
+          acceptedSolution: { select: { authorId: true } },
+          invites: {
+            select: {
+              invitedUserId: true,
+              email: true,
+              token: true,
+              expiresAt: true,
+              revokedAt: true,
             },
           },
         },
       },
-      take: 50,
-    }),
-    db.servicePledge.findMany({
-      where: { donorId: user.id },
-      orderBy: { createdAt: "desc" },
-      include: {
-        project: {
-          select: {
-            id: true,
-            authorId: true,
-            slug: true,
-            title: true,
-            visibility: true,
-            status: true,
-            acceptedSolution: { select: { authorId: true } },
-            invites: {
-              select: {
-                invitedUserId: true,
-                email: true,
-                token: true,
-                expiresAt: true,
-                revokedAt: true,
-              },
+    },
+    take: 50,
+  });
+
+  const myPledges = await db.servicePledge.findMany({
+    where: { donorId: user.id },
+    orderBy: { createdAt: "desc" },
+    include: {
+      project: {
+        select: {
+          id: true,
+          authorId: true,
+          slug: true,
+          title: true,
+          visibility: true,
+          status: true,
+          acceptedSolution: { select: { authorId: true } },
+          invites: {
+            select: {
+              invitedUserId: true,
+              email: true,
+              token: true,
+              expiresAt: true,
+              revokedAt: true,
             },
           },
         },
       },
-      take: 50,
-    }),
-    db.solution.count({
-      where: {
-        authorId: user.id,
-        status: "ACCEPTED",
-        project: { visibility: "PUBLIC" },
-      },
-    }),
-    isProMemberActive(user)
-      ? db.savedFilter
-          .findMany({
-            where: { userId: user.id },
-            orderBy: { createdAt: "desc" },
-            take: 20,
-          })
-      : Promise.resolve([]),
-    isProMemberActive(user)
-      ? db.solution.findMany({
-          where: { authorId: user.id, status: "ACCEPTED", project: { visibility: "PUBLIC", status: "ACCEPTED" } },
-          select: { id: true, summary: true, project: { select: { slug: true, title: true } } },
-          orderBy: { updatedAt: "desc" },
-        })
-      : Promise.resolve([]),
-    db.user
-      ? db.user.findUnique({
-          where: { id: user.id },
-          select: { stripeCustomerId: true, username: true, name: true, bio: true, image: true },
-        })
-      : Promise.resolve(null),
-  ]);
+    },
+    take: 50,
+  });
+
+  const publicAcceptedCount = await db.solution.count({
+    where: {
+      authorId: user.id,
+      status: "ACCEPTED",
+      project: { visibility: "PUBLIC" },
+    },
+  });
+
+  const mySavedFilters = isProMemberActive(user)
+    ? await db.savedFilter.findMany({
+        where: { userId: user.id },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      })
+    : [];
+
+  const pinOptions = isProMemberActive(user)
+    ? await db.solution.findMany({
+        where: { authorId: user.id, status: "ACCEPTED", project: { visibility: "PUBLIC", status: "ACCEPTED" } },
+        select: { id: true, summary: true, project: { select: { slug: true, title: true } } },
+        orderBy: { updatedAt: "desc" },
+      })
+    : [];
+
+  const billingAccount = db.user
+    ? await db.user.findUnique({
+        where: { id: user.id },
+        select: { stripeCustomerId: true, username: true, name: true, bio: true, image: true },
+      })
+    : null;
 
   const moreShares = config.selfEnrollBeta && candidateInvites.length > sharesPerPage;
   const sharedPrivateInvites = selectActiveSharedPrivateProjects(

@@ -359,14 +359,14 @@
   }
   [data-look="townsquare"] .discovery > * { margin: 0; }
   [data-look="townsquare"] .feed-tools { display: contents; }
-  [data-look="townsquare"] .feed-sorts {
+  [data-look="townsquare"] .feed-sorts-bar {
     grid-area: sorts;
     justify-self: start;
     align-self: center;
     background: var(--paper);
     border: 1px solid var(--rule);
     border-radius: var(--radius);
-    padding: 5px;
+    padding: 5px 8px;
   }
   [data-look="townsquare"] .feed-tools form {
     grid-area: search;
@@ -395,6 +395,11 @@
     padding: 2px 10px 6px;
     border-bottom: 1px solid var(--rule);
     margin-bottom: 4px;
+  }
+  [data-look="townsquare"] .project-list,
+  [data-look="townsquare"] .feed-empty {
+    grid-area: list;
+    min-width: 0;
   }
   [data-look="townsquare"] .community-rail { grid-area: rail; align-self: start; }
   [data-look="townsquare"] .simulated-placement { grid-area: sponsor; align-self: start; }

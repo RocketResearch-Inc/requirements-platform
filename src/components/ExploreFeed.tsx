@@ -252,7 +252,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
       <h1 className="sr-only">{config.appName} Feed</h1>
 
       <div className="feed-tools flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#111725] p-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="feed-sorts-bar flex flex-wrap items-center gap-2">
           <nav aria-label="Sort public projects" className="feed-sorts flex flex-wrap gap-1.5">
             {tabs.map((tab) => {
               const href = buildFeedHref(basePath, { ...search, sort: tab.id, page: 1 });
