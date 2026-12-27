@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
+import { CheckCircle2, Sparkles } from "lucide-react";
 import { displayAuthorSelect, publicAuthor, publicPin } from "@/lib/member-display";
 import { ProjectPrint } from "@/components/ProjectPrint";
+import { RichText } from "@/components/RichText";
 import { previewEnabled } from "@/lib/design-preview";
+import { buildProposalAnchorId } from "@/lib/account-summary";
+import { formatRelativeTime } from "@/lib/time-format";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
@@ -328,6 +332,20 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
   const isSyntheticDemo =
     config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");
   const sampleVisual = getDemoSampleIllustration(record.slug, isSyntheticDemo);
+  const mustHaveCount = record.requirements.filter((r) => r.priority === "MUST_HAVE").length;
+  const niceToHaveCount = record.requirements.length - mustHaveCount;
+  const acceptedSolution = visibleSolutions.find((s) => s.status === "ACCEPTED") ?? null;
+  const acceptedCoverageByReq = new Map(
+    (acceptedSolution?.responses ?? []).map((r) => [r.requirementItemId, r]),
+  );
+  const acceptedAnchor = acceptedSolution ? `#${buildProposalAnchorId(acceptedSolution.id)}` : null;
+  const publishedAgo = project?.createdAt ? formatRelativeTime(project.createdAt, now) : "";
+  const statusPill =
+    record.status === "ACCEPTED"
+      ? { label: "Accepted", tone: "status-pill-accepted" }
+      : record.status === "EVALUATING"
+        ? { label: "Reviewing", tone: "status-pill-evaluating" }
+        : { label: "Open for Proposals", tone: "status-pill-open" };
 
   return (
     <div className="project-detail mx-auto max-w-4xl space-y-6">
@@ -342,7 +360,10 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         <span aria-hidden="true">/</span>
         <span className="detail-crumb-current">{record.status}</span>
       </nav>
-      <div className="project-overview flex items-start justify-between gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6">
+      <div
+        data-status={record.status}
+        className="project-overview project-hero-card flex items-start justify-between gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6"
+      >
         {preview && <ProjectPrint topic={record.tags[0]} />}
         <div className="overview-copy flex items-start gap-4">
           <VoteButton
@@ -357,40 +378,80 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
             returnTo={`/projects/${record.slug}`}
           />
 
-          <div className="space-y-2">
-            {(record.visibility === "PRIVATE" || (showFundedBounty && record.bounty) || record.status !== "OPEN") && (
-              <div className="flex flex-wrap items-center gap-2">
-                {record.visibility === "PRIVATE" && (
-                  <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-300">
-                    PRIVATE · INVITE-ONLY
-                  </span>
-                )}
-                {showFundedBounty && record.bounty && (
-                  <span
-                    title={
-                      isSimulatedBounty(record.bounty)
-                        ? "Simulated local mock billing — no real money transferred"
-                        : "Funded reward"
-                    }
-                    className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
-                      isSimulatedBounty(record.bounty)
-                        ? "border border-dashed border-amber-400/60 bg-amber-400/10 text-amber-200"
-                        : "border border-amber-400/40 bg-amber-400/15 text-amber-300"
-                    }`}
-                  >
-                    {formatBountyDetailLabel(record.bounty)}
-                  </span>
-                )}
-                {record.status !== "OPEN" && (
-                  <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] text-slate-400">
-                    {record.status}
-                  </span>
-                )}
-              </div>
-            )}
+          <div className="min-w-0 flex-1 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`status-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${statusPill.tone}`}>
+                {record.status === "OPEN" && <span className="status-live-dot" aria-hidden="true" />}
+                {record.status === "ACCEPTED" && <CheckCircle2 size={12} aria-hidden="true" />}
+                <span>{statusPill.label}</span>
+              </span>
+              {record.visibility === "PRIVATE" && (
+                <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-300">
+                  PRIVATE · INVITE-ONLY
+                </span>
+              )}
+              {showFundedBounty && record.bounty && (
+                <span
+                  title={
+                    isSimulatedBounty(record.bounty)
+                      ? "Simulated local mock billing — no real money transferred"
+                      : "Funded reward"
+                  }
+                  className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                    isSimulatedBounty(record.bounty)
+                      ? "border border-dashed border-amber-400/60 bg-amber-400/10 text-amber-200"
+                      : "border border-amber-400/40 bg-amber-400/15 text-amber-300"
+                  }`}
+                >
+                  {formatBountyDetailLabel(record.bounty)}
+                </span>
+              )}
+              {publishedAgo && (
+                <span className="font-mono text-[11px] text-slate-400">
+                  Posted {publishedAgo}
+                </span>
+              )}
+            </div>
 
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-100">{record.title}</h1>
-            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-300">{record.description}</p>
+            <RichText text={record.description} />
+
+            <dl className="spec-snapshot-strip grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4">
+              <div className="spec-snapshot-tile rounded-xl border border-slate-800/80 bg-[#0d111a] px-3 py-2">
+                <dt className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Must-Have
+                </dt>
+                <dd className="mt-0.5 text-sm font-bold text-slate-100">
+                  {mustHaveCount} <span className="text-xs font-normal text-slate-400">/ {record.requirements.length}</span>
+                </dd>
+              </div>
+              <div className="spec-snapshot-tile rounded-xl border border-slate-800/80 bg-[#0d111a] px-3 py-2">
+                <dt className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Nice-to-Have
+                </dt>
+                <dd className="mt-0.5 text-sm font-bold text-slate-100">{niceToHaveCount}</dd>
+              </div>
+              <div className="spec-snapshot-tile rounded-xl border border-slate-800/80 bg-[#0d111a] px-3 py-2">
+                <dt className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Solutions
+                </dt>
+                <dd className="mt-0.5 text-sm font-bold text-slate-100">{record._count.solutions}</dd>
+              </div>
+              <div className="spec-snapshot-tile rounded-xl border border-slate-800/80 bg-[#0d111a] px-3 py-2">
+                <dt className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  {acceptedSolution ? "Verified Coverage" : "Watchlist Stars"}
+                </dt>
+                <dd className="mt-0.5 text-sm font-bold text-slate-100">
+                  {acceptedSolution ? (
+                    <a href={acceptedAnchor ?? "#proposed-solutions"} className="text-emerald-300 hover:underline">
+                      {acceptedSolution.responses.filter((r) => r.status === "MET").length}/{record.requirements.length} met
+                    </a>
+                  ) : (
+                    record._count.stars
+                  )}
+                </dd>
+              </div>
+            </dl>
 
             <div className="project-meta flex flex-wrap items-center gap-3 pt-1 font-mono text-xs text-slate-500">
               <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -512,38 +573,79 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
       />
 
       <section className="requirement-list rounded-2xl border border-slate-800 bg-[#111725] p-6">
-        <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-400">
-          Structured Requirements ({record.requirements.length})
-        </h2>
-        <ul className="mt-4 space-y-2.5">
-          {record.requirements.map((item) => (
-            <li
-              key={item.id}
-              className="flex items-start gap-3 rounded-xl border border-slate-800 bg-[#0d111a] px-4 py-3"
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Structured Requirements ({record.requirements.length})
+          </h2>
+          {acceptedSolution && (
+            <a
+              href={acceptedAnchor ?? "#proposed-solutions"}
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-400/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 hover:underline"
             >
-              <span
-                className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold ${
-                  item.priority === "MUST_HAVE"
-                    ? "border border-sky-400/40 bg-sky-400/15 text-sky-300"
-                    : "border border-slate-700 bg-slate-800 text-slate-400"
-                }`}
-              >
-                {item.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+              <CheckCircle2 size={12} aria-hidden="true" />
+              <span>
+                {acceptedSolution.responses.filter((r) => r.status === "MET").length}/{record.requirements.length} verified by @{acceptedSolution.authorLabel}
               </span>
-              <div>
-                <div className="text-sm font-medium text-slate-100">{item.title}</div>
-                {item.details && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-slate-400">{item.details}</p>}
-              </div>
-            </li>
-          ))}
+            </a>
+          )}
+        </div>
+        <ul className="mt-4 space-y-2.5">
+          {record.requirements.map((item) => {
+            const coverage = acceptedCoverageByReq.get(item.id);
+            return (
+              <li
+                key={item.id}
+                className="flex items-start gap-3 rounded-xl border border-slate-800 bg-[#0d111a] px-4 py-3"
+              >
+                <span
+                  className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold ${
+                    item.priority === "MUST_HAVE"
+                      ? "border border-sky-400/40 bg-sky-400/15 text-sky-300"
+                      : "border border-slate-700 bg-slate-800 text-slate-400"
+                  }`}
+                >
+                  {item.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-medium text-slate-100">{item.title}</div>
+                    {coverage && (
+                      <a
+                        href={acceptedAnchor ?? "#proposed-solutions"}
+                        title={coverage.notes ?? `Marked ${coverage.status} in accepted solution`}
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          coverage.status === "MET"
+                            ? "border border-emerald-400/40 bg-emerald-400/15 text-emerald-300"
+                            : coverage.status === "PARTIAL"
+                              ? "border border-amber-400/40 bg-amber-400/15 text-amber-300"
+                              : "border border-sky-400/35 bg-sky-400/10 text-sky-300"
+                        }`}
+                      >
+                        {coverage.status === "MET" && <CheckCircle2 size={11} aria-hidden="true" />}
+                        <span>{coverage.status}</span>
+                      </a>
+                    )}
+                  </div>
+                  {item.details && (
+                    <div className="mt-1">
+                      <RichText text={item.details} compact />
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </section>
 
       <section className="deliverable rounded-2xl border border-dashed border-sky-400/35 bg-[#0d111a] p-6">
-        <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-300">
+        <h2 className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-sky-300">
+          <Sparkles size={13} aria-hidden="true" />
           Desired Deliverable
         </h2>
-        <p className="mt-2 whitespace-pre-wrap break-words text-sm text-slate-100">{record.deliverable}</p>
+        <div className="mt-2.5">
+          <RichText text={record.deliverable} />
+        </div>
       </section>
 
       <ServicePledgesPanel

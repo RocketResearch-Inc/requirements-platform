@@ -2,8 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { CheckCircle2, ExternalLink, GitBranch } from "lucide-react";
 import { ReportButton } from "@/components/ReportButton";
+import { RichText } from "@/components/RichText";
 import { UserAvatar } from "@/components/UserAvatar";
+import { formatRelativeTime } from "@/lib/time-format";
 import {
   buildProposalAnchorId,
   resolveVisibleProposalHashTarget,
@@ -371,30 +374,53 @@ export function SolutionsPanel({
                       </span>
                     )}
                   </div>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold ${STATUS_BADGE[sol.status]}`}
-                  >
-                    {sol.status}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {formatRelativeTime(sol.createdAt)}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold ${STATUS_BADGE[sol.status]}`}
+                    >
+                      {sol.status === "ACCEPTED" && <CheckCircle2 size={12} aria-hidden="true" />}
+                      <span>{sol.status}</span>
+                    </span>
+                  </div>
                 </div>
 
-                <p className="whitespace-pre-wrap break-words text-sm text-slate-200">{sol.summary}</p>
+                <RichText text={sol.summary} />
                 {currentUserId && <ReportButton targetType="SOLUTION" targetId={sol.id} inviteToken={inviteToken} />}
-                {sol.approach && <p className="whitespace-pre-wrap break-words text-xs text-slate-400">{sol.approach}</p>}
-                {sol.deliverableNotes && (
-                  <p className="whitespace-pre-wrap break-words text-xs text-slate-400">{sol.deliverableNotes}</p>
+                {sol.approach && (
+                  <div className="rounded-lg border border-slate-800/80 bg-[#07090e]/60 p-3">
+                    <div className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Implementation Approach
+                    </div>
+                    <RichText text={sol.approach} compact />
+                  </div>
                 )}
+                {sol.deliverableNotes && <RichText text={sol.deliverableNotes} compact />}
 
                 {(sol.repositoryUrl || sol.deliverableUrl) && (
-                  <div className="flex flex-wrap gap-3 font-mono text-xs text-sky-300">
-                    {sol.repositoryUrl && (
-                      <a href={sol.repositoryUrl} target="_blank" rel="noreferrer" className="underline">
-                        Repository ↗
+                  <div className="flex flex-wrap gap-2 pt-0.5 font-mono text-xs">
+                    {sol.deliverableUrl && (
+                      <a
+                        href={sol.deliverableUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 font-semibold text-emerald-300 transition hover:border-emerald-400/70"
+                      >
+                        <ExternalLink size={13} aria-hidden="true" />
+                        <span>Live Deliverable</span>
                       </a>
                     )}
-                    {sol.deliverableUrl && (
-                      <a href={sol.deliverableUrl} target="_blank" rel="noreferrer" className="underline">
-                        Deliverable ↗
+                    {sol.repositoryUrl && (
+                      <a
+                        href={sol.repositoryUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-1.5 font-semibold text-sky-300 transition hover:border-sky-400/65"
+                      >
+                        <GitBranch size={13} aria-hidden="true" />
+                        <span>Source Repository</span>
                       </a>
                     )}
                   </div>
@@ -405,11 +431,19 @@ export function SolutionsPanel({
                     <div className="font-mono text-[11px] uppercase text-slate-500">Requirement Coverage</div>
                     {sol.responses.map((r) => (
                       <div key={r.requirementItemId} className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                            r.status === "MET"
+                              ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-300"
+                              : r.status === "PARTIAL"
+                                ? "border-amber-400/40 bg-amber-400/15 text-amber-300"
+                                : "border-sky-400/35 bg-sky-400/10 text-sky-300"
+                          }`}
+                        >
                           {r.status}
                         </span>
-                        <span className="text-slate-300">{r.requirementTitle}</span>
-                        {r.notes && <span className="text-slate-500">— {r.notes}</span>}
+                        <span className="font-medium text-slate-200">{r.requirementTitle}</span>
+                        {r.notes && <span className="text-slate-400">— {r.notes}</span>}
                       </div>
                     ))}
                   </div>

@@ -29,6 +29,7 @@ export function VoteButton({
   const router = useRouter();
   const [voted, setVoted] = useState(initialVoted);
   const [count, setCount] = useState(initialCount);
+  const [popped, setPopped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,7 +55,13 @@ export function VoteButton({
         setError(json.error ?? "Could not record vote.");
         return;
       }
-      if (typeof json.voted === "boolean") setVoted(json.voted);
+      if (typeof json.voted === "boolean") {
+        setVoted(json.voted);
+        if (json.voted) {
+          setPopped(true);
+          window.setTimeout(() => setPopped(false), 320);
+        }
+      }
       if (typeof json.voteCount === "number") setCount(json.voteCount);
     } catch {
       setError("Network error while voting.");
@@ -93,6 +100,8 @@ export function VoteButton({
               : "Voting is unavailable for this project"
         }
         className={`flex min-w-[60px] flex-col items-center justify-center rounded-xl border px-2.5 py-2 font-mono transition ${
+          popped ? "tactile-pop " : ""
+        }${
           voted
             ? "border-emerald-400/50 bg-emerald-400/15 text-emerald-300"
             : "border-slate-700 bg-[#0d111a] text-slate-300 hover:border-emerald-400/50 hover:text-emerald-300"
