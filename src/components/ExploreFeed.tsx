@@ -1,4 +1,4 @@
-import { ArrowUp, Clock3, Coins, ListChecks, MessageSquare, Search, TrendingUp } from "lucide-react";
+import { ArrowUp, CheckCircle2, Clock3, Coins, ExternalLink, ListChecks, MessageSquare, MoreHorizontal, Search, Sparkles, TrendingUp } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ComposerModalButton } from "@/components/ComposerModal";
@@ -24,6 +24,7 @@ import { DEFAULT_FEED_PAGE_SIZE, paginateFeedItems, publicFeedWhere, selectFeedI
 import { displayAuthorSelect, featuredWhere, publicAuthor } from "@/lib/member-display";
 import { hasActiveFundedBounty, rankPublicFeed, type FeedSort } from "@/lib/ranking";
 import { site } from "@/lib/site";
+import { formatRelativeTime } from "@/lib/time-format";
 import { sanitizeReturnPath } from "@/lib/validation";
 
 export interface ExploreFeedProps {
@@ -74,6 +75,14 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             orderBy: { order: "asc" },
             take: 1,
             select: { id: true, altText: true },
+          },
+          acceptedSolution: {
+            select: {
+              id: true,
+              deliverableUrl: true,
+              author: { select: { username: true, name: true, image: true } },
+              responses: { select: { status: true } },
+            },
           },
         },
       }),
@@ -476,23 +485,89 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
         </div>
       ) : (
         <div className="project-list space-y-3">
+          {status === "all" && !query && tags.length === 0 && pagination.page === 1 && (() => {
+            const shipped = rankedAll.filter((p) => p.status === "ACCEPTED" && p.acceptedSolution).slice(0, 3);
+            if (shipped.length === 0) return null;
+            return (
+              <section
+                aria-label="Recently shipped solutions"
+                className="shipped-spotlight rounded-2xl border border-emerald-400/30 bg-emerald-400/5 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                    <Sparkles size={13} aria-hidden="true" />
+                    Recently Shipped ({shipped.length})
+                  </span>
+                  <Link
+                    href={buildFeedHref(basePath, { ...search, status: "accepted", page: 1 })}
+                    className="text-xs font-semibold text-emerald-300 hover:underline"
+                  >
+                    View all accepted →
+                  </Link>
+                </div>
+                <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {shipped.map((item) => {
+                    const builder = item.acceptedSolution?.author;
+                    const builderLabel = builder?.username ? `@${builder.username}` : (builder?.name ?? "builder");
+                    const metCount = item.acceptedSolution?.responses?.filter((r) => r.status === "MET").length ?? 0;
+                    const totalReqs = item.requirements.length;
+                    return (
+                      <Link
+                        key={item.id}
+                        href={`/projects/${encodeURIComponent(item.slug)}`}
+                        className="shipped-spotlight-card group flex flex-col justify-between gap-2 rounded-xl border border-emerald-400/25 bg-[#0d111a]/80 p-3 transition hover:border-emerald-400/55"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="line-clamp-2 text-xs font-bold text-slate-100 group-hover:text-sky-300">
+                            {item.title}
+                          </span>
+                          <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[11px] text-slate-400">
+                          <span className="inline-flex items-center gap-1.5">
+                            <UserAvatar image={builder?.image ?? null} label={builderLabel} size="xs" />
+                            <span>{builderLabel}</span>
+                          </span>
+                          {totalReqs > 0 && (
+                            <span className="font-semibold text-emerald-300">
+                              {metCount}/{totalReqs} met
+                            </span>
+                          )}
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
+
           {ranked.map((project, index) => {
             const fundedReward = hasActiveFundedBounty(project);
             const coverImage = project.images[0] ?? null;
             const sampleVisual = !coverImage ? getDemoSampleIllustration(project.slug, isSyntheticDemo) : null;
             const author = publicAuthor(project.author, now);
             const completionBadge = resolveEarnedCompletionBadge(publicAcceptedByUser.get(project.author.id) ?? 0);
-            const nonOpenStatus =
-              project.status === "EVALUATING"
-                ? "Reviewing"
-                : project.status === "ACCEPTED"
-                  ? "Accepted"
-                  : null;
+            const mustCount = project.requirements.filter((r) => r.priority === "MUST_HAVE").length;
+            const niceCount = project.requirements.length - mustCount;
+            const relativeAge = formatRelativeTime(project.createdAt, now);
+            const acceptedSol = project.status === "ACCEPTED" ? project.acceptedSolution ?? null : null;
+            const acceptedMetCount = acceptedSol?.responses?.filter((r) => r.status === "MET").length ?? 0;
+            const acceptedBuilder = acceptedSol?.author?.username
+              ? `@${acceptedSol.author.username}`
+              : acceptedSol?.author?.name ?? null;
+            const statusPill =
+              project.status === "ACCEPTED"
+                ? { label: "Accepted", tone: "status-pill-accepted" }
+                : project.status === "EVALUATING"
+                  ? { label: "Reviewing", tone: "status-pill-evaluating" }
+                  : { label: "Open", tone: "status-pill-open" };
 
             return (
               <article
                 key={project.id}
-                className="flex items-start gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-5 transition hover:border-slate-700"
+                data-status={project.status}
+                className="project-card group flex items-start gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-5 transition hover:border-slate-700"
               >
                 {preview && <ProjectPrint topic={project.tags[0]} />}
                 {preview && (
@@ -513,9 +588,9 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                 />
 
                 <div className="project-copy min-w-0 flex-1 space-y-2">
-                  {/* Streamlined single top kicker: quiet author line on left, at most one highlight chip on right */}
+                  {/* Streamlined single top kicker: quiet author line + timestamp on left, semantic status pill on right */}
                   <div className="post-kicker flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="post-author inline-flex items-center gap-1.5 text-slate-400">
+                    <span className="post-author inline-flex flex-wrap items-center gap-1.5 text-slate-400">
                       <UserAvatar
                         image={author.image}
                         label={project.author.username ?? project.author.name ?? "member"}
@@ -557,33 +632,39 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                           · {completionBadge.shortLabel}
                         </span>
                       )}
+                      {relativeAge && (
+                        <time
+                          dateTime={project.createdAt.toISOString()}
+                          className="text-[11px] text-slate-500"
+                        >
+                          · {relativeAge}
+                        </time>
+                      )}
                     </span>
 
-                    {(fundedReward || nonOpenStatus) && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {fundedReward && project.bounty && (
-                          <span
-                            title={
-                              isSimulatedBounty(project.bounty)
-                                ? "Simulated local mock billing — no real money transferred"
-                                : "Funded reward"
-                            }
-                            className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
-                              isSimulatedBounty(project.bounty)
-                                ? "border border-dashed border-amber-400/60 bg-amber-400/10 text-amber-200"
-                                : "border border-amber-400/40 bg-amber-400/15 text-amber-300"
-                            }`}
-                          >
-                            {formatBountyListLabel(project.bounty)}
-                          </span>
-                        )}
-                        {nonOpenStatus && (
-                          <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-400">
-                            {nonOpenStatus}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {fundedReward && project.bounty && (
+                        <span
+                          title={
+                            isSimulatedBounty(project.bounty)
+                              ? "Simulated local mock billing — no real money transferred"
+                              : "Funded reward"
+                          }
+                          className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                            isSimulatedBounty(project.bounty)
+                              ? "border border-dashed border-amber-400/60 bg-amber-400/10 text-amber-200"
+                              : "border border-amber-400/40 bg-amber-400/15 text-amber-300"
+                          }`}
+                        >
+                          {formatBountyListLabel(project.bounty)}
+                        </span>
+                      )}
+                      <span className={`status-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${statusPill.tone}`}>
+                        {project.status === "OPEN" && <span className="status-live-dot" aria-hidden="true" />}
+                        {project.status === "ACCEPTED" && <CheckCircle2 size={12} aria-hidden="true" />}
+                        <span>{statusPill.label}</span>
+                      </span>
+                    </div>
                   </div>
 
                   <Link
@@ -594,21 +675,50 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                   </Link>
                   <p className="line-clamp-2 text-sm text-slate-400">{project.description}</p>
 
+                  {acceptedSol && (
+                    <div className="accepted-card-banner flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-xs">
+                      <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-emerald-200">
+                        <CheckCircle2 size={14} className="shrink-0 text-emerald-400" aria-hidden="true" />
+                        <span>
+                          Solution accepted
+                          {acceptedBuilder ? ` · Built by ${acceptedBuilder}` : ""}
+                          {project.requirements.length > 0
+                            ? ` · ${acceptedMetCount}/${project.requirements.length} reqs met`
+                            : ""}
+                        </span>
+                      </span>
+                      {acceptedSol.deliverableUrl && (
+                        <a
+                          href={acceptedSol.deliverableUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-emerald-300 hover:underline"
+                        >
+                          <span>Live deliverable</span>
+                          <ExternalLink size={11} aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
                   {coverImage && (
                     <Link
                       href={`/projects/${encodeURIComponent(project.slug)}`}
-                      className="project-media block overflow-hidden rounded-xl border border-slate-800 bg-[#07090e]"
+                      className="project-media relative block overflow-hidden rounded-xl border border-slate-800 bg-[#07090e]"
                     >
                       <img
                         src={buildProjectImageUrl(project.slug, coverImage.id)}
                         alt={coverImage.altText}
                         loading="lazy"
-                        className="project-media-img h-48 w-full object-cover"
+                        className="project-media-img aspect-[16/9] max-h-72 w-full object-cover transition duration-300 group-hover:scale-[1.015]"
                       />
+                      {project._count.images > 1 && (
+                        <span className="media-count-badge absolute bottom-2.5 right-2.5 rounded-full bg-slate-950/80 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-100 backdrop-blur-sm">
+                          +{project._count.images - 1} more
+                        </span>
+                      )}
                     </Link>
                   )}
-
-                  {user && coverImage && <ReportButton targetType="IMAGE" targetId={coverImage.id} />}
 
                   {sampleVisual && (
                     <div className="project-media overflow-hidden rounded-xl border border-slate-800 bg-[#07090e]">
@@ -617,7 +727,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                           src={sampleVisual.src}
                           alt={sampleVisual.altText}
                           loading="lazy"
-                          className="project-media-img h-48 w-full object-cover"
+                          className="project-media-img aspect-[16/9] max-h-72 w-full object-cover transition duration-300 group-hover:scale-[1.015]"
                         />
                       </Link>
                       <div className="sample-illustration-caption px-3 py-1.5 font-mono text-[11px] text-slate-400">
@@ -626,39 +736,58 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                     </div>
                   )}
 
-                  <div className="project-meta flex flex-wrap items-center gap-3 pt-1 font-mono text-xs text-slate-500">
-                    <span>
-                      <ListChecks size={14} className="preview-icon" aria-hidden="true" />
-                      {project.requirements.length} req{project.requirements.length === 1 ? "" : "s"}
-                    </span>
-                    <span>
-                      <MessageSquare size={14} className="preview-icon" aria-hidden="true" />
-                      {project._count.solutions} solution{project._count.solutions === 1 ? "" : "s"}
-                    </span>
-                    {project._count.images > 0 && (
+                  <div className="project-meta flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-slate-500">
+                      <span title={`${mustCount} must-have, ${niceCount} nice-to-have`}>
+                        <ListChecks size={14} className="preview-icon" aria-hidden="true" />
+                        {project.requirements.length} req{project.requirements.length === 1 ? "" : "s"}
+                        {mustCount > 0 && (
+                          <span className="text-slate-400"> ({mustCount} must)</span>
+                        )}
+                      </span>
                       <span>
-                        {project._count.images} image{project._count.images === 1 ? "" : "s"}
+                        <MessageSquare size={14} className="preview-icon" aria-hidden="true" />
+                        {project._count.solutions} solution{project._count.solutions === 1 ? "" : "s"}
                       </span>
+                      {project._count.images > 0 && (
+                        <span>
+                          {project._count.images} image{project._count.images === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {project._count.servicePledges > 0 && (
+                        <span className="text-cyan-300">
+                          {project._count.servicePledges} pledge{project._count.servicePledges === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {project._count.stars > 0 && <span>☆ {project._count.stars}</span>}
+                      {project.tags.slice(0, 4).map((t) => (
+                        <Link
+                          key={t}
+                          href={buildFeedHref(basePath, { sort, query, tags: [t] })}
+                          className="feed-tag-chip rounded-full border border-sky-400/20 bg-sky-400/10 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:border-sky-400/45"
+                        >
+                          #{t}
+                        </Link>
+                      ))}
+                    </div>
+
+                    {user && (coverImage || user.id !== project.author.id) && (
+                      <details className="card-overflow-menu relative">
+                        <summary
+                          aria-label="More post actions"
+                          className="flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-lg border border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                        >
+                          <MoreHorizontal size={15} aria-hidden="true" />
+                        </summary>
+                        <div className="card-overflow-popover absolute right-0 z-20 mt-1 flex min-w-[160px] flex-col gap-1.5 rounded-xl border border-slate-700 bg-[#0d111a] p-2.5 shadow-xl">
+                          {user.id !== project.author.id && (
+                            <ReportButton targetType="PROJECT" targetId={project.id} />
+                          )}
+                          {coverImage && <ReportButton targetType="IMAGE" targetId={coverImage.id} />}
+                        </div>
+                      </details>
                     )}
-                    {project._count.servicePledges > 0 && (
-                      <span className="text-cyan-300">
-                        {project._count.servicePledges} pledge{project._count.servicePledges === 1 ? "" : "s"}
-                      </span>
-                    )}
-                    {project._count.stars > 0 && <span>☆ {project._count.stars}</span>}
-                    {project.tags.slice(0, 3).map((t) => (
-                      <Link
-                        key={t}
-                        href={buildFeedHref(basePath, { sort, query, tags: [t] })}
-                        className="text-[11px] text-slate-400 hover:text-sky-300"
-                      >
-                        #{t}
-                      </Link>
-                    ))}
                   </div>
-                  {user && user.id !== project.author.id && (
-                    <ReportButton targetType="PROJECT" targetId={project.id} />
-                  )}
                 </div>
               </article>
             );

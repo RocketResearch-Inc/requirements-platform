@@ -566,3 +566,251 @@
   }
   [data-look="townsquare"]:not([data-theme="light"]) .composer-modal-backdrop { background: rgba(2, 6, 23, 0.72); }
 }
+
+/* Vibrant posts, living spec sheets, status accents, and tactile micro-interactions */
+@keyframes livePulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); opacity: 1; }
+  60% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); opacity: 0.85; }
+}
+@keyframes buttonPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.07); }
+  100% { transform: scale(1); }
+}
+
+.brand-header-ribbon {
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, #2563eb 0%, #38bdf8 50%, #10b981 100%);
+}
+.tactile-pop { animation: buttonPop 280ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+[data-look="townsquare"] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 80% 38% at 50% -10%, rgba(37, 99, 235, 0.08), transparent 68%),
+    radial-gradient(ellipse 55% 32% at 92% 0%, rgba(16, 185, 129, 0.07), transparent 62%);
+  background-repeat: no-repeat;
+}
+[data-look="townsquare"] .brand-lockup > span:first-child {
+  background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 52%, #10b981 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+}
+
+[data-look="townsquare"] .project-list > article.project-card {
+  position: relative;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+[data-look="townsquare"] .project-list > article.project-card:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--rule));
+  box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.16);
+}
+[data-look="townsquare"] .project-list > article.project-card[data-status="ACCEPTED"] {
+  border-left: 3px solid var(--success);
+}
+[data-look="townsquare"] .project-list > article.project-card[data-status="EVALUATING"] {
+  border-left: 3px solid var(--warning);
+}
+
+[data-look="townsquare"] .status-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #10b981;
+  animation: livePulse 2.2s ease-in-out infinite;
+}
+[data-look="townsquare"] .status-pill-open {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+}
+[data-look="townsquare"] .status-pill-evaluating {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
+}
+[data-look="townsquare"] .status-pill-accepted {
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  color: #065f46;
+}
+
+[data-look="townsquare"] .shipped-spotlight {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(37, 99, 235, 0.05) 100%);
+  border-color: #a7f3d0;
+}
+[data-look="townsquare"] .shipped-spotlight-card {
+  background: var(--paper);
+  border-color: var(--rule);
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+[data-look="townsquare"] .shipped-spotlight-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--success);
+  box-shadow: 0 6px 18px -10px rgba(4, 120, 87, 0.22);
+}
+
+[data-look="townsquare"] .accepted-card-banner {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+[data-look="townsquare"] .feed-tag-chip {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+[data-look="townsquare"] .feed-tag-chip:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  text-decoration: none;
+}
+
+[data-look="townsquare"] .project-hero-card {
+  background:
+    radial-gradient(ellipse 65% 55% at 95% 0%, rgba(37, 99, 235, 0.07), transparent 65%),
+    var(--paper);
+}
+[data-look="townsquare"] .project-hero-card[data-status="ACCEPTED"] {
+  background:
+    radial-gradient(ellipse 65% 55% at 95% 0%, rgba(16, 185, 129, 0.1), transparent 65%),
+    var(--paper);
+  border-top: 3px solid var(--success);
+}
+[data-look="townsquare"] .spec-snapshot-tile {
+  background: var(--soft);
+  border-color: var(--rule);
+}
+[data-look="townsquare"] .card-overflow-popover {
+  background: var(--paper);
+  border-color: var(--rule);
+  color: var(--ink);
+}
+[data-look="townsquare"] .card-overflow-menu summary::-webkit-details-marker { display: none; }
+
+[data-look="townsquare"] .rich-inline-code {
+  background: var(--soft);
+  border-color: var(--rule);
+  color: var(--accent);
+}
+[data-look="townsquare"] .rich-code-block {
+  background: #0f172a;
+  border-color: #1e293b;
+  color: #e2e8f0;
+}
+[data-look="townsquare"] .rich-blockquote {
+  background: var(--soft);
+  border-left-color: var(--accent);
+  color: var(--muted);
+}
+
+[data-look="townsquare"][data-theme="dark"] body {
+  background-image:
+    radial-gradient(ellipse 80% 40% at 50% -10%, rgba(56, 189, 248, 0.14), transparent 68%),
+    radial-gradient(ellipse 55% 32% at 92% 0%, rgba(52, 211, 153, 0.11), transparent 62%);
+}
+[data-look="townsquare"][data-theme="dark"] .status-pill-open {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #6ee7b7;
+}
+[data-look="townsquare"][data-theme="dark"] .status-pill-evaluating {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+[data-look="townsquare"][data-theme="dark"] .status-pill-accepted {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+[data-look="townsquare"][data-theme="dark"] .shipped-spotlight {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.11) 0%, rgba(56, 189, 248, 0.08) 100%);
+  border-color: rgba(52, 211, 153, 0.3);
+}
+[data-look="townsquare"][data-theme="dark"] .accepted-card-banner {
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(52, 211, 153, 0.32);
+  color: #a7f3d0;
+}
+[data-look="townsquare"][data-theme="dark"] .feed-tag-chip {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.28);
+  color: #7dd3fc;
+}
+[data-look="townsquare"][data-theme="dark"] .feed-tag-chip:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+[data-look="townsquare"][data-theme="dark"] .project-hero-card {
+  background:
+    radial-gradient(ellipse 65% 55% at 95% 0%, rgba(56, 189, 248, 0.13), transparent 65%),
+    var(--paper);
+}
+[data-look="townsquare"][data-theme="dark"] .project-hero-card[data-status="ACCEPTED"] {
+  background:
+    radial-gradient(ellipse 65% 55% at 95% 0%, rgba(52, 211, 153, 0.14), transparent 65%),
+    var(--paper);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-look="townsquare"]:not([data-theme="light"]) body {
+    background-image:
+      radial-gradient(ellipse 80% 40% at 50% -10%, rgba(56, 189, 248, 0.14), transparent 68%),
+      radial-gradient(ellipse 55% 32% at 92% 0%, rgba(52, 211, 153, 0.11), transparent 62%);
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .status-pill-open {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.38);
+    color: #6ee7b7;
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .status-pill-evaluating {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(251, 191, 36, 0.38);
+    color: #fde68a;
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .status-pill-accepted {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #6ee7b7;
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .shipped-spotlight {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.11) 0%, rgba(56, 189, 248, 0.08) 100%);
+    border-color: rgba(52, 211, 153, 0.3);
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .accepted-card-banner {
+    background: rgba(16, 185, 129, 0.11);
+    border-color: rgba(52, 211, 153, 0.32);
+    color: #a7f3d0;
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .feed-tag-chip {
+    background: rgba(56, 189, 248, 0.12);
+    border-color: rgba(56, 189, 248, 0.28);
+    color: #7dd3fc;
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .feed-tag-chip:hover {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.5);
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .project-hero-card {
+    background:
+      radial-gradient(ellipse 65% 55% at 95% 0%, rgba(56, 189, 248, 0.13), transparent 65%),
+      var(--paper);
+  }
+  [data-look="townsquare"]:not([data-theme="light"]) .project-hero-card[data-status="ACCEPTED"] {
+    background:
+      radial-gradient(ellipse 65% 55% at 95% 0%, rgba(52, 211, 153, 0.14), transparent 65%),
+      var(--paper);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-live-dot,
+  .tactile-pop { animation: none; }
+  [data-look="townsquare"] .project-list > article.project-card:hover,
+  [data-look="townsquare"] .shipped-spotlight-card:hover { transform: none; }
+}

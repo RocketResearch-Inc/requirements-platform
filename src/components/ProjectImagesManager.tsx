@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ImagePlus, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ImagePlus, Maximize2, Trash2, X } from "lucide-react";
 import { ReportButton } from "@/components/ReportButton";
 
 export interface ProjectImageItem {
@@ -52,10 +52,22 @@ export function ProjectImagesManager({
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   useEffect(() => {
     setImages(initialImages);
   }, [initialImages]);
+
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setLightboxIndex(null);
+      else if (e.key === "ArrowRight") setLightboxIndex((idx) => (idx === null ? null : (idx + 1) % images.length));
+      else if (e.key === "ArrowLeft") setLightboxIndex((idx) => (idx === null ? null : (idx - 1 + images.length) % images.length));
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxIndex, images.length]);
 
   useEffect(() => {
     return () => {
@@ -209,23 +221,35 @@ export function ProjectImagesManager({
         </p>
       ) : (
         <ul className="project-gallery grid gap-4 sm:grid-cols-2">
-          {images.map((img) => (
+          {images.map((img, idx) => (
             <li
               key={img.id}
               id={`image-${img.id}`}
               tabIndex={-1}
-              className="scroll-mt-24 target:ring-2 target:ring-sky-400 overflow-hidden rounded-xl border border-slate-800 bg-[#0d111a]"
+              className="group scroll-mt-24 target:ring-2 target:ring-sky-400 overflow-hidden rounded-xl border border-slate-800 bg-[#0d111a] transition hover:border-sky-400/45"
             >
               <figure>
-                <div className="project-gallery-frame relative aspect-[16/10] w-full overflow-hidden bg-[#07090e]">
+                <button
+                  type="button"
+                  onClick={() => setLightboxIndex(idx)}
+                  aria-label={`Inspect full size: ${img.altText}`}
+                  className="project-gallery-frame relative block aspect-[16/10] w-full cursor-zoom-in overflow-hidden bg-[#07090e] text-left"
+                >
                   {/* Native img avoids Next image optimizer fetching auth-gated private API routes */}
                   <img
                     src={img.url}
                     alt={img.altText}
                     loading="lazy"
-                    className="h-full w-full object-cover"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
                   />
-                </div>
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-100 opacity-0 backdrop-blur-sm transition group-hover:opacity-100"
+                  >
+                    <Maximize2 size={11} />
+                    <span>Expand</span>
+                  </span>
+                </button>
                 <figcaption className="flex items-start justify-between gap-2 p-3 text-xs">
                   <div className="min-w-0 space-y-0.5">
                     <div className="font-medium text-slate-200">{img.altText}</div>
@@ -327,6 +351,69 @@ export function ProjectImagesManager({
             </button>
           </div>
         </form>
+      )}
+
+      {lightboxIndex !== null && images[lightboxIndex] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Image preview: ${images[lightboxIndex].altText}`}
+          onClick={() => setLightboxIndex(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0d111a] shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3 text-xs text-slate-300">
+              <span className="truncate font-medium text-slate-100">
+                {images[lightboxIndex].altText}
+              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                {images.length > 1 && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {lightboxIndex + 1} / {images.length}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxIndex(null)}
+                  aria-label="Close image preview"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/60"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <div className="relative flex flex-1 items-center justify-center bg-[#07090e] p-3">
+              {images.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setLightboxIndex((lightboxIndex - 1 + images.length) % images.length)}
+                  aria-label="Previous image"
+                  className="absolute left-3 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-700 bg-slate-900/90 text-slate-100 hover:border-sky-400"
+                >
+                  <ChevronLeft size={20} aria-hidden="true" />
+                </button>
+              )}
+              <img
+                src={images[lightboxIndex].url}
+                alt={images[lightboxIndex].altText}
+                className="max-h-[74vh] max-w-full rounded-lg object-contain"
+              />
+              {images.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setLightboxIndex((lightboxIndex + 1) % images.length)}
+                  aria-label="Next image"
+                  className="absolute right-3 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-700 bg-slate-900/90 text-slate-100 hover:border-sky-400"
+                >
+                  <ChevronRight size={20} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

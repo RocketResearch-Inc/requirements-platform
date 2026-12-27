@@ -55,10 +55,14 @@ export function CopySpecButton({ markdown, filenameSlug }: CopySpecButtonProps) 
         type="button"
         onClick={handleCopy}
         title="Copy structured Markdown spec to paste into Claude Code, Codex, or another AI coding agent"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-200 transition hover:border-sky-300/70 hover:bg-sky-400/20"
+        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+          copied
+            ? "tactile-pop border-emerald-400/60 bg-emerald-400/15 text-emerald-300"
+            : "border-sky-400/40 bg-sky-400/10 text-sky-200 hover:border-sky-300/70 hover:bg-sky-400/20"
+        }`}
       >
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-        <span>{copied ? "Copied Spec" : "Copy Spec for AI Agent"}</span>
+        <span>{copied ? "Copied for AI Agent!" : "Copy Spec for AI Agent"}</span>
       </button>
       <button
         type="button"

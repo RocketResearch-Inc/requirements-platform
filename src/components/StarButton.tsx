@@ -23,6 +23,7 @@ export function StarButton({
   const router = useRouter();
   const [starred, setStarred] = useState(initialStarred);
   const [count, setCount] = useState(initialCount);
+  const [popped, setPopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -45,6 +46,10 @@ export function StarButton({
       }
       const json = (await res.json()) as { starred: boolean; starCount: number };
       setStarred(json.starred);
+      if (json.starred) {
+        setPopped(true);
+        window.setTimeout(() => setPopped(false), 320);
+      }
       setCount(json.starCount);
       router.refresh();
     } catch {
@@ -64,6 +69,8 @@ export function StarButton({
         aria-label={starred ? `Remove star (${count} saved)` : `Star and save this requirement (${count} saved)`}
         title="Personal bookmark saved to My Account — does not affect equal community vote ranking"
         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
+          popped ? "tactile-pop " : ""
+        }${
           starred
             ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
             : "border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-400/40 hover:text-amber-200"
