@@ -7,7 +7,14 @@ export function generateMetadata(): Metadata {
   const config = getConfig();
   return {
     alternates: { canonical: "/" },
-    openGraph: { url: config.appUrl.replace(/\/+$/, "") || "/" },
+    openGraph: {
+      url: config.appUrl.replace(/\/+$/, "") || "/",
+      images: [{ url: "/og-card.png", width: 1200, height: 630, alt: config.appName }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      images: ["/og-card.png"],
+    },
   };
 }
 

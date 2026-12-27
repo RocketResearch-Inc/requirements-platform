@@ -73,8 +73,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         {PreviewBar && <PreviewBar />}
 
         <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#07090e]/85 backdrop-blur-md">
-          <div className="brand-header-ribbon" aria-hidden="true" />
-          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
+          <span className="brand-header-ribbon" aria-hidden="true" />
+          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
             <Link href="/" prefetch={Boolean(user)} className="brand-lockup flex items-center gap-2.5 font-bold tracking-tight text-slate-100">
               <span
                 aria-hidden="true"
@@ -93,8 +93,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               )}
             </Link>
 
-            <nav aria-label="Primary" className="flex items-center gap-3 text-sm text-slate-300">
-              <Link href="/" prefetch={Boolean(user)} className="font-medium text-slate-300 hover:text-slate-100">
+            <nav aria-label="Primary" className="flex items-center gap-2.5 text-sm text-slate-300 sm:gap-3">
+              <Link href="/" prefetch={Boolean(user)} className="hidden font-medium text-slate-300 hover:text-slate-100 sm:inline-flex">
                 {config.appName} Feed
               </Link>
               {!showReadOnlyPreviewBanner && <ComposerModalButton className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-1.5 font-semibold text-slate-950">

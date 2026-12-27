@@ -69,5 +69,25 @@ describe("Vibrant posts & living spec sheet: safe Markdown, relative timestamps,
     const imagesSrc = readFileSync(new URL("../src/components/ProjectImagesManager.tsx", import.meta.url), "utf8");
     assert.match(imagesSrc, /lightboxIndex/);
     assert.match(imagesSrc, /aria-modal="true"/);
+
+    // Header ribbon must stay 3px (not inherit header > div min-height)
+    const layoutSrc = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
+    assert.match(layoutSrc, /<span className="brand-header-ribbon"/);
+    assert.doesNotMatch(layoutSrc, /<div className="brand-header-ribbon"/);
+    const cssSrc = readFileSync(new URL("../src/app/townsquare.css", import.meta.url), "utf8");
+    assert.match(cssSrc, /header > div:not\(\.brand-header-ribbon\)/);
+    assert.match(cssSrc, /\.brand-header-ribbon\s*\{[\s\S]*?min-height:\s*0;/);
+
+    // Mobile notifications popover uses viewport-safe fixed left/right insets + pointerdown + close button
+    const notifSrc = readFileSync(new URL("../src/components/NotificationsMenu.tsx", import.meta.url), "utf8");
+    assert.match(notifSrc, /fixed left-3 right-3/);
+    assert.match(notifSrc, /pointerdown/);
+    assert.match(notifSrc, /Close notifications/);
+
+    // Homepage, /explore, and /u/[username] explicitly declare /og-card.png
+    for (const rel of ["../src/app/page.tsx", "../src/app/explore/page.tsx", "../src/app/u/[username]/page.tsx"]) {
+      const pageSrc = readFileSync(new URL(rel, import.meta.url), "utf8");
+      assert.match(pageSrc, /\/og-card\.png/, `${rel} should include /og-card.png in OpenGraph metadata`);
+    }
   });
 });

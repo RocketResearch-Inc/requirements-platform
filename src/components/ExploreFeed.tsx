@@ -276,7 +276,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             })}
           </nav>
 
-          <nav aria-label="Filter by project status" className="flex items-center gap-1 border-l border-slate-800 pl-2">
+          <nav aria-label="Filter by project status" className="flex items-center gap-1 sm:border-l sm:border-slate-800 sm:pl-2">
             {(
               [
                 { id: "all", label: "All" },
