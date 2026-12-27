@@ -112,6 +112,7 @@ export interface EmailAuthRepository {
     expires: Date;
   }): Promise<void>;
   consumeVerificationTokenAndVerifyUser(data: {
+    passwordHash: string;
     tokenHash: string;
     now: Date;
   }): Promise<{ ok: true; userId: string; email: string } | { ok: false }>;
@@ -169,11 +170,6 @@ export async function registerWithEmail(params: {
   if (!nameCheck.ok) {
     return { ok: false, statusCode: 400, error: nameCheck.error };
   }
-  const passwordCheck = validatePasswordStrength(input.password);
-  if (!passwordCheck.ok) {
-    return { ok: false, statusCode: 400, error: passwordCheck.error };
-  }
-
   let requestedUsername: string | null = null;
   if (input.username !== undefined && input.username !== null && String(input.username).trim() !== "") {
     const uCheck = validateProfileInput({ username: input.username });
@@ -195,36 +191,22 @@ export async function registerWithEmail(params: {
   const cost = params.bcryptCost ?? 12;
 
   const existing = await params.repo.findUserByEmail(email);
+  // Never accept a password from a caller who has not proved inbox ownership.
+  // The random hash distinguishes a pending registration from OAuth-only users.
+  const pendingHash = await bcrypt.hash(randomBytes(32).toString("base64url"), cost);
   if (existing) {
-    // Run equivalent hash work without disclosing whether the account exists or overwriting OAuth.
-    await bcrypt.hash(passwordCheck.value, cost);
-    if (!existing.emailVerified && existing.passwordHash && !existing.isBetaRemoved) {
-      const rawToken = randomBytes(32).toString("base64url");
-      await params.repo.replaceVerificationToken({
-        identifier: `verify:${email}`,
-        tokenHash: hashOpaqueToken(rawToken),
-        expires: new Date(now.getTime() + VERIFY_TOKEN_TTL_MS),
-      });
-      const verifyUrl = `${params.config.appUrl}/api/auth/verify-email?token=${encodeURIComponent(rawToken)}`;
-      await params.mailer.send({
-        to: email,
-        subject: `Verify your ${params.config.appName} email`,
-        text: `Verify your email address to activate your ${params.config.appName} account:\n\n${verifyUrl}\n\nThis link expires in 24 hours. If you did not request this, you can ignore this email.`,
-        html: `<p>Verify your email address to activate your ${escapeHtml(params.config.appName)} account:</p><p><a href="${escapeHtml(verifyUrl)}">Verify my email</a></p><p>This link expires in 24 hours. If you did not request this, you can ignore this email.</p>`,
-      });
-      return { ok: true, statusCode: 200, message: genericMessage, sent: true };
+    if (existing.emailVerified || !existing.passwordHash || existing.isBetaRemoved) {
+      return { ok: true, statusCode: 200, message: genericMessage, sent: false };
     }
-    return { ok: true, statusCode: 200, message: genericMessage, sent: false };
+  } else {
+    await params.repo.createUnverifiedEmailUser({
+      email,
+      name: nameCheck.value,
+      username: requestedUsername,
+      passwordHash: pendingHash,
+      selfEnrollBeta: params.config.selfEnrollBeta,
+    });
   }
-
-  const passwordHash = await bcrypt.hash(passwordCheck.value, cost);
-  await params.repo.createUnverifiedEmailUser({
-    email,
-    name: nameCheck.value,
-    username: requestedUsername,
-    passwordHash,
-    selfEnrollBeta: params.config.selfEnrollBeta,
-  });
 
   const rawToken = randomBytes(32).toString("base64url");
   await params.repo.replaceVerificationToken({
@@ -233,12 +215,12 @@ export async function registerWithEmail(params: {
     expires: new Date(now.getTime() + VERIFY_TOKEN_TTL_MS),
   });
 
-  const verifyUrl = `${params.config.appUrl}/api/auth/verify-email?token=${encodeURIComponent(rawToken)}`;
+  const verifyUrl = `${params.config.appUrl}/signin#verify=${encodeURIComponent(rawToken)}`;
   await params.mailer.send({
     to: email,
     subject: `Verify your ${params.config.appName} email`,
-    text: `Verify your email address to activate your ${params.config.appName} account:\n\n${verifyUrl}\n\nThis link expires in 24 hours. If you did not request this, you can ignore this email.`,
-    html: `<p>Verify your email address to activate your ${escapeHtml(params.config.appName)} account:</p><p><a href="${escapeHtml(verifyUrl)}">Verify my email</a></p><p>This link expires in 24 hours. If you did not request this, you can ignore this email.</p>`,
+    text: `Choose a password to verify and activate your ${params.config.appName} account:\n\n${verifyUrl}\n\nThis link expires in 24 hours. If you did not request this, you can ignore this email.`,
+    html: `<p>Choose a password to verify and activate your ${escapeHtml(params.config.appName)} account:</p><p><a href="${escapeHtml(verifyUrl)}">Choose my password</a></p><p>This link expires in 24 hours. If you did not request this, you can ignore this email.</p>`,
   });
 
   return { ok: true, statusCode: 200, message: genericMessage, sent: true };
@@ -246,15 +228,19 @@ export async function registerWithEmail(params: {
 
 export async function verifyEmailToken(params: {
   rawToken: string | null | undefined;
+  password: unknown;
+  bcryptCost?: number;
   repo: Pick<EmailAuthRepository, "consumeVerificationTokenAndVerifyUser">;
   now?: Date;
 }): Promise<{ ok: true; userId: string; email: string } | { ok: false }> {
   const token = params.rawToken?.trim() ?? "";
-  if (token.length < 24 || token.length > 128) {
+  const checked = validatePasswordStrength(params.password);
+  if (!checked.ok || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
     return { ok: false };
   }
   return params.repo.consumeVerificationTokenAndVerifyUser({
     tokenHash: hashOpaqueToken(token),
+    passwordHash: await bcrypt.hash(checked.value, params.bcryptCost ?? 12),
     now: params.now ?? new Date(),
   });
 }

@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface EmailAuthFormProps {
   returnTo: string;
   initialResetToken?: string | null;
 }
 
-type AuthTab = "login" | "register" | "forgot" | "reset";
+type AuthTab = "login" | "register" | "forgot" | "reset" | "verify";
 
 export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthFormProps) {
   const [tab, setTab] = useState<AuthTab>(initialResetToken ? "reset" : "login");
@@ -19,6 +19,17 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Fragments stay out of HTTP logs. Opening the link never activates the user.
+  const [verifyToken, setVerifyToken] = useState("");
+  useEffect(() => {
+    const match = /^#verify=([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
+    if (!match || initialResetToken) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    setVerifyToken(match[1]);
+    setPassword("");
+    setTab("verify");
+  }, [initialResetToken]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -53,7 +64,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, username: username.trim() || undefined, email, password }),
+        body: JSON.stringify({ name, username: username.trim() || undefined, email }),
       });
       const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
       if (!res.ok || !json.ok) {
@@ -99,14 +110,19 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
     setNotice(null);
     setBusy(true);
     try {
-      const res = await fetch("/api/auth/reset-password", {
+      const verifying = tab === "verify";
+      const res = await fetch(verifying ? "/api/auth/verify-email" : "/api/auth/reset-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: resetToken, password }),
+        body: JSON.stringify({ token: verifying ? verifyToken : resetToken, password }),
       });
       const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
       if (!res.ok || !json.ok) {
-        setError(json.error ?? "Could not reset password.");
+        setError(verifying ? "Verification failed. Check your password or request a new link." : json.error ?? "Could not reset password.");
+        return;
+      }
+      if (verifying) {
+        window.location.replace("/signin?verified=1");
         return;
       }
       setNotice(json.message ?? "Password updated. You can now sign in.");
@@ -114,7 +130,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
       setResetToken("");
       setTab("login");
     } catch {
-      setError("Network error resetting password.");
+      setError("Network error setting password.");
     } finally {
       setBusy(false);
     }
@@ -122,7 +138,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
 
   return (
     <div className="mt-5 space-y-3 border-t border-slate-800 pt-5">
-      <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0d111a] p-1 text-xs">
+      {tab !== "verify" && <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0d111a] p-1 text-xs">
         <button
           type="button"
           onClick={() => {
@@ -147,7 +163,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
         >
           Create Account
         </button>
-      </div>
+      </div>}
 
       {notice && (
         <p role="status" className="rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200">
@@ -259,22 +275,6 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
               className="mt-1 w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
             />
           </div>
-          <div>
-            <label htmlFor="email-register-password" className="block text-xs font-medium text-slate-300">
-              Password (12+ characters)
-            </label>
-            <input
-              id="email-register-password"
-              type="password"
-              required
-              minLength={12}
-              maxLength={128}
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
-            />
-          </div>
           <button
             type="submit"
             disabled={busy}
@@ -283,7 +283,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
             {busy ? "Creating account…" : "Create Account with Email"}
           </button>
           <p className="text-[11px] text-slate-400">
-            We will send a verification link to confirm your email before sign-in.
+            We will email you a link to choose your password and verify your address.
           </p>
         </form>
       )}
@@ -314,7 +314,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
         </form>
       )}
 
-      {tab === "reset" && (
+      {(tab === "reset" || tab === "verify") && (
         <form onSubmit={handleReset} className="space-y-3">
           <div>
             <label htmlFor="email-reset-password" className="block text-xs font-medium text-slate-300">
@@ -337,7 +337,7 @@ export function EmailAuthForm({ returnTo, initialResetToken = null }: EmailAuthF
             disabled={busy}
             className="w-full rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-4 py-2 text-sm font-semibold text-emerald-100 hover:bg-emerald-400/25 disabled:opacity-60"
           >
-            {busy ? "Updating password…" : "Update Password"}
+            {busy ? "Saving…" : tab === "verify" ? "Verify Email and Set Password" : "Update Password"}
           </button>
         </form>
       )}

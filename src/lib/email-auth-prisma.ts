@@ -46,18 +46,19 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
           if (existingHandle) {
             assignedUsername = `${baseUsername.slice(0, 24)}-${randomBytes(2).toString("hex")}`;
           }
-          // Omit role and accountTier so PostgreSQL column defaults ("USER", "FREE")
-          // apply under least-privilege runtime roles that deny INSERT on those columns.
-          const created = await tx.user.create({
-            data: {
-              email,
-              name,
-              username: assignedUsername,
-              passwordHash,
-              emailVerified: null,
-            },
-            select: { id: true, email: true },
-          });
+          // Match provider registration: bind only permitted inputs, with
+          // literal defaults supplied by PostgreSQL rather than the client.
+          const rows = await tx.$queryRaw<{ id: string; email: string; safeDefaults: boolean }[]>`
+            INSERT INTO "User" ("id","email","name","username","passwordHash","createdAt","updatedAt")
+            VALUES (pg_catalog.gen_random_uuid()::text, ${email}, ${name}, ${assignedUsername}, ${passwordHash},
+                    statement_timestamp() AT TIME ZONE 'UTC', statement_timestamp() AT TIME ZONE 'UTC')
+            RETURNING "id", "email", ("emailVerified" IS NULL AND "role"::text = 'USER'
+              AND "accountTier"::text = 'FREE' AND NOT "payoutsEnabled" AND "showProBadge"
+              AND "stripeConnectAccountId" IS NULL) AS "safeDefaults"`;
+          const [created] = rows;
+          if (rows.length !== 1 || !created?.id || created.email !== email || created.safeDefaults !== true) {
+            throw new Error("Unexpected registration defaults");
+          }
           if (tag !== null) {
             await tx.$executeRaw`
               INSERT INTO "PendingInviteRecipient" ("inviteId","userId")
@@ -66,7 +67,7 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
               ORDER BY id FOR KEY SHARE
               ON CONFLICT ("inviteId") DO NOTHING`;
           }
-          return created;
+          return { id: created.id, email: created.email };
         },
         { isolationLevel: "ReadCommitted", maxWait: 2000, timeout: 5000 },
       );
@@ -85,7 +86,7 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
       });
     },
 
-    async consumeVerificationTokenAndVerifyUser({ tokenHash, now }) {
+    async consumeVerificationTokenAndVerifyUser({ tokenHash, passwordHash, now }) {
       return prisma.$transaction(async (tx) => {
         const record = await tx.verificationToken.findUnique({
           where: { token: tokenHash },
@@ -112,10 +113,15 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
           return { ok: false as const };
         }
 
-        await tx.user.update({
-          where: { id: user.id },
-          data: { emailVerified: now },
+        // A concurrent confirmation or provider sign-in must win only once.
+        const claimed = await tx.user.updateMany({
+          where: {
+            id: user.id, email, emailVerified: null, passwordHash: user.passwordHash,
+            betaRemoval: null, accounts: { none: {} },
+          },
+          data: { emailVerified: now, passwordHash },
         });
+        if (claimed.count !== 1) return { ok: false as const };
         return { ok: true as const, userId: user.id, email: user.email };
       });
     },

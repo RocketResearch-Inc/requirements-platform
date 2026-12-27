@@ -461,13 +461,14 @@ describe("Email+Password Registration, Verification, Reset & GitHub Beta Policy"
         }
         tokens.set(tokenHash, { identifier, expires });
       },
-      async consumeVerificationTokenAndVerifyUser({ tokenHash, now }) {
+      async consumeVerificationTokenAndVerifyUser({ tokenHash, passwordHash, now }) {
         const rec = tokens.get(tokenHash);
         if (!rec || !rec.identifier.startsWith("verify:") || rec.expires <= now) return { ok: false };
         tokens.delete(tokenHash);
         const email = rec.identifier.slice("verify:".length);
         const u = users.get(email);
-        if (!u) return { ok: false };
+        if (!u || u.emailVerified || !u.passwordHash || u.isBetaRemoved) return { ok: false };
+        u.passwordHash = passwordHash;
         u.emailVerified = now;
         return { ok: true, userId: u.id, email };
       },
@@ -513,20 +514,47 @@ describe("Email+Password Registration, Verification, Reset & GitHub Beta Policy"
     assert.equal(reg.ok, true);
     assert.equal(sentEmails.length, 1);
 
-    // Unverified login is blocked with 403
-    const preVerifyLogin = await loginWithEmailPassword({
-      rawBody: { email: "alex@example.invalid", password: "correct-horse-battery" },
-      config: cfg,
-      repo,
+    const address = "alex@example.invalid";
+    const pending = users.get(address)!;
+    const loginAs = (password: string) => loginWithEmailPassword({
+      rawBody: { email: address, password }, config: cfg, repo,
     });
+    // Even a legacy caller supplying a password cannot preset a credential.
+    const early = await loginAs("correct-horse-battery");
+    assert.equal(early.ok, false);
+    if (!early.ok) assert.equal(early.statusCode, 401);
+
+    // A legacy pending account already has a password, but cannot sign in.
+    const bcrypt = (await import("bcryptjs")).default;
+    pending.passwordHash = await bcrypt.hash("old-pending-password", 4);
+    const preVerifyLogin = await loginAs("old-pending-password");
     assert.equal(preVerifyLogin.ok, false);
     if (!preVerifyLogin.ok) assert.equal(preVerifyLogin.statusCode, 403);
 
-    // Extract verification token and verify
-    const verifyTokenMatch = sentEmails[0].text.match(/token=([^\s]+)/);
-    assert.ok(verifyTokenMatch);
-    const verified = await verifyEmailToken({ rawToken: decodeURIComponent(verifyTokenMatch[1]), repo });
+    const resend = await registerWithEmail({
+      rawBody: { name: "Alex Rivera", email: address }, config: cfg, repo, mailer, bcryptCost: 4,
+    });
+    assert.equal(resend.ok && resend.sent, true);
+    assert.equal(sentEmails.length, 2);
+    const link = (i: number) => new URL(sentEmails[i].text.split("\n")[2]);
+    assert.equal(link(1).search, "");
+    assert.equal(link(1).pathname, "/signin");
+    const confirm = (i: number, password: string) => verifyEmailToken({
+      rawToken: link(i).hash.slice("#verify=".length), password, repo, bcryptCost: 4,
+    });
+    assert.equal((await confirm(0, "expired-password")).ok, false);
+    assert.equal((await confirm(1, "short")).ok, false);
+    assert.equal(pending.emailVerified, null);
+    assert.equal(sessions.size, 0);
+    const verified = await confirm(1, "correct-horse-battery");
     assert.equal(verified.ok, true);
+    assert.equal((await confirm(1, "replayed-password")).ok, false);
+    assert.equal((await loginAs("old-pending-password")).ok, false);
+    const duplicate = await registerWithEmail({
+      rawBody: { email: address, name: "Another Name" }, config: cfg, repo, mailer, bcryptCost: 4,
+    });
+    assert.equal(duplicate.ok && duplicate.sent, false);
+    assert.equal(sentEmails.length, 2);
 
     // Login succeeds and sets __Secure-authjs.session-token with beta prefix
     const login = await loginWithEmailPassword({
@@ -550,7 +578,7 @@ describe("Email+Password Registration, Verification, Reset & GitHub Beta Policy"
       mailer,
     });
     assert.equal(forgot.ok, true);
-    const resetMatch = sentEmails[1].text.match(/resetToken=([^\s]+)/);
+    const resetMatch = sentEmails[2].text.match(/resetToken=([^\s]+)/);
     assert.ok(resetMatch);
     const resetDone = await completePasswordReset({
       rawBody: { token: decodeURIComponent(resetMatch[1]), password: "new-super-secure-passphrase" },
@@ -595,10 +623,14 @@ describe("Email+Password Registration, Verification, Reset & GitHub Beta Policy"
         async findUnique() {
           return null;
         },
-        async create({ data }: { data: Record<string, unknown> }) {
-          capturedCreateData = data;
-          return { id: "u_email_1", email: String(data.email) };
-        },
+      },
+      async $queryRaw(parts: TemplateStringsArray, ...args: unknown[]) {
+        const sql = parts.join("?");
+        const columns = sql.match(/INSERT INTO "User" \(([^)]+)\)/)?.[1].split(",").map(x => x.replaceAll('"', ""));
+        assert.deepEqual(columns, ["id", "email", "name", "username", "passwordHash", "createdAt", "updatedAt"]);
+        assert.equal(args.length, 4);
+        capturedCreateData = Object.fromEntries(columns!.slice(1, 5).map((column, i) => [column, args[i]]));
+        return [{ id: "u_email_1", email: String(args[0]), safeDefaults: true }];
       },
       async $executeRaw() {
         return 0;
@@ -611,18 +643,75 @@ describe("Email+Password Registration, Verification, Reset & GitHub Beta Policy"
     } as unknown as Parameters<typeof createPrismaEmailAuthRepo>[0];
 
     const repo = createPrismaEmailAuthRepo(fakePrisma);
-    const created = await repo.createUnverifiedEmailUser({
+    const input = {
       email: "member@example.invalid",
       name: "Member",
       username: "member-dev",
       passwordHash: "$2b$12$examplehash",
       selfEnrollBeta: false,
-    });
+      accountTier: "PRO", role: "ADMIN", payoutsEnabled: true,
+    };
+    const created = await repo.createUnverifiedEmailUser(input);
     assert.equal(created.id, "u_email_1");
     assert.ok(capturedCreateData);
     assert.equal("role" in capturedCreateData!, false);
     assert.equal("accountTier" in capturedCreateData!, false);
     assert.equal(capturedCreateData!["username"], "member-dev");
     assert.equal(capturedCreateData!["passwordHash"], "$2b$12$examplehash");
+    fakeTx.$queryRaw = async () => [{ id: "u_email_1", email: input.email, safeDefaults: false }];
+    await assert.rejects(repo.createUnverifiedEmailUser(input), /Unexpected registration defaults/);
+  });
+
+  it("claims only a pending, unlinked account once, inside the token transaction", async () => {
+    const { createPrismaEmailAuthRepo } = await import("../src/lib/email-auth-prisma.ts");
+    const now = new Date();
+    const email = "pending@example.invalid";
+    const record = { identifier: `verify:${email}`, expires: new Date(+now + 1000) };
+    let removed = false, claimed = false, consumed = false, writes = 0;
+    const tx = {
+      verificationToken: {
+        findUnique: async () => record,
+        deleteMany: async () => {
+          if (consumed) return { count: 0 };
+          consumed = true;
+          return { count: 1 };
+        },
+      },
+      user: {
+        findUnique: async () => ({
+          id: "pending", email, passwordHash: "pending-marker", betaRemoval: removed ? {userId: "pending"} : null,
+        }),
+        updateMany: async (args: unknown) => {
+          writes++;
+          assert.deepEqual(args, {
+            where: {
+              id: "pending", email, passwordHash: "pending-marker", emailVerified: null,
+              accounts: { none: {} }, betaRemoval: null,
+            },
+            data: { emailVerified: now, passwordHash: "chosen-at-confirmation" },
+          });
+          if (claimed) return {count: 0};
+          claimed = true;
+          return {count: 1};
+        },
+      },
+    };
+    const repo = createPrismaEmailAuthRepo({
+      $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+    } as unknown as Parameters<typeof createPrismaEmailAuthRepo>[0]);
+    const confirm = () => repo.consumeVerificationTokenAndVerifyUser({
+      tokenHash: "fixture", passwordHash: "chosen-at-confirmation", now,
+    });
+    removed = true;
+    assert.equal((await confirm()).ok, false);
+    assert.equal(writes, 0);
+    removed = consumed = false;
+    assert.equal((await confirm()).ok, true);
+    assert.equal((await confirm()).ok, false);
+    assert.equal(writes, 1);
+    // Even a different outstanding verification cannot override a verified account.
+    consumed = false;
+    assert.equal((await confirm()).ok, false);
+    assert.equal(writes, 2);
   });
 });
