@@ -19,6 +19,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { newBetaSessionToken } from "./auth-policy.ts";
 import type { PlatformConfig } from "./config.ts";
+import { renderBrandedEmailHtml } from "./email-template.ts";
 import { isEmailAllowedForInstance } from "./entitlements.ts";
 import { generateDefaultUsernameBase, validateProfileInput } from "./profile-service.ts";
 import type { TransactionalMailer } from "./mailer.ts";
@@ -128,14 +129,6 @@ export interface EmailAuthRepository {
   }): Promise<{ ok: true; userId: string } | { ok: false }>;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 export async function registerWithEmail(params: {
   rawBody: unknown;
   config: Pick<
@@ -220,7 +213,19 @@ export async function registerWithEmail(params: {
     to: email,
     subject: `Verify your ${params.config.appName} email`,
     text: `Choose a password to verify and activate your ${params.config.appName} account:\n\n${verifyUrl}\n\nThis link expires in 24 hours. If you did not request this, you can ignore this email.`,
-    html: `<p>Choose a password to verify and activate your ${escapeHtml(params.config.appName)} account:</p><p><a href="${escapeHtml(verifyUrl)}">Choose my password</a></p><p>This link expires in 24 hours. If you did not request this, you can ignore this email.</p>`,
+    html: renderBrandedEmailHtml({
+      appName: params.config.appName,
+      appUrl: params.config.appUrl,
+      eyebrow: "Account",
+      preheader: `Verify your email address and choose a password to activate your ${params.config.appName} account.`,
+      badge: { text: "Verify Email", tone: "sky" },
+      heading: `Finish setting up your ${params.config.appName} account`,
+      paragraphs: [
+        "Confirm your email address and choose your password to activate your account.",
+      ],
+      cta: { label: "Choose My Password", url: verifyUrl, tone: "primary" },
+      footnote: "This link expires in 24 hours. If you did not create an account, you can safely ignore this email.",
+    }),
   });
 
   return { ok: true, statusCode: 200, message: genericMessage, sent: true };
@@ -360,7 +365,24 @@ export async function requestPasswordReset(params: {
     to: email,
     subject: `Reset your ${params.config.appName} password`,
     text: `Use this link to reset your ${params.config.appName} password:\n\n${resetUrl}\n\nThis link expires in 1 hour and signs out existing sessions.`,
-    html: `<p>Use this link to reset your ${escapeHtml(params.config.appName)} password:</p><p><a href="${escapeHtml(resetUrl)}">Reset my password</a></p><p>This link expires in 1 hour and signs out existing sessions.</p>`,
+    html: renderBrandedEmailHtml({
+      appName: params.config.appName,
+      appUrl: params.config.appUrl,
+      eyebrow: "Security",
+      preheader: `Reset your ${params.config.appName} password. This link expires in 1 hour.`,
+      badge: { text: "Password Reset", tone: "amber" },
+      heading: "Reset your password",
+      paragraphs: [
+        `We received a request to reset the password for your ${params.config.appName} account.`,
+      ],
+      callout: {
+        tone: "warning",
+        label: "Session security",
+        text: "Choosing a new password immediately signs out all existing sessions across every browser.",
+      },
+      cta: { label: "Reset My Password", url: resetUrl, tone: "dark" },
+      footnote: "This link expires in 1 hour. If you did not request a password reset, you can safely ignore this email.",
+    }),
   });
 
   return { ok: true, statusCode: 200, message: genericMessage, sent: true };

@@ -186,6 +186,7 @@ export async function POST(request: Request, context: RouteContext) {
       projectTitle: project.title,
       projectSlug: project.slug,
       actorLabel: user.username ? `@${user.username}` : user.name ?? "A member",
+      solutionSummary: project.visibility === "PUBLIC" ? outcome.solution.summary : undefined,
     }).catch(() => undefined);
   }
 
