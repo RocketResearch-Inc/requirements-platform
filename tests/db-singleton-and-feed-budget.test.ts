@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { resolveBoundedDatabaseUrl } from "../src/lib/db.ts";
 
-describe("Prisma singleton and feed connection pool budget", () => {
+describe("Prisma singleton, bounded pool, sequential queries, and desktop feed grid", () => {
   it("caches globalThis.prisma unconditionally in production and registers graceful disconnect", () => {
     const dbSrc = readFileSync(new URL("../src/lib/db.ts", import.meta.url), "utf8");
     assert.doesNotMatch(
@@ -15,11 +16,56 @@ describe("Prisma singleton and feed connection pool budget", () => {
     assert.match(dbSrc, /\$disconnect/);
   });
 
-  it("avoids Promise.all Prisma fan-out and nested responses joins in ExploreFeed", () => {
+  it("bounds production DATABASE_URL connection_limit to 2 by default while respecting smaller limits and overrides", () => {
+    const prod = { NODE_ENV: "production" };
+    assert.equal(
+      resolveBoundedDatabaseUrl("postgresql://u:p@db.internal:5432/app", prod),
+      "postgresql://u:p@db.internal:5432/app?connection_limit=2&pool_timeout=15",
+    );
+    assert.equal(
+      resolveBoundedDatabaseUrl("postgresql://fixture@127.0.0.1:5432/synthetic?connection_limit=3&connect_timeout=3", prod),
+      "postgresql://fixture@127.0.0.1:5432/synthetic?connection_limit=2&connect_timeout=3&pool_timeout=15",
+    );
+    assert.equal(
+      resolveBoundedDatabaseUrl("postgresql://fixture@127.0.0.1:5432/synthetic?connection_limit=1&connect_timeout=3", prod),
+      "postgresql://fixture@127.0.0.1:5432/synthetic?connection_limit=1&connect_timeout=3&pool_timeout=15",
+    );
+    assert.equal(
+      resolveBoundedDatabaseUrl("postgresql://u:p@db.internal:5432/app?connection_limit=5", {
+        NODE_ENV: "production",
+        PRISMA_CONNECTION_LIMIT: "4",
+      }),
+      "postgresql://u:p@db.internal:5432/app?connection_limit=4&pool_timeout=15",
+    );
+    // Development URL is untouched
+    assert.equal(
+      resolveBoundedDatabaseUrl("postgresql://u:p@localhost:5432/dev", { NODE_ENV: "development" }),
+      "postgresql://u:p@localhost:5432/dev",
+    );
+  });
+
+  it("avoids Promise.all Prisma fan-out across feed, notifications, account, sitemap, and moderation", () => {
+    for (const rel of [
+      "../src/components/ExploreFeed.tsx",
+      "../src/app/api/account/notifications/route.ts",
+      "../src/app/account/page.tsx",
+      "../src/app/sitemap.ts",
+      "../src/app/admin/moderation/page.tsx",
+    ]) {
+      const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+      assert.doesNotMatch(src, /Promise\.all\(/, `${rel} should execute Prisma queries sequentially`);
+    }
     const feedSrc = readFileSync(new URL("../src/components/ExploreFeed.tsx", import.meta.url), "utf8");
-    assert.doesNotMatch(feedSrc, /Promise\.all\(/);
     assert.match(feedSrc, /ids\.length === 0/);
     assert.match(feedSrc, /solutionRequirementResponse\?\.groupBy/);
     assert.doesNotMatch(feedSrc, /acceptedSolution:\s*\{[\s\S]*?responses:\s*\{/);
+  });
+
+  it("assigns explicit desktop grid areas to feed-sorts-bar, project-list, and feed-empty so the feed never collapses into the 280px rail", () => {
+    const feedSrc = readFileSync(new URL("../src/components/ExploreFeed.tsx", import.meta.url), "utf8");
+    assert.match(feedSrc, /className="feed-sorts-bar /);
+    const css = readFileSync(new URL("../src/app/townsquare.css", import.meta.url), "utf8");
+    assert.match(css, /\.feed-sorts-bar\s*\{[\s\S]*?grid-area:\s*sorts;/);
+    assert.match(css, /\.project-list,\s*\n\s*\[data-look="townsquare"\]\s*\.feed-empty\s*\{[\s\S]*?grid-area:\s*list;/);
   });
 });

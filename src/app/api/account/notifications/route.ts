@@ -19,83 +19,85 @@ export async function GET() {
   const now = new Date();
   const normalizedEmail = user.email.trim().toLowerCase();
 
-  const [receivedProposals, proposalUpdates, proposalComments, privateInvites] = await Promise.all([
-    db.solution.findMany({
-      where: {
-        authorId: { not: user.id },
-        status: { not: "WITHDRAWN" },
-        project: { authorId: user.id },
+  // Run sequentially to avoid bursting 4 parallel connections on every signed-in page load.
+  const receivedProposals = await db.solution.findMany({
+    where: {
+      authorId: { not: user.id },
+      status: { not: "WITHDRAWN" },
+      project: { authorId: user.id },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 10,
+    select: {
+      id: true,
+      createdAt: true,
+      author: { select: { username: true, name: true } },
+      project: { select: { slug: true, title: true } },
+    },
+  });
+
+  const proposalUpdates = await db.solution.findMany({
+    where: {
+      authorId: user.id,
+      status: { in: ["SHORTLISTED", "CHANGES_REQUESTED", "ACCEPTED", "REJECTED"] },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: 10,
+    select: {
+      id: true,
+      status: true,
+      updatedAt: true,
+      project: { select: { slug: true, title: true } },
+    },
+  });
+
+  const proposalComments = await db.solutionComment.findMany({
+    where: {
+      authorId: { not: user.id },
+      solution: {
+        OR: [{ authorId: user.id }, { project: { authorId: user.id } }],
       },
-      orderBy: { createdAt: "desc" },
-      take: 10,
-      select: {
-        id: true,
-        createdAt: true,
-        author: { select: { username: true, name: true } },
-        project: { select: { slug: true, title: true } },
-      },
-    }),
-    db.solution.findMany({
-      where: {
-        authorId: user.id,
-        status: { in: ["SHORTLISTED", "CHANGES_REQUESTED", "ACCEPTED", "REJECTED"] },
-      },
-      orderBy: { updatedAt: "desc" },
-      take: 10,
-      select: {
-        id: true,
-        status: true,
-        updatedAt: true,
-        project: { select: { slug: true, title: true } },
-      },
-    }),
-    db.solutionComment.findMany({
-      where: {
-        authorId: { not: user.id },
-        solution: {
-          OR: [{ authorId: user.id }, { project: { authorId: user.id } }],
+    },
+    orderBy: { createdAt: "desc" },
+    take: 10,
+    select: {
+      id: true,
+      solutionId: true,
+      body: true,
+      createdAt: true,
+      author: { select: { username: true, name: true } },
+      solution: {
+        select: {
+          project: { select: { slug: true, title: true } },
         },
       },
-      orderBy: { createdAt: "desc" },
-      take: 10,
-      select: {
-        id: true,
-        solutionId: true,
-        body: true,
-        createdAt: true,
-        author: { select: { username: true, name: true } },
-        solution: {
-          select: {
-            project: { select: { slug: true, title: true } },
-          },
+    },
+  });
+
+  const privateInvites = await db.projectInvite.findMany({
+    where: {
+      createdById: { not: user.id },
+      revokedAt: null,
+      project: { visibility: "PRIVATE", authorId: { not: user.id } },
+      AND: [
+        {
+          OR: [
+            { invitedUserId: user.id },
+            { email: { equals: normalizedEmail, mode: "insensitive" } },
+          ],
         },
-      },
-    }),
-    db.projectInvite.findMany({
-      where: {
-        createdById: { not: user.id },
-        revokedAt: null,
-        project: { visibility: "PRIVATE", authorId: { not: user.id } },
-        AND: [
-          {
-            OR: [
-              { invitedUserId: user.id },
-              { email: { equals: normalizedEmail, mode: "insensitive" } },
-            ],
-          },
-          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-        ],
-      },
-      orderBy: { createdAt: "desc" },
-      take: 10,
-      select: {
-        id: true,
-        createdAt: true,
-        createdBy: { select: { username: true, name: true } },
-        project: { select: { slug: true, title: true } },
-      },
-    }),
-  ]);
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      ],
+    },
+    orderBy: { createdAt: "desc" },
+    take: 10,
+    select: {
+      id: true,
+      createdAt: true,
+      createdBy: { select: { username: true, name: true } },
+      project: { select: { slug: true, title: true } },
+    },
+  });
 
   const notifications = buildNotificationFeed({
     receivedProposals: receivedProposals.map((p) => ({

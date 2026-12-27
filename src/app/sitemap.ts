@@ -25,27 +25,26 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${base}/moderation`, changeFrequency: "monthly", priority: 0.4 },
   ];
 
-  const [projects, members] = await Promise.all([
-    db.project
-      .findMany({
-        where: publicFeedWhere,
-        orderBy: { updatedAt: "desc" },
-        take: 500,
-        select: { slug: true, updatedAt: true },
-      })
-      .catch(() => []),
-    db.user
-      .findMany({
-        where: {
-          username: { not: null },
-          ...publicPortfolioWhere,
-        },
-        orderBy: { updatedAt: "desc" },
-        take: 250,
-        select: { username: true, updatedAt: true },
-      })
-      .catch(() => []),
-  ]);
+  const projects = await db.project
+    .findMany({
+      where: publicFeedWhere,
+      orderBy: { updatedAt: "desc" },
+      take: 500,
+      select: { slug: true, updatedAt: true },
+    })
+    .catch(() => []);
+
+  const members = await db.user
+    .findMany({
+      where: {
+        username: { not: null },
+        ...publicPortfolioWhere,
+      },
+      orderBy: { updatedAt: "desc" },
+      take: 250,
+      select: { username: true, updatedAt: true },
+    })
+    .catch(() => []);
 
   for (const project of projects) {
     entries.push({
