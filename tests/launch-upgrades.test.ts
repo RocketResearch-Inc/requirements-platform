@@ -586,4 +586,43 @@ describe("Email+Password Registration, Verification, Reset & GitHub Beta Policy"
       /Invalid To header/,
     );
   });
+
+  it("createUnverifiedEmailUser omits protected role and accountTier columns on User INSERT", async () => {
+    const { createPrismaEmailAuthRepo } = await import("../src/lib/email-auth-prisma.ts");
+    let capturedCreateData: Record<string, unknown> | null = null;
+    const fakeTx = {
+      user: {
+        async findUnique() {
+          return null;
+        },
+        async create({ data }: { data: Record<string, unknown> }) {
+          capturedCreateData = data;
+          return { id: "u_email_1", email: String(data.email) };
+        },
+      },
+      async $executeRaw() {
+        return 0;
+      },
+    };
+    const fakePrisma = {
+      async $transaction<T>(fn: (tx: typeof fakeTx) => Promise<T>) {
+        return fn(fakeTx);
+      },
+    } as unknown as Parameters<typeof createPrismaEmailAuthRepo>[0];
+
+    const repo = createPrismaEmailAuthRepo(fakePrisma);
+    const created = await repo.createUnverifiedEmailUser({
+      email: "member@example.invalid",
+      name: "Member",
+      username: "member-dev",
+      passwordHash: "$2b$12$examplehash",
+      selfEnrollBeta: false,
+    });
+    assert.equal(created.id, "u_email_1");
+    assert.ok(capturedCreateData);
+    assert.equal("role" in capturedCreateData!, false);
+    assert.equal("accountTier" in capturedCreateData!, false);
+    assert.equal(capturedCreateData!["username"], "member-dev");
+    assert.equal(capturedCreateData!["passwordHash"], "$2b$12$examplehash");
+  });
 });
