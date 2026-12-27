@@ -365,7 +365,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         className="project-overview project-hero-card flex items-start justify-between gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6"
       >
         {preview && <ProjectPrint topic={record.tags[0]} />}
-        <div className="overview-copy flex items-start gap-4">
+        <div className="overview-copy flex flex-col items-start gap-4 sm:flex-row">
           <VoteButton
             projectTitle={record.title}
             slug={record.slug}

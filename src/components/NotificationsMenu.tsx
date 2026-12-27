@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Bell, CheckCheck } from "lucide-react";
+import { Bell, CheckCheck, X } from "lucide-react";
 import type { NotificationItem } from "@/lib/notifications-service";
 
 interface NotificationsMenuProps {
@@ -26,7 +26,9 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [lastSeenMs, setLastSeenMs] = useState<number>(0);
+  const [mobileTopPx, setMobileTopPx] = useState<number>(72);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     try {
@@ -55,19 +57,30 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
 
   useEffect(() => {
     if (!open) return;
+    function syncAnchor() {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const headerTop = buttonRef.current?.closest("header")?.getBoundingClientRect().top ?? 0;
+      const nextTop = Math.max(48, Math.min(Math.round(rect.bottom - headerTop + 8), Math.max(48, window.innerHeight - 220)));
+      setMobileTopPx(nextTop);
+    }
+    syncAnchor();
+
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") setOpen(false);
     }
-    function onPointerDown(e: MouseEvent) {
+    function onPointerDown(e: Event) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     }
+    window.addEventListener("resize", syncAnchor);
     document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("pointerdown", onPointerDown);
     return () => {
+      window.removeEventListener("resize", syncAnchor);
       document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [open]);
 
@@ -86,6 +99,7 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={buttonRef}
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
@@ -108,22 +122,33 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
         <div
           role="dialog"
           aria-label="Recent notifications"
-          className="notifications-popover absolute right-0 top-10 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-700 bg-[#111725] p-3 shadow-2xl"
+          style={{ ["--notif-mobile-top" as string]: `${mobileTopPx}px` }}
+          className="notifications-popover fixed left-3 right-3 top-[var(--notif-mobile-top,72px)] z-50 max-h-[calc(100vh-6rem)] rounded-2xl border border-slate-700 bg-[#111725] p-3 shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-10 sm:w-80 sm:max-w-[calc(100vw-2rem)]"
         >
-          <div className="mb-2 flex items-center justify-between border-b border-slate-800 pb-2">
+          <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
             <span className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
               Notifications
             </span>
-            {unreadCount > 0 && (
+            <div className="flex items-center gap-2">
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={markAllRead}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:underline"
+                >
+                  <CheckCheck size={13} aria-hidden="true" />
+                  Mark read
+                </button>
+              )}
               <button
                 type="button"
-                onClick={markAllRead}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:underline"
+                onClick={() => setOpen(false)}
+                aria-label="Close notifications"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:text-slate-100"
               >
-                <CheckCheck size={13} aria-hidden="true" />
-                Mark read
+                <X size={14} aria-hidden="true" />
               </button>
-            )}
+            </div>
           </div>
 
           {!loaded ? (
@@ -133,7 +158,7 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
               No notifications yet. Proposals, reviews, and private project invites will appear here.
             </p>
           ) : (
-            <ul className="max-h-80 space-y-1.5 overflow-y-auto pr-0.5">
+            <ul className="max-h-[min(20rem,calc(100vh-11rem))] space-y-1.5 overflow-y-auto pr-0.5">
               {items.map((item) => {
                 const unread = Date.parse(item.createdAt) > lastSeenMs;
                 return (

@@ -15,6 +15,13 @@ export function generateMetadata(): Metadata {
       title,
       description,
       url: "/explore",
+      images: [{ url: "/og-card.png", width: 1200, height: 630, alt: config.appName }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: ["/og-card.png"],
     },
   };
 }
