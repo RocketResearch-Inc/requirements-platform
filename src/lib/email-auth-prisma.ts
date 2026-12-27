@@ -46,6 +46,8 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
           if (existingHandle) {
             assignedUsername = `${baseUsername.slice(0, 24)}-${randomBytes(2).toString("hex")}`;
           }
+          // Omit role and accountTier so PostgreSQL column defaults ("USER", "FREE")
+          // apply under least-privilege runtime roles that deny INSERT on those columns.
           const created = await tx.user.create({
             data: {
               email,
@@ -53,8 +55,6 @@ export function createPrismaEmailAuthRepo(prisma: PrismaClient): EmailAuthReposi
               username: assignedUsername,
               passwordHash,
               emailVerified: null,
-              role: "USER",
-              accountTier: "FREE",
             },
             select: { id: true, email: true },
           });
