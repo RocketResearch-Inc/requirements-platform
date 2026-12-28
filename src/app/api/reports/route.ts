@@ -86,7 +86,7 @@ const prismaAbuseReportRepo: Pick<
         if (projectComment && !projectComment.hiddenAt) {
           return {
             targetExists: true,
-            project: toPolicyContext(projectComment.project),
+            project: { ...toPolicyContext(projectComment.project), discussionCommentId: targetId },
           };
         }
       }

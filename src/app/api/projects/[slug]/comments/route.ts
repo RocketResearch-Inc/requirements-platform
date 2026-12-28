@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentEntitlementUser } from "@/lib/auth";
+import { canAccessProject } from "@/lib/entitlements";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { displayAuthorSelect, publicAuthor } from "@/lib/member-display";
@@ -120,6 +121,14 @@ export async function POST(request: Request, context: RouteContext) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
   if (!user) {
+    // Only disclose sign-in requirements for an anonymously visible project.
+    const visible = await db.project.findUnique({
+      where: { slug },
+      select: { id: true, authorId: true, visibility: true, status: true },
+    });
+    if (!visible || !canAccessProject(null, visible, config)) {
+      return NextResponse.json({ error: "Project not found." }, { status: 404, headers: NO_STORE_HEADERS });
+    }
     return NextResponse.json(
       { error: "Sign in to post a clarifying question or comment." },
       { status: 401, headers: NO_STORE_HEADERS },

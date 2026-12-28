@@ -13,6 +13,7 @@ const stub = "data:text/javascript," + encodeURIComponent(`
 const { fixture, db } = await import(stub);
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === "next/server") return next("next/server.js", context);
     if (["@/lib/auth", "@/lib/db", "@/lib/config", "@/lib/write-rate-limit"].includes(specifier)) {
       return { url: stub, shortCircuit: true };
     }
@@ -24,6 +25,8 @@ const hooks = registerHooks({
 });
 const { POST, GET } = await import("../src/app/api/reports/route.ts");
 const { PATCH } = await import("../src/app/api/reports/[reportId]/route.ts");
+const { POST: discuss } = await import("../src/app/api/projects/[slug]/comments/route.ts");
+const { GET: notifications } = await import("../src/app/api/account/notifications/route.ts");
 hooks.deregister();
 
 const member = { id: "viewer", email: "user@example.invalid", emailVerified: new Date(), role: "USER" };
@@ -120,4 +123,60 @@ test("moderation JSON rejects malformed, unbounded and null payloads", async () 
   assert.equal(result.status, 413);
   assert.match(result.headers.get("cache-control") ?? "", /private, no-store/);
   assert.equal(saved.size, 0);
+});
+
+test("only visible, non-hidden discussion comments are reportable", async () => {
+  const original = db.solutionComment;
+  try {
+    db.solutionComment = { findUnique: async () => null };
+    db.projectComment = { findUnique: async () => ({ project, hiddenAt: null }) };
+    const payload = body("COMMENT", "discussion123");
+    project.visibility = "PRIVATE";
+    assert.equal((await post(payload)).status, 404);
+    project.visibility = "PUBLIC";
+    assert.equal((await post(payload)).status, 201);
+    assert.equal((await post(payload)).status, 409);
+    db.projectComment.findUnique = async () => ({ project, hiddenAt: new Date() });
+    assert.equal((await post(payload)).status, 404);
+    db.projectComment.findUnique = async () => null;
+    assert.equal((await post(payload)).status, 404);
+    assert.equal(saved.size, 1);
+  } finally {
+    db.solutionComment = original;
+    delete db.projectComment;
+  }
+});
+
+test("anonymous discussion POST conceals inaccessible projects before parsing input", async () => {
+  fixture.user = null;
+  fixture.config = loadConfig({ REQCORE_ACCESS_MODE: "self-enroll-beta", REQUIRE_AUTH_TO_BROWSE: "false" });
+  const attempt = (slug: string) => discuss(new Request(url, { method: "POST", body: "invalid" }),
+    { params: Promise.resolve({ slug }) });
+  assert.equal((await attempt(project.slug)).status, 401);
+  project.visibility = "PRIVATE";
+  const denied = await attempt(project.slug);
+  const missing = await attempt("missing");
+  assert.equal(denied.status, 404);
+  assert.equal(missing.status, 404);
+  assert.equal(await denied.text(), await missing.text());
+  assert.match(denied.headers.get("cache-control") ?? "", /private, no-store/);
+});
+
+test("discussion and invite notifications require the same bound identity", async () => {
+  const empty = async () => [];
+  db.solution.findMany = db.solutionComment.findMany = empty;
+  let discussion: any, invite: any;
+  db.projectComment = { findMany: async ({where}: {where: any}) => { discussion = where.project.OR[1].AND[1].OR; return []; } };
+  db.projectInvite = { findMany: async ({where}: {where: any}) => { invite = where; return []; } };
+  assert.equal((await notifications()).status, 200);
+  assert.deepEqual(discussion[0], { visibility: "PUBLIC", status: { not: "DRAFT" } });
+  assert.equal(discussion[1].visibility, "PRIVATE");
+  const active = discussion[2].invites.some;
+  assert.equal(active.revokedAt, null);
+  assert.deepEqual(active.AND, invite.AND);
+  assert.deepEqual(active.AND[0].OR, [{
+    email: { equals: member.email, mode: "insensitive" },
+    OR: [{ invitedUserId: null }, { invitedUserId: member.id }],
+  }]);
+  assert(active.AND[1].OR[1].expiresAt.gt instanceof Date);
 });

@@ -70,6 +70,8 @@ export interface ModerationAuditRecord {
 
 export interface ReportTargetProjectContext extends ProjectPolicySubject {
   invites?: ProjectInviteGrant[];
+  // Set only by the repository after resolving a non-hidden project discussion.
+  discussionCommentId?: string;
   solution?: { authorId: string; status: SolutionStatus };
 }
 
@@ -172,7 +174,8 @@ export async function submitAbuseReport(params: {
     now: params.now,
   });
   const solution = resolved.project.solution;
-  const needsSolution = targetType === "SOLUTION" || targetType === "COMMENT";
+  const discussion = targetType === "COMMENT" && !solution && resolved.project.discussionCommentId === targetId;
+  const needsSolution = targetType === "SOLUTION" || (targetType === "COMMENT" && !discussion);
   if (!allowed || (needsSolution && (!solution ||
       !filterVisibleSolutionsForViewer([solution], params.user, resolved.project).length))) {
     return { ok: false, statusCode: 404, error: "Reported target not found." };
