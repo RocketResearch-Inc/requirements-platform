@@ -25,7 +25,7 @@ import { PrivateInviteManager } from "@/components/PrivateInviteManager";
 import { CopySpecButton } from "@/components/CopySpecButton";
 import { ProjectDiscussionPanel } from "@/components/ProjectDiscussionPanel";
 import { ProjectImagesManager } from "@/components/ProjectImagesManager";
-import { formatProjectSpecMarkdown } from "@/lib/spec-markdown";
+import { buildPortableSpecDocument, formatProjectSpecMarkdown } from "@/lib/spec-markdown";
 import { ReportButton } from "@/components/ReportButton";
 import { ServicePledgesPanel } from "@/components/ServicePledgesPanel";
 import { SolutionProposalForm } from "@/components/SolutionProposalForm";
@@ -595,8 +595,30 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <CopySpecButton
             filenameSlug={record.slug}
+            isPublic={record.visibility === "PUBLIC"}
+            alignmentTool={config.specAlignmentTool}
+            specJson={JSON.stringify(
+              buildPortableSpecDocument({
+                appName: config.appName,
+                slug: record.slug,
+                title: record.title,
+                description: record.description,
+                deliverable: record.deliverable,
+                status: record.status,
+                visibility: record.visibility,
+                tags: record.tags,
+                requirements: record.requirements,
+                projectUrl:
+                  record.visibility === "PUBLIC"
+                    ? `${appOrigin}/projects/${encodeURIComponent(record.slug)}`
+                    : null,
+              }),
+              null,
+              2,
+            )}
             markdown={formatProjectSpecMarkdown({
               appName: config.appName,
+              slug: record.slug,
               title: record.title,
               description: record.description,
               deliverable: record.deliverable,
@@ -606,7 +628,11 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
               requirements: record.requirements,
               projectUrl:
                 record.visibility === "PUBLIC"
-                  ? `${config.appUrl.replace(/\/+$/, "")}/projects/${encodeURIComponent(record.slug)}`
+                  ? `${appOrigin}/projects/${encodeURIComponent(record.slug)}`
+                  : null,
+              specJsonUrl:
+                record.visibility === "PUBLIC"
+                  ? `${appOrigin}/api/projects/${encodeURIComponent(record.slug)}/spec`
                   : null,
             })}
           />
@@ -790,6 +816,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
             priority: r.priority,
           }))}
           isAuthenticated={Boolean(user)}
+          alignmentTool={record.visibility === "PUBLIC" ? config.specAlignmentTool : null}
         />
       )}
 

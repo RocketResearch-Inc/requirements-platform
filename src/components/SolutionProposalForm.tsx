@@ -2,10 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { FileJson, Upload } from "lucide-react";
 import {
   SOLUTION_WITHDRAWN_EVENT,
   shouldClearSubmissionBanner,
 } from "@/lib/bounty-display";
+import {
+  buildCoverageTemplateJson,
+  parseCoverageReportJson,
+} from "@/lib/coverage-import";
+import { formatRequirementKey } from "@/lib/spec-markdown";
 import {
   validateCreateSolutionInput,
   type RequirementCoverageStatus,
@@ -23,6 +29,7 @@ interface SolutionProposalFormProps {
   viewerLatestSolutionStatus?: string | null;
   requirements: RequirementSpecItem[];
   isAuthenticated: boolean;
+  alignmentTool?: { name: string; url: string } | null;
 }
 
 export function SolutionProposalForm({
@@ -31,6 +38,7 @@ export function SolutionProposalForm({
   viewerLatestSolutionStatus = null,
   requirements,
   isAuthenticated,
+  alignmentTool = null,
 }: SolutionProposalFormProps) {
   const router = useRouter();
   const previousStatusRef = useRef<string | null>(viewerLatestSolutionStatus);
@@ -49,6 +57,12 @@ export function SolutionProposalForm({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [showImportDrawer, setShowImportDrawer] = useState(false);
+  const [importJsonText, setImportJsonText] = useState("");
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [templateCopied, setTemplateCopied] = useState(false);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
 
   const mustHaveRequirements = requirements.filter((r) => r.priority === "MUST_HAVE");
   const metMustCount = mustHaveRequirements.filter((r) => (coverage[r.id]?.status ?? "PROPOSED") === "MET").length;
@@ -62,6 +76,69 @@ export function SolutionProposalForm({
         requirements.map((r) => [r.id, { status, notes: prev[r.id]?.notes ?? "" }]),
       ),
     );
+  }
+
+  function applyImportedCoverage(raw: string) {
+    setImportError(null);
+    setImportNotice(null);
+    const result = parseCoverageReportJson(raw, requirements);
+    if (!result.ok) {
+      setImportError(result.error);
+      return;
+    }
+    setCoverage((prev) => {
+      const next = { ...prev };
+      for (const [reqId, update] of Object.entries(result.updates)) {
+        next[reqId] = {
+          status: update.status,
+          notes: update.notes || prev[reqId]?.notes || "",
+        };
+      }
+      return next;
+    });
+    if (!summary.trim() && result.suggestedSummary) {
+      setSummary(result.suggestedSummary);
+    }
+    if (!approach.trim() && result.suggestedApproach) {
+      setApproach(result.suggestedApproach);
+    }
+    const unmatchedSuffix =
+      result.unmatchedEntries.length > 0
+        ? ` (${result.unmatchedEntries.length} unmatched ignored)`
+        : "";
+    setImportNotice(
+      `Imported ${result.matchedCount} of ${result.totalCount} requirements${unmatchedSuffix}. Review and edit any row before submitting.`,
+    );
+  }
+
+  async function handleImportFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 64 * 1024) {
+      setImportError("Coverage JSON file is too large (max 64 KB).");
+      return;
+    }
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      applyImportedCoverage(text);
+    } catch {
+      setImportError("Could not read the selected JSON file.");
+    }
+  }
+
+  async function handleCopyCoverageTemplate() {
+    setImportError(null);
+    const template = buildCoverageTemplateJson(requirements);
+    try {
+      await navigator.clipboard?.writeText(template);
+      setTemplateCopied(true);
+      window.setTimeout(() => setTemplateCopied(false), 2000);
+    } catch {
+      setImportJsonText(template);
+      setImportNotice("Loaded coverage JSON template into the editor below.");
+    }
   }
 
   useEffect(() => {
@@ -276,7 +353,7 @@ export function SolutionProposalForm({
                 {metTotalCount} MET · {partialTotalCount} PARTIAL · {proposedTotalCount} PROPOSED
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setAllCoverageStatus("MET")}
@@ -291,10 +368,113 @@ export function SolutionProposalForm({
               >
                 Reset to PROPOSED
               </button>
+              <button
+                type="button"
+                aria-expanded={showImportDrawer}
+                onClick={() => {
+                  setShowImportDrawer((open) => !open);
+                  setImportError(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-sky-400/35 bg-sky-400/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 hover:bg-sky-400/20"
+              >
+                <FileJson size={12} aria-hidden="true" />
+                <span>Import JSON (Optional)</span>
+              </button>
             </div>
           </div>
-          {requirements.map((req) => {
+
+          {showImportDrawer && (
+            <div className="space-y-2.5 rounded-xl border border-sky-400/25 bg-[#07090e] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-300">
+                  Paste or load a coverage summary JSON (using keys <code className="text-sky-300">REQ-1</code>,{" "}
+                  <code className="text-sky-300">REQ-2</code>, …) from any agent, test runner
+                  {alignmentTool ? (
+                    <>
+                      , or{" "}
+                      <a
+                        href={alignmentTool.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sky-300 underline"
+                      >
+                        {alignmentTool.name}
+                      </a>
+                    </>
+                  ) : null}
+                  . Parsed locally in your browser — nothing submits until you review.
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCopyCoverageTemplate}
+                    className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-sky-400/50"
+                  >
+                    {templateCopied ? "Template Copied!" : "Copy JSON Template"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => importFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-sky-400/50"
+                  >
+                    <Upload size={11} aria-hidden="true" />
+                    <span>Load .json</span>
+                  </button>
+                  <input
+                    ref={importFileRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleImportFileChange}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+
+              <textarea
+                rows={4}
+                value={importJsonText}
+                onChange={(e) => setImportJsonText(e.target.value)}
+                aria-label="Coverage report JSON"
+                placeholder={'{"schemaVersion":"getreqs.coverage.v1","responses":[{"requirement":"REQ-1","status":"MET","notes":"Verified by unit tests"}]}'}
+                className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+              />
+
+              {importError && (
+                <div role="alert" className="rounded-md border border-rose-400/35 bg-rose-400/10 px-2.5 py-1.5 text-xs text-rose-200">
+                  {importError}
+                </div>
+              )}
+              {importNotice && (
+                <div role="status" className="rounded-md border border-emerald-400/35 bg-emerald-400/10 px-2.5 py-1.5 text-xs text-emerald-200">
+                  {importNotice}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImportDrawer(false);
+                    setImportError(null);
+                  }}
+                  className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-300"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyImportedCoverage(importJsonText)}
+                  className="rounded-md border border-sky-400/45 bg-sky-400/15 px-3 py-1 text-xs font-bold text-sky-200 hover:bg-sky-400/25"
+                >
+                  Apply to Checklist
+                </button>
+              </div>
+            </div>
+          )}
+
+          {requirements.map((req, index) => {
             const currentStatus = coverage[req.id]?.status ?? "PROPOSED";
+            const reqKey = formatRequirementKey(index);
             const statusTone =
               currentStatus === "MET"
                 ? "border-emerald-400/45 bg-emerald-400/10 text-emerald-200"
@@ -307,7 +487,8 @@ export function SolutionProposalForm({
                 className="grid gap-2 rounded-xl border border-slate-800 bg-[#0d111a] p-3 sm:grid-cols-[1fr_130px]"
               >
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-xs text-slate-200">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200">
+                    <span className="font-mono text-[10px] text-slate-500">{reqKey}</span>
                     <span
                       className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
                         req.priority === "MUST_HAVE"

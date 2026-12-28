@@ -69,6 +69,8 @@ export interface PlatformConfig {
   aiSpecMonthlyLimit: number;
   /** Rolling 30-day per-user cap on AI 8-bit pixel-art generations (1-60, default 2). */
   aiPixelArtMonthlyLimit: number;
+  /** Optional deploy-configured external spec alignment companion (e.g. Intention Ally). */
+  specAlignmentTool: { name: string; url: string } | null;
 }
 
 export function validOriginKey(value?: string): value is string {
@@ -468,6 +470,29 @@ function hasNonEmpty(env: Record<string, string | undefined>, ...keys: string[])
   });
 }
 
+function parseSpecAlignmentTool(
+  env: Record<string, string | undefined>,
+): { name: string; url: string } | null {
+  const rawUrl = env.SPEC_ALIGNMENT_TOOL_URL?.trim();
+  if (!rawUrl) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return null;
+  }
+  const rawName = env.SPEC_ALIGNMENT_TOOL_NAME?.trim();
+  const defaultName =
+    parsed.hostname === "compair.sh" || parsed.hostname.endsWith(".compair.sh")
+      ? "Intention Ally"
+      : "Alignment Tool";
+  const name = (rawName || defaultName).slice(0, 40);
+  return { name, url: parsed.href };
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): PlatformConfig {
   const platformMode = parsePlatformMode(env.PLATFORM_MODE);
   const requestedBilling = parseBillingMode(env.BILLING_PROVIDER, platformMode);
@@ -615,6 +640,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     aiRequirePro: aiAssist.requirePro,
     aiSpecMonthlyLimit: aiAssist.specMonthlyLimit,
     aiPixelArtMonthlyLimit: aiAssist.pixelArtMonthlyLimit,
+    specAlignmentTool: parseSpecAlignmentTool(env),
   };
 }
 
