@@ -54,6 +54,12 @@ export interface SolutionPanelItem {
   }>;
 }
 
+interface SolutionsPanelRequirement {
+  id: string;
+  title: string;
+  priority: "MUST_HAVE" | "NICE_TO_HAVE";
+}
+
 interface SolutionsPanelProps {
   slug: string;
   inviteToken?: string | null;
@@ -62,6 +68,7 @@ interface SolutionsPanelProps {
   bountyProvider?: BountyProviderKind | null;
   currentUserId: string | null;
   isRequester: boolean;
+  requirements?: SolutionsPanelRequirement[];
   solutions: SolutionPanelItem[];
 }
 
@@ -82,6 +89,7 @@ export function SolutionsPanel({
   bountyProvider = null,
   currentUserId,
   isRequester,
+  requirements = [],
   solutions,
 }: SolutionsPanelProps) {
   const router = useRouter();
@@ -93,6 +101,7 @@ export function SolutionsPanel({
     repositoryUrl: string;
     deliverableUrl: string;
     deliverableNotes: string;
+    coverage: Record<string, { status: RequirementCoverageStatus; notes: string }>;
   } | null>(null);
   const [feedbackById, setFeedbackById] = useState<Record<string, string>>({});
   const [commentById, setCommentById] = useState<Record<string, string>>({});
@@ -124,12 +133,24 @@ export function SolutionsPanel({
     setError(null);
     setNotice(null);
     setEditingId(sol.id);
+    const existingByReq = new Map(sol.responses.map((r) => [r.requirementItemId, r]));
+    const coverageEntries = requirements.map((req) => {
+      const existing = existingByReq.get(req.id);
+      return [
+        req.id,
+        {
+          status: existing?.status ?? ("PROPOSED" as RequirementCoverageStatus),
+          notes: existing?.notes ?? "",
+        },
+      ] as const;
+    });
     setRevisionDraft({
       summary: sol.summary,
       approach: sol.approach ?? "",
       repositoryUrl: sol.repositoryUrl ?? "",
       deliverableUrl: sol.deliverableUrl ?? "",
       deliverableNotes: sol.deliverableNotes ?? "",
+      coverage: Object.fromEntries(coverageEntries),
     });
   }
 
@@ -151,6 +172,15 @@ export function SolutionsPanel({
             repositoryUrl: revisionDraft.repositoryUrl,
             deliverableUrl: revisionDraft.deliverableUrl,
             deliverableNotes: revisionDraft.deliverableNotes,
+            ...(requirements.length > 0
+              ? {
+                  responses: requirements.map((req) => ({
+                    requirementItemId: req.id,
+                    status: revisionDraft.coverage[req.id]?.status ?? "PROPOSED",
+                    notes: revisionDraft.coverage[req.id]?.notes ?? "",
+                  })),
+                }
+              : {}),
           }),
         },
       );
@@ -317,6 +347,113 @@ export function SolutionsPanel({
         <p className="text-sm text-slate-400">No proposed solutions visible yet.</p>
       ) : (
         <div className="space-y-4">
+          {(() => {
+            const comparableSolutions = solutions.filter((s) => s.status !== "WITHDRAWN");
+            if (requirements.length === 0 || comparableSolutions.length === 0) return null;
+            const mustIds = new Set(requirements.filter((r) => r.priority === "MUST_HAVE").map((r) => r.id));
+            return (
+              <div
+                aria-label="Requirement coverage comparison matrix"
+                className="overflow-hidden rounded-xl border border-slate-800 bg-[#0d111a]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
+                  <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                    Requirement Coverage Matrix
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-500">
+                    {comparableSolutions.length === 1
+                      ? "Self-scored checklist across 1 proposal"
+                      : `Side-by-side comparison across ${comparableSolutions.length} proposals`}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[460px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 bg-[#07090e]/70 text-slate-400">
+                        <th scope="col" className="px-3.5 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-wider">
+                          Requirement
+                        </th>
+                        {comparableSolutions.map((sol) => {
+                          const byReq = new Map(sol.responses.map((r) => [r.requirementItemId, r]));
+                          const metMust = [...mustIds].filter((id) => byReq.get(id)?.status === "MET").length;
+                          const metAll = requirements.filter((r) => byReq.get(r.id)?.status === "MET").length;
+                          return (
+                            <th key={sol.id} scope="col" className="min-w-[132px] px-3 py-2.5 align-top">
+                              <a
+                                href={`#${buildProposalAnchorId(sol.id)}`}
+                                className="block font-semibold text-slate-100 hover:text-sky-300 hover:underline"
+                              >
+                                @{sol.authorLabel}
+                              </a>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                                <span
+                                  className={`rounded-full border px-1.5 py-0.5 font-semibold ${STATUS_BADGE[sol.status]}`}
+                                >
+                                  {sol.status}
+                                </span>
+                                <span className="text-emerald-300">
+                                  {mustIds.size > 0
+                                    ? `${metMust}/${mustIds.size} MUST`
+                                    : `${metAll}/${requirements.length} MET`}
+                                </span>
+                              </div>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {requirements.map((req) => (
+                        <tr key={req.id} className="hover:bg-slate-900/35">
+                          <th scope="row" className="px-3.5 py-2.5 font-normal text-slate-200">
+                            <div className="flex items-start gap-2">
+                              <span
+                                className={`mt-0.5 shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  req.priority === "MUST_HAVE"
+                                    ? "border border-sky-400/40 bg-sky-400/15 text-sky-300"
+                                    : "border border-slate-700 bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                {req.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+                              </span>
+                              <span className="leading-snug">{req.title}</span>
+                            </div>
+                          </th>
+                          {comparableSolutions.map((sol) => {
+                            const resp = sol.responses.find((r) => r.requirementItemId === req.id);
+                            const badgeTone =
+                              resp?.status === "MET"
+                                ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-300"
+                                : resp?.status === "PARTIAL"
+                                  ? "border-amber-400/40 bg-amber-400/15 text-amber-300"
+                                  : resp?.status === "PROPOSED"
+                                    ? "border-sky-400/35 bg-sky-400/10 text-sky-300"
+                                    : "border-slate-800 bg-slate-900 text-slate-500";
+                            return (
+                              <td key={sol.id} className="px-3 py-2.5 align-top">
+                                <span
+                                  title={resp?.notes ?? undefined}
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${badgeTone}`}
+                                >
+                                  {resp?.status === "MET" && <CheckCircle2 size={10} aria-hidden="true" />}
+                                  <span>{resp ? resp.status : "—"}</span>
+                                </span>
+                                {resp?.notes && (
+                                  <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-400">
+                                    {resp.notes}
+                                  </p>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
           {solutions.map((sol) => {
             const isAuthor = Boolean(currentUserId && sol.authorId === currentUserId);
             const canRevise = canAuthorReviseSolution({
@@ -573,6 +710,78 @@ export function SolutionsPanel({
                         className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-1.5 text-xs text-slate-100"
                       />
                     </div>
+                    {requirements.length > 0 && (
+                      <div className="space-y-2 border-t border-slate-800 pt-3">
+                        <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Update Requirement Coverage
+                        </div>
+                        {requirements.map((req) => {
+                          const item = revisionDraft.coverage[req.id] ?? {
+                            status: "PROPOSED" as RequirementCoverageStatus,
+                            notes: "",
+                          };
+                          return (
+                            <div
+                              key={req.id}
+                              className="grid gap-2 rounded-lg border border-slate-800 bg-[#0d111a] p-2.5 sm:grid-cols-[1fr_120px]"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5 text-xs text-slate-200">
+                                  <span className="font-mono text-[10px] text-sky-300">
+                                    {req.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+                                  </span>
+                                  <span>{req.title}</span>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={item.notes}
+                                  onChange={(e) =>
+                                    setRevisionDraft((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            coverage: {
+                                              ...prev.coverage,
+                                              [req.id]: { ...item, notes: e.target.value },
+                                            },
+                                          }
+                                        : prev,
+                                    )
+                                  }
+                                  placeholder="Proof or coverage note..."
+                                  className="w-full rounded border border-slate-800 bg-[#07090e] px-2 py-1 text-xs text-slate-200"
+                                />
+                              </div>
+                              <select
+                                value={item.status}
+                                aria-label={`Revised coverage status for ${req.title}`}
+                                onChange={(e) =>
+                                  setRevisionDraft((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          coverage: {
+                                            ...prev.coverage,
+                                            [req.id]: {
+                                              ...item,
+                                              status: e.target.value as RequirementCoverageStatus,
+                                            },
+                                          },
+                                        }
+                                      : prev,
+                                  )
+                                }
+                                className="self-start rounded border border-slate-700 bg-[#07090e] px-2 py-1 font-mono text-xs text-slate-100"
+                              >
+                                <option value="MET">MET</option>
+                                <option value="PARTIAL">PARTIAL</option>
+                                <option value="PROPOSED">PROPOSED</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"

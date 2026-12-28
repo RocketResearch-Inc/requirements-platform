@@ -1,4 +1,29 @@
+import type { Metadata } from "next";
 import Link from "next/link";
+import { getConfig } from "@/lib/config";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  const title = `Moderation policy — ${config.appName}`;
+  const description = `What to flag and how to report a concern on ${config.appName}.`;
+  const ogImage = new URL("/og-card.png", config.appUrl).toString();
+  return {
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      url: "/moderation",
+      images: [{ url: ogImage, alt: config.appName }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [ogImage],
+    },
+  };
+}
 
 export default function ModerationPolicy() {
   return (

@@ -57,7 +57,8 @@ export interface PlatformConfig {
   aiPixelArtEnabled: boolean;
   aiAvatarEnabled?: boolean;
   aiAvatarContextPolicy?: string;
-  aiDataUseNotice?: { text: string; url: string; label: string };
+  aiZeroTrainingTerms?: boolean;
+  aiDataUseNotice?: { text: string; url?: string; label?: string };
   /** Explicit opt-in allowing AI assist on PRIVATE projects (defaults to false; only enable on zero-training tiers). */
   aiSpecProcessor?: string;
   aiArtProcessor?: string;
@@ -593,13 +594,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     aiAvatarEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled &&
       (aiAssist.imageProvider === "pixel-grid" || aiAssist.imageProvider === "mock"),
     aiAvatarContextPolicy: imageUploadsEnabled ? avatarContextPolicy(aiAssist) : undefined,
-    aiDataUseNotice: ((aiAssist.specAssistEnabled && aiAssist.specProvider === "gemini") ||
-      (aiAssist.pixelArtEnabled && imageUploadsEnabled &&
-        (aiAssist.imageProvider === "pixel-grid" ? aiAssist.specProvider : aiAssist.imageProvider) === "gemini")) ? {
-          text: "Google may have human reviewers inspect prompts and responses and use them for model training on its free tier. Do not include personal, confidential or sensitive information.",
-          url: "https://ai.google.dev/gemini-api/docs/terms#data-use-unpaid",
-          label: "Google’s data use terms",
-        } : undefined,
+    aiZeroTrainingTerms: aiAssist.zeroTrainingTerms,
+    aiDataUseNotice: aiAssist.zeroTrainingTerms
+      ? {
+          text: "This deployment is configured to use commercial API terms under which prompts and responses are not used to train foundation models. Still keep credentials and sensitive personal data out of drafts.",
+        }
+      : ((aiAssist.specAssistEnabled && aiAssist.specProvider === "gemini") ||
+          (aiAssist.pixelArtEnabled && imageUploadsEnabled &&
+            (aiAssist.imageProvider === "pixel-grid" ? aiAssist.specProvider : aiAssist.imageProvider) === "gemini"))
+        ? {
+            text: "Google may have human reviewers inspect prompts and responses and use them for model training on its free tier. Do not include personal, confidential or sensitive information.",
+            url: "https://ai.google.dev/gemini-api/docs/terms#data-use-unpaid",
+            label: "Google’s data use terms",
+          }
+        : undefined,
     aiSpecProcessor: aiAssist.specAssistEnabled ? processorName(aiAssist.specProvider) : undefined,
     aiArtProcessor: aiAssist.pixelArtEnabled && imageUploadsEnabled
       ? processorName(aiAssist.imageProvider === "pixel-grid" ? aiAssist.specProvider : aiAssist.imageProvider) : undefined,

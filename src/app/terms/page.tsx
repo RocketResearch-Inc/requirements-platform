@@ -1,6 +1,30 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getConfig } from "@/lib/config";
 import { BETA_TERMS_VERSION, isBetaTermsApproved } from "@/lib/beta-terms";
+
+export function generateMetadata(): Metadata {
+  const config = getConfig();
+  const title = `Terms — ${config.appName}`;
+  const description = `Terms of use and participation rules on ${config.appName}.`;
+  const ogImage = new URL("/og-card.png", config.appUrl).toString();
+  return {
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      url: "/terms",
+      images: [{ url: ogImage, alt: config.appName }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [ogImage],
+    },
+  };
+}
 
 export default function TermsPage() {
   const config = getConfig();

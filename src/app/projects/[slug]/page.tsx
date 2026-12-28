@@ -10,7 +10,9 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
-import { canBrowsePublic, isEmailAllowedForInstance } from "@/lib/entitlements";
+import { canAccessAiPilot } from "@/lib/ai/pilot";
+import { buildPublicProjectJsonLd, serializeJsonLd } from "@/lib/json-ld";
+import { canBrowsePublic, isEmailAllowedForInstance, isProMemberActive } from "@/lib/entitlements";
 import { db } from "@/lib/db";
 import { formatBountyDetailLabel, isSimulatedBounty } from "@/lib/bounty-display";
 import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
@@ -92,10 +94,14 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
   const title = `${outcome.project.title} — ${config.appName}`;
   const isIndexablePublic = outcome.project.visibility === "PUBLIC" && outcome.project.status !== "DRAFT";
   const canonicalPath = `/projects/${encodeURIComponent(outcome.project.slug)}`;
+  const appOrigin = config.appUrl.replace(/\/+$/, "");
   const coverImage = isIndexablePublic ? project?.images?.[0] ?? null : null;
   const coverImageUrl = coverImage
-    ? `${config.appUrl.replace(/\/+$/, "")}${buildProjectImageUrl(outcome.project.slug, coverImage.id)}`
+    ? `${appOrigin}${buildProjectImageUrl(outcome.project.slug, coverImage.id)}`
     : null;
+  const dynamicOgUrl = isIndexablePublic ? `${appOrigin}${canonicalPath}/og` : null;
+  const socialImageUrl = coverImageUrl ?? dynamicOgUrl;
+  const socialImageAlt = coverImage ? coverImage.altText : outcome.project.title;
   return {
     title,
     description: summary,
@@ -107,17 +113,25 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
             title,
             description: summary,
             url: canonicalPath,
-            ...(coverImageUrl && coverImage
-              ? { images: [{ url: coverImageUrl, alt: coverImage.altText }] }
+            ...(socialImageUrl
+              ? {
+                  images: [
+                    {
+                      url: socialImageUrl,
+                      alt: socialImageAlt,
+                      ...(!coverImageUrl ? { width: 1200, height: 630 } : {}),
+                    },
+                  ],
+                }
               : { images: [{ url: new URL("/og-card.png", config.appUrl).toString(), alt: config.appName }] }),
           },
-          ...(coverImageUrl
+          ...(socialImageUrl
             ? {
                 twitter: {
                   card: "summary_large_image" as const,
                   title,
                   description: summary,
-                  images: [coverImageUrl],
+                  images: [socialImageUrl],
                 },
               }
             : {}),
@@ -340,6 +354,45 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
   );
   const acceptedAnchor = acceptedSolution ? `#${buildProposalAnchorId(acceptedSolution.id)}` : null;
   const publishedAgo = project?.createdAt ? formatRelativeTime(project.createdAt, now) : "";
+  const showAiPixelArt =
+    config.aiPixelArtEnabled &&
+    canAccessAiPilot(user) &&
+    (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
+  const appOrigin = config.appUrl.replace(/\/+$/, "");
+  const publicCoverImageUrl =
+    record.visibility === "PUBLIC" && record.status !== "DRAFT"
+      ? visibleImages[0]
+        ? `${appOrigin}${visibleImages[0].url}`
+        : `${appOrigin}/projects/${encodeURIComponent(record.slug)}/og`
+      : null;
+  const acceptedSolutionAuthor = acceptedSolution
+    ? filteredSolutions.find((s) => s.id === acceptedSolution.id)?.author
+    : null;
+  const jsonLd = buildPublicProjectJsonLd({
+    appUrl: config.appUrl,
+    appName: config.appName,
+    slug: record.slug,
+    title: record.title,
+    description: record.description,
+    visibility: record.visibility,
+    status: record.status,
+    tags: record.tags,
+    voteCount: record.voteCount,
+    requirementCount: record.requirements.length,
+    createdAt: project?.createdAt,
+    updatedAt: project?.updatedAt,
+    authorName: record.author.name ?? record.author.username ?? "member",
+    authorUsername: record.author.username,
+    imageUrl: publicCoverImageUrl,
+    acceptedSolution: acceptedSolution
+      ? {
+          authorName: acceptedSolutionAuthor?.name ?? acceptedSolution.authorLabel,
+          authorUsername: acceptedSolutionAuthor?.username ?? null,
+          repositoryUrl: acceptedSolution.repositoryUrl,
+          deliverableUrl: acceptedSolution.deliverableUrl,
+        }
+      : null,
+  });
   const statusPill =
     record.status === "ACCEPTED"
       ? { label: "Accepted", tone: "status-pill-accepted" }
@@ -349,6 +402,12 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
 
   return (
     <div className="project-detail mx-auto max-w-4xl space-y-6">
+      {jsonLd && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
+        />
+      )}
       <nav aria-label="Breadcrumb" className="detail-crumb">
         <Link href="/explore">← Back to Explore</Link>
         <span aria-hidden="true">/</span>
@@ -570,6 +629,15 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         inviteToken={inviteToken}
         uploadsEnabled={config.imageUploadsEnabled}
         initialImages={visibleImages}
+        projectTitle={record.title}
+        projectDescription={record.description}
+        projectVisibility={record.visibility}
+        aiPixelArtEnabled={showAiPixelArt}
+        aiAllowPrivateProjects={config.aiAllowPrivateProjects}
+        aiRequirePro={config.aiRequirePro}
+        isProActive={isProMemberActive(user)}
+        aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
+        aiArtProcessor={config.aiArtProcessor}
       />
 
       <section className="requirement-list rounded-2xl border border-slate-800 bg-[#111725] p-6">
@@ -665,6 +733,11 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         bountyProvider={record.bounty?.provider ?? null}
         currentUserId={user?.id ?? null}
         isRequester={isRequester}
+        requirements={record.requirements.map((r) => ({
+          id: r.id,
+          title: r.title,
+          priority: r.priority,
+        }))}
         solutions={visibleSolutions}
       />
 
