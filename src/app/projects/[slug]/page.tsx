@@ -23,6 +23,7 @@ import { resolveEffectivePledgeStatus } from "@/lib/service-pledges-service";
 import { filterVisibleSolutionsForViewer } from "@/lib/solutions-service";
 import { PrivateInviteManager } from "@/components/PrivateInviteManager";
 import { CopySpecButton } from "@/components/CopySpecButton";
+import { ProjectDiscussionPanel } from "@/components/ProjectDiscussionPanel";
 import { ProjectImagesManager } from "@/components/ProjectImagesManager";
 import { formatProjectSpecMarkdown } from "@/lib/spec-markdown";
 import { ReportButton } from "@/components/ReportButton";
@@ -189,6 +190,14 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         orderBy: { order: "asc" },
         select: { id: true, altText: true, mimeType: true, byteSize: true },
       },
+      projectComments: {
+        where: { hiddenAt: null },
+        orderBy: { createdAt: "asc" },
+        take: 100,
+        include: {
+          author: { select: displayAuthorSelect },
+        },
+      },
       votes: user
         ? {
             where: { userId: user.id },
@@ -339,6 +348,24 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         mimeType: img.mimeType,
         byteSize: img.byteSize,
       }))
+    : [];
+
+  const visibleProjectComments = project
+    ? (project.projectComments ?? []).map((c) => {
+        const display = publicAuthor(c.author, now);
+        return {
+          id: c.id,
+          authorId: c.authorId,
+          authorLabel: c.author.username ?? c.author.name ?? "member",
+          authorUsername: c.author.username ?? null,
+          authorImage: display.image,
+          authorAccountTier: display.accountTier,
+          proBadge: display.proBadge,
+          isRequester: c.authorId === record.authorId,
+          body: c.body,
+          createdAt: c.createdAt.toISOString(),
+        };
+      })
     : [];
 
   const readOnly = config.allowReadOnlyPreview && !config.enabledSsoProviders.length;
@@ -715,6 +742,17 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
           <RichText text={record.deliverable} />
         </div>
       </section>
+
+      <ProjectDiscussionPanel
+        slug={record.slug}
+        inviteToken={inviteToken}
+        projectStatus={record.status}
+        currentUserId={user?.id ?? null}
+        currentUserRole={user?.role ?? null}
+        isRequester={isRequester}
+        readOnly={readOnly}
+        comments={visibleProjectComments}
+      />
 
       <ServicePledgesPanel
         slug={record.slug}

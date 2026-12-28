@@ -10,6 +10,7 @@ export type NotificationKind =
   | "PROPOSAL_RECEIVED"
   | "PROPOSAL_UPDATE"
   | "PROPOSAL_COMMENT"
+  | "PROJECT_COMMENT"
   | "PRIVATE_INVITE";
 
 export interface NotificationItem {
@@ -39,6 +40,14 @@ export interface NotificationFeedInput {
   proposalComments: Array<{
     id: string;
     solutionId: string;
+    projectSlug: string;
+    projectTitle: string;
+    authorLabel: string;
+    body: string;
+    createdAt: Date;
+  }>;
+  projectComments?: Array<{
+    id: string;
     projectSlug: string;
     projectTitle: string;
     authorLabel: string;
@@ -96,6 +105,18 @@ export function buildNotificationFeed(input: NotificationFeedInput): Notificatio
       title: `Comment from @${c.authorLabel} on "${c.projectTitle}"`,
       detail: snippet.length < c.body.trim().length ? `${snippet}…` : snippet,
       href: `${buildProposalDeepLink(c.projectSlug, c.solutionId)}`,
+      createdAt: c.createdAt.toISOString(),
+    });
+  }
+
+  for (const c of input.projectComments ?? []) {
+    const snippet = c.body.replace(/\s+/g, " ").trim().slice(0, 90);
+    items.push({
+      id: `discussion-${c.id}`,
+      kind: "PROJECT_COMMENT",
+      title: `Question from @${c.authorLabel} on "${c.projectTitle}"`,
+      detail: snippet.length < c.body.trim().length ? `${snippet}…` : snippet,
+      href: `/projects/${encodeURIComponent(c.projectSlug)}#discussion-${encodeURIComponent(c.id)}`,
       createdAt: c.createdAt.toISOString(),
     });
   }

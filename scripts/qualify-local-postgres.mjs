@@ -26,6 +26,7 @@ const requiredMigrations = [
   "20261221170000_pending_invitations",
   "20261221223000_recipient_lifecycle",
   "20261224120000_image_quarantine",
+  "20261228130000_project_comments",
 ];
 
 function launch(binary, args, cwd, onStderr) {

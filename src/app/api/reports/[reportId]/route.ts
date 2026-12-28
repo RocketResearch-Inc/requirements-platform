@@ -71,7 +71,10 @@ const prismaModerationRepo: Pick<AbuseReportRepository, "findById" | "applyModer
         } else if (report.targetType === "SOLUTION") {
           targetUserId = (await tx.solution.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ?? null;
         } else if (report.targetType === "COMMENT") {
-          targetUserId = (await tx.solutionComment.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ?? null;
+          targetUserId =
+            (await tx.solutionComment.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ??
+            (await tx.projectComment.findUnique({ where: { id: report.targetId }, select: { authorId: true } }))?.authorId ??
+            null;
         } else if (report.targetType === "IMAGE") {
           targetUserId = (await tx.projectImage.findUnique({ where: { id: report.targetId }, select: { uploadedById: true } }))?.uploadedById ?? null;
         } else if (report.targetType === "PLEDGE") {

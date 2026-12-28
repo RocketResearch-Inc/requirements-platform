@@ -12,6 +12,7 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "project-featured": { maxRequests: 15, windowMinutes: 10 },
   "image-upload": { maxRequests: 20, windowMinutes: 10 },
   "project-vote": { maxRequests: 60, windowMinutes: 10 },
+  "project-comment": { maxRequests: 40, windowMinutes: 10 },
   "solution-submit": { maxRequests: 20, windowMinutes: 10 },
   "solution-revise": { maxRequests: 30, windowMinutes: 10 },
   "solution-evaluate": { maxRequests: 30, windowMinutes: 10 },
