@@ -74,6 +74,54 @@ export async function GET() {
     },
   });
 
+  const projectComments = await db.projectComment.findMany({
+    where: {
+      hiddenAt: null,
+      authorId: { not: user.id },
+      project: {
+        OR: [
+          { authorId: user.id },
+          {
+            AND: [
+              { projectComments: { some: { authorId: user.id, hiddenAt: null } } },
+              {
+                OR: [
+                  { visibility: "PUBLIC" },
+                  { acceptedSolution: { authorId: user.id } },
+                  {
+                    invites: {
+                      some: {
+                        revokedAt: null,
+                        AND: [
+                          {
+                            OR: [
+                              { invitedUserId: user.id },
+                              { email: { equals: normalizedEmail, mode: "insensitive" } },
+                            ],
+                          },
+                          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 10,
+    select: {
+      id: true,
+      body: true,
+      createdAt: true,
+      author: { select: { username: true, name: true } },
+      project: { select: { slug: true, title: true } },
+    },
+  });
+
   const privateInvites = await db.projectInvite.findMany({
     where: {
       createdById: { not: user.id },
@@ -119,6 +167,14 @@ export async function GET() {
       solutionId: c.solutionId,
       projectSlug: c.solution.project.slug,
       projectTitle: c.solution.project.title,
+      authorLabel: c.author.username ?? c.author.name ?? "member",
+      body: c.body,
+      createdAt: c.createdAt,
+    })),
+    projectComments: projectComments.map((c) => ({
+      id: c.id,
+      projectSlug: c.project.slug,
+      projectTitle: c.project.title,
       authorLabel: c.author.username ?? c.author.name ?? "member",
       body: c.body,
       createdAt: c.createdAt,

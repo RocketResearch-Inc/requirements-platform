@@ -69,12 +69,28 @@ const prismaAbuseReportRepo: Pick<
         : (await db.solutionComment.findUnique({
             where: { id: targetId }, select: { solution: { select } },
           }))?.solution;
-      return solution
-        ? { targetExists: true, project: {
+      if (solution) {
+        return {
+          targetExists: true,
+          project: {
             ...toPolicyContext(solution.project),
             solution: { authorId: solution.authorId, status: solution.status },
-          } }
-        : { targetExists: false, project: null };
+          },
+        };
+      }
+      if (targetType === "COMMENT") {
+        const projectComment = await db.projectComment.findUnique({
+          where: { id: targetId },
+          select: { hiddenAt: true, project: { select: PROJECT_POLICY_SELECT } },
+        });
+        if (projectComment && !projectComment.hiddenAt) {
+          return {
+            targetExists: true,
+            project: toPolicyContext(projectComment.project),
+          };
+        }
+      }
+      return { targetExists: false, project: null };
     }
     if (targetType === "IMAGE") {
       const image = await db.projectImage.findUnique({

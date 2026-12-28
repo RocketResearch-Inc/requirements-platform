@@ -174,6 +174,7 @@ model User {
   invitesReceived ProjectInvite[]   @relation("InviteRecipient")
   solutions       Solution[]        @relation("SolutionAuthor")
   solutionNotes   SolutionComment[]
+  projectComments ProjectComment[]
   payouts         Payout[]          @relation("PayoutRecipient")
   servicePledges  ServicePledge[]   @relation("PledgeDonor")
   uploadedImages  ProjectImage[]    @relation("ImageUploader")
@@ -272,6 +273,7 @@ model Project {
   bounty           Bounty?
   servicePledges   ServicePledge[]
   images           ProjectImage[]
+  projectComments  ProjectComment[]
   abuseReports     AbuseReport[]
 
   @@index([visibility, status, createdAt])
@@ -304,6 +306,21 @@ model ProjectVote {
 
   @@id([userId, projectId])
   @@index([projectId])
+}
+
+model ProjectComment {
+  id        String    @id @default(cuid())
+  projectId String
+  authorId  String
+  body      String    @db.Text
+  hiddenAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([authorId])
 }
 
 model PendingInviteRecipient {

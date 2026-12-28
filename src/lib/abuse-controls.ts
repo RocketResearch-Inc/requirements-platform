@@ -228,6 +228,7 @@ export type WriteRateLimitBucket =
   | "project-featured"
   | "image-upload"
   | "project-vote"
+  | "project-comment"
   | "solution-submit"
   | "solution-revise"
   | "solution-evaluate"
