@@ -1,3 +1,4 @@
+import { canAccessAiPilot } from "@/lib/ai/pilot";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -396,8 +397,8 @@ export default async function AccountPage({ searchParams }: {
         proAnnualPriceLabel={config.proAnnualPriceLabel}
         hasStripeCustomer={Boolean(billingAccount?.stripeCustomerId)}
         checkoutStatus={checkoutStatus}
-        aiSpecAssistEnabled={config.aiRequirePro && config.aiSpecAssistEnabled}
-        aiPixelArtEnabled={config.aiRequirePro && config.aiPixelArtEnabled}
+        aiSpecAssistEnabled={canAccessAiPilot(user) && config.aiRequirePro && config.aiSpecAssistEnabled}
+        aiPixelArtEnabled={canAccessAiPilot(user) && config.aiRequirePro && config.aiPixelArtEnabled}
         aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}
         aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
       />

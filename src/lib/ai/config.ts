@@ -75,7 +75,7 @@ const VALID_IMAGE_PROVIDERS = new Set<AiImageProvider>([
 const DEFAULT_SPEC_MODELS: Record<AiSpecProvider, string> = {
   openai: "gpt-4.1-mini",
   "azure-openai": "gpt-4.1-mini",
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-3.5-flash-lite",
   anthropic: "claude-sonnet-4-5",
   "openai-compatible": "gpt-4.1-mini",
   mock: "mock-spec-v1",
@@ -84,7 +84,7 @@ const DEFAULT_SPEC_MODELS: Record<AiSpecProvider, string> = {
 const DEFAULT_IMAGE_MODELS: Record<AiImageProvider, string> = {
   openai: "gpt-image-1",
   "azure-openai": "gpt-image-1",
-  gemini: "gemini-2.5-flash-image",
+  gemini: "gemini-3.1-flash-lite-image",
   "openai-compatible": "gpt-image-1",
   "pixel-grid": "pixel-grid-16x16",
   mock: "mock-pixel-art-v1",
@@ -197,8 +197,9 @@ export function loadAiAssistConfig(
 
   const requestedSpec = !allowReadOnlyPreview && parseOptInBoolean(env.AI_SPEC_ASSIST_ENABLED);
   const requestedImage = !allowReadOnlyPreview && parseOptInBoolean(env.AI_PIXEL_ART_ENABLED);
-  const allowPrivateProjects = !allowReadOnlyPreview && parseOptInBoolean(env.AI_ALLOW_PRIVATE_PROJECTS);
-  const requirePro = parseDefaultTrueBoolean(env.AI_REQUIRE_PRO);
+  const pilot = env.AI_PILOT_EMAIL !== undefined || (env.RENDER === "true" && env.PLATFORM_MODE === "hosted");
+  const allowPrivateProjects = !pilot && !allowReadOnlyPreview && parseOptInBoolean(env.AI_ALLOW_PRIVATE_PROJECTS);
+  const requirePro = pilot || parseDefaultTrueBoolean(env.AI_REQUIRE_PRO);
   const specMonthlyLimit = parseMonthlyQuota(env.AI_SPEC_MONTHLY_LIMIT, 12);
   const pixelArtMonthlyLimit = parseMonthlyQuota(env.AI_PIXEL_ART_MONTHLY_LIMIT, 2);
 

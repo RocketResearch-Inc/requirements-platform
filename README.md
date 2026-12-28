@@ -107,3 +107,11 @@ Successful generations count even when discarded.
   account reservation. A process crash or unavailable database may leave a reservation until expiry.
   These request counts cannot enforce a dollar budget. Set independent provider spending controls
   and verify pricing before enabling. Limit checks require the shared counter and AUTH_SECRET in production.
+
+For a single-account pilot, set AI_PILOT_EMAIL in server secrets to one verified Pro account.
+This always disables generation on drafts marked private and forces active Pro checks.
+An empty value denies all accounts. Hosted mode on Render also denies all accounts if the
+address is missing. Never place the address or model credentials in public client variables.
+When using free Gemini, restrict use to non-sensitive examples without personal information.
+Prompts and responses may be reviewed and used for training. Check applicable region and age
+restrictions before enabling. The text-based pixel grid uses the same text adapter as specs.

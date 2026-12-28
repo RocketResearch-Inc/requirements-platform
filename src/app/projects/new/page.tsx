@@ -1,3 +1,4 @@
+import { canAccessAiPilot } from "@/lib/ai/pilot";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
@@ -23,7 +24,8 @@ export default async function NewProjectPage() {
     redirect("/signin?returnTo=/projects/new");
   }
 
-  const showAi = !config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock";
+  const showAi = canAccessAiPilot(user) &&
+    (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
   const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
 
   return (

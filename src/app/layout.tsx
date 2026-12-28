@@ -1,3 +1,4 @@
+import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { site } from "@/lib/site";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -24,7 +25,8 @@ export function generateMetadata(): Metadata {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
-  const showAi = !config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock";
+  const showAi = canAccessAiPilot(user) &&
+    (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
   const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
   const showSyntheticDemoBanner =
     config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");

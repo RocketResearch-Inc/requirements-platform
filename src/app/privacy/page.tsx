@@ -33,6 +33,9 @@ export default function PrivacyPolicyPage() {
           <p>These requests happen only when you choose generation, even before publication. {config.aiAllowPrivateProjects
             ? "This also applies to private drafts."
             : "Generation is blocked for drafts marked private."} Keep sensitive information out. Provider retention and training policies may vary. Verify generated claims and usage rights before sharing.</p>
+          {(config.aiSpecProcessor === "Google Gemini Developer API" || config.aiArtProcessor === "Google Gemini Developer API") && (
+            <p>Google may have human reviewers inspect prompts and responses and use them for model training on its free tier. Do not include personal, confidential or sensitive information. <a className="underline" href="https://ai.google.dev/gemini-api/docs/terms#data-use-unpaid">Google’s data use terms</a></p>
+          )}
           <p>Production AI limits use database request times and hashed identifiers. The account allowance covers a rolling 30 days. Expired counters are cleared on the next check for that action.</p>
         </section>
       )}

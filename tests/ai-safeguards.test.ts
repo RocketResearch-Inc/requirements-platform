@@ -126,3 +126,49 @@ it("rotation keeps deployment counters stable and account identifiers keyed", as
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[2], keys[3]);
 });
+
+import { canAccessAiPilot } from "../src/lib/ai/pilot.ts";
+import { readFileSync } from "node:fs";
+
+it("restricts both APIs and all composer surfaces to one verified active Pro under the hosted pilot", () => {
+  const hosted = { PLATFORM_MODE:"hosted", RENDER:"true" };
+  const pilot = { ...hosted, AI_PILOT_EMAIL: user.email.toUpperCase() };
+  assert.ok(canAccessAiPilot(user, pilot));
+  assert.ok(canAccessAiPilot(null, {}));
+  assert.equal(canAccessAiPilot(user, hosted), false);
+  for (const v of ["", " ", "*", user.email + ",other@example.invalid", "unrelated@example.invalid"]) {
+    assert.equal(canAccessAiPilot(user, {AI_PILOT_EMAIL:v}), false);
+  }
+  for (const other of [null, { ...user, emailVerified:null }, { ...user, accountTier:"FREE" as const },
+    { ...user, hasActiveProSubscription:false }, { ...user,email:"other@example.invalid",role:"ADMIN" as const }]) {
+    assert.equal(canAccessAiPilot(other, pilot), false);
+  }
+  const cfg = loadAiAssistConfig({ ...pilot, ...enabled, AI_ALLOW_PRIVATE_PROJECTS:"true",AI_REQUIRE_PRO:"false" });
+  assert.ok(cfg.requirePro && !cfg.allowPrivateProjects);
+  assert.ok(!JSON.stringify(loadConfig(pilot)).includes(user.email.toUpperCase()));
+  for (const path of ["expand-spec","pixel-art"]) {
+    const route = readFileSync(new URL("../src/app/api/ai/"+path+"/route.ts",import.meta.url),"utf8");
+    assert.match(route,/if \(!canAccessAiPilot\(user\)\)/);
+    assert.ok(route.indexOf("!canAccessAiPilot(user)") < route.indexOf("await enforceWriteRateLimit"));
+  }
+  for (const page of ["account/page","projects/new/page","layout"]) {
+    assert.match(readFileSync(new URL("../src/app/"+page+".tsx",import.meta.url),"utf8"),/canAccessAiPilot\(user\)/);
+  }
+});
+
+it("uses the Gemini text endpoint for both opt-ins, with no paid image call or internal thoughts", async () => {
+  const cfg = loadAiAssistConfig({ ...enabled, AI_SPEC_PROVIDER:"gemini", AI_SPEC_API_KEY:"fixture",
+    AI_IMAGE_PROVIDER:"pixel-grid",AI_PILOT_EMAIL:user.email });
+  const calls: string[] = [];
+  const adapter = createAiProviderAdapter(async (url,init) => {
+    calls.push(String(url));
+    assert.equal(String(url),"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
+    const body=JSON.parse(String(init?.body));
+    assert.deepEqual(body.generationConfig,{ maxOutputTokens:1800,responseMimeType:"application/json" });
+    const grid = { palette: { ".":"#234567", a:"#abcdef" }, rows:Array(16).fill("..aa............"), altText:"Demo grid image" };
+    return Response.json({ candidates:[{content:{parts:[{thought:true,text:"untrusted thought"},{text:JSON.stringify(calls.length===1?spec:grid)}]}}] });
+  });
+  assert.equal((await adapter.expandSpec({prompt:"Test draft"},cfg)).title,spec.title);
+  assert.equal((await adapter.generatePixelArt({title:"Test",description:"Test draft"},cfg)).mimeType,"image/png");
+  assert.equal(calls.length,2);
+});

@@ -314,7 +314,6 @@ async function invokeTextModel(params: {
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           generationConfig: {
-            temperature: 0.3,
             maxOutputTokens: 1800,
             responseMimeType: "application/json",
           },
@@ -323,8 +322,8 @@ async function invokeTextModel(params: {
       config.timeoutMs,
       fetchImpl,
     );
-    const candidates = data.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
-    const text = candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const candidates = data.candidates as Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }> | undefined;
+    const text = candidates?.[0]?.content?.parts?.filter(p => !p.thought).map((p) => p.text ?? "").join("") ?? "";
     if (!text.trim()) {
       throw new Error("Gemini returned empty text content.");
     }

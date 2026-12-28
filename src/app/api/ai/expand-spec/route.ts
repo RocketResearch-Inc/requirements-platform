@@ -1,3 +1,4 @@
+import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { NextResponse } from "next/server";
 import { loadAiAssistConfig } from "@/lib/ai/config";
 import { expandProjectSpecDraft } from "@/lib/ai/service";
@@ -37,6 +38,9 @@ export async function POST(request: Request) {
     );
   }
 
+  if (!canAccessAiPilot(user)) {
+    return NextResponse.json({ error: "Generation is unavailable for this account." }, { status: 403, headers: NO_STORE_HEADERS });
+  }
   const rateLimited = await enforceWriteRateLimit({
     bucket: "ai-spec-assist",
     request,

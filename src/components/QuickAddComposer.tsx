@@ -886,7 +886,7 @@ export function QuickAddComposer({
               </button>
             )}
           </div>
-          <p className="text-xs">Expand sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {aiSpecProcessor}. Keep sensitive data out. AI can invent or miss requirements. Verify accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.</p>
+          <p className="text-xs">Expand sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {aiSpecProcessor}. {aiSpecProcessor === "Google Gemini Developer API" ? "Google may review inputs and outputs and use them for training. Use only non-sensitive examples without personal or confidential data." : "Keep sensitive data out."} AI can invent or miss requirements. Verify accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.</p>
           {proposal && (
             <section aria-label="Suggested additions" className="space-y-2 rounded-lg border p-3 text-sm">
               {proposal.key !== currentKey
@@ -1214,7 +1214,7 @@ export function QuickAddComposer({
                       <button type="button" className="underline" onClick={() => setArt(null)}>Discard illustration</button>
                     </section>
                   )}
-                  <p className="text-xs">Generate sends the title, first 600 context characters and style hint to {aiArtProcessor}. Avoid sensitive data. Art can misrepresent the project. Check accuracy and rights before publishing. Successful requests count even if discarded, subject to shared daily limits.</p>
+                  <p className="text-xs">Generate sends the title, first 600 context characters and style hint to {aiArtProcessor}. {aiArtProcessor === "Google Gemini Developer API" ? "Google may review inputs and outputs and use them for training. Use only non-sensitive examples without personal or confidential data." : "Avoid sensitive data."} Art can misrepresent the project. Check accuracy and rights before publishing. Successful requests count even if discarded, subject to shared daily limits.</p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       id="ai-pixel-art-hint"
