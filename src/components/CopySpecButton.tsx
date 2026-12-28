@@ -1,14 +1,23 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Download } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, FileJson } from "lucide-react";
 
 interface CopySpecButtonProps {
   markdown: string;
+  specJson?: string;
   filenameSlug: string;
+  isPublic?: boolean;
+  alignmentTool?: { name: string; url: string } | null;
 }
 
-export function CopySpecButton({ markdown, filenameSlug }: CopySpecButtonProps) {
+export function CopySpecButton({
+  markdown,
+  specJson,
+  filenameSlug,
+  isPublic = false,
+  alignmentTool = null,
+}: CopySpecButtonProps) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,14 +44,14 @@ export function CopySpecButton({ markdown, filenameSlug }: CopySpecButtonProps) 
     }
   }
 
-  function handleDownload() {
+  function downloadText(content: string, extension: string, mimeType: string) {
     setError(null);
     const safeName = filenameSlug.replace(/[^a-z0-9-]/gi, "-").replace(/-+/g, "-").slice(0, 80) || "spec";
-    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${safeName}.md`;
+    link.download = `${safeName}${extension}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -50,7 +59,7 @@ export function CopySpecButton({ markdown, filenameSlug }: CopySpecButtonProps) 
   }
 
   return (
-    <div className="inline-flex items-center gap-1">
+    <div className="inline-flex flex-wrap items-center gap-1">
       <button
         type="button"
         onClick={handleCopy}
@@ -66,13 +75,36 @@ export function CopySpecButton({ markdown, filenameSlug }: CopySpecButtonProps) 
       </button>
       <button
         type="button"
-        onClick={handleDownload}
+        onClick={() => downloadText(markdown, ".md", "text/markdown;charset=utf-8")}
         aria-label="Download spec as Markdown file"
         title="Download spec as .md"
         className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 transition hover:border-sky-400/50 hover:text-sky-200"
       >
         <Download size={14} aria-hidden="true" />
       </button>
+      {specJson && (
+        <button
+          type="button"
+          onClick={() => downloadText(specJson, ".spec.json", "application/json;charset=utf-8")}
+          aria-label="Download portable spec JSON"
+          title="Download portable spec JSON (REQ-1, REQ-2, ...)"
+          className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 transition hover:border-sky-400/50 hover:text-sky-200"
+        >
+          <FileJson size={14} aria-hidden="true" />
+        </button>
+      )}
+      {isPublic && alignmentTool && (
+        <a
+          href={alignmentTool.url}
+          target="_blank"
+          rel="noreferrer"
+          title={`Optional: track implementation drift against this spec using ${alignmentTool.name}`}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-medium text-slate-300 transition hover:border-sky-400/50 hover:text-sky-200"
+        >
+          <span>{alignmentTool.name}</span>
+          <ExternalLink size={12} aria-hidden="true" />
+        </a>
+      )}
       <span className="sr-only" role="status" aria-live="polite">
         {copied ? "Copied project spec as Markdown for AI agent." : error ?? ""}
       </span>
