@@ -6,6 +6,7 @@ import { isBetaTermsApproved } from "./beta-terms.ts";
  */
 
 import { parseTrustedProxyMode, type TrustedProxyMode } from "./abuse-controls.ts";
+import { loadAiAssistConfig } from "./ai/config.ts";
 
 export type PlatformMode = "hosted" | "self-hosted";
 export type BillingMode = "disabled" | "mock" | "stripe";
@@ -50,6 +51,12 @@ export interface PlatformConfig {
   allowReadOnlyPreview: boolean;
   /** Proxy trust boundary for client IP extraction (`none` | `cloudflare` | `reverse-proxy`). */
   trustedProxyMode: TrustedProxyMode;
+  /** Opt-in deploy-configurable AI spec expansion (defaults to false). */
+  aiSpecAssistEnabled: boolean;
+  /** Opt-in deploy-configurable AI 8-bit pixel-art generation (defaults to false). */
+  aiPixelArtEnabled: boolean;
+  /** Explicit opt-in allowing AI assist on PRIVATE projects (defaults to false; only enable on zero-training tiers). */
+  aiAllowPrivateProjects: boolean;
 }
 
 export function validOriginKey(value?: string): value is string {
@@ -535,6 +542,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     hasTransactionalMailer(env);
 
   const trustedProxyMode = parseTrustedProxyMode(env.TRUSTED_PROXY_MODE);
+  const aiAssist = loadAiAssistConfig(env, { allowReadOnlyPreview });
 
   const isRenderRuntime = Boolean(env.RENDER?.trim() || env.RENDER_SERVICE_ID?.trim());
   const allowRenderPreviewFallback = allowReadOnlyPreview && isRenderRuntime;
@@ -569,6 +577,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     imageUploadsEnabled,
     allowReadOnlyPreview,
     trustedProxyMode,
+    aiSpecAssistEnabled: aiAssist.specAssistEnabled,
+    aiPixelArtEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled,
+    aiAllowPrivateProjects: aiAssist.allowPrivateProjects,
   };
 }
 

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { RotateCcw, Sparkles } from "lucide-react";
 import {
   formatComposerBountyHint,
   formatComposerBountyLabel,
@@ -35,6 +36,9 @@ interface QuickAddComposerProps {
   uploadsEnabled: boolean;
   draftStorageEnabled: boolean;
   isMockBilling?: boolean;
+  aiSpecAssistEnabled?: boolean;
+  aiPixelArtEnabled?: boolean;
+  aiAllowPrivateProjects?: boolean;
   inModal?: boolean;
   onPublished?: () => void;
 }
@@ -53,6 +57,15 @@ interface StagedImageDraft {
   file: File;
   previewUrl: string;
   altText: string;
+  pixelated?: boolean;
+}
+
+interface ComposerUndoSnapshot {
+  title: string;
+  description: string;
+  deliverable: string;
+  tagsText: string;
+  requirements: RequirementDraftInput[];
 }
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -66,6 +79,9 @@ export function QuickAddComposer({
   uploadsEnabled,
   draftStorageEnabled,
   isMockBilling = false,
+  aiSpecAssistEnabled = false,
+  aiPixelArtEnabled = false,
+  aiAllowPrivateProjects = false,
   inModal = false,
   onPublished,
 }: QuickAddComposerProps) {
@@ -87,6 +103,12 @@ export function QuickAddComposer({
   const [newReqTitle, setNewReqTitle] = useState("");
   const [stagedImages, setStagedImages] = useState<StagedImageDraft[]>([]);
   const [stagedImageError, setStagedImageError] = useState<string | null>(null);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiExpanding, setAiExpanding] = useState(false);
+  const [aiExpandError, setAiExpandError] = useState<string | null>(null);
+  const [aiUndoSnapshot, setAiUndoSnapshot] = useState<ComposerUndoSnapshot | null>(null);
+  const [pixelArtStyleHint, setPixelArtStyleHint] = useState("");
+  const [generatingPixelArt, setGeneratingPixelArt] = useState(false);
   const [restoredDraft, setRestoredDraft] = useState(false);
   const [bountyResetNotice, setBountyResetNotice] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
@@ -171,8 +193,167 @@ export function QuickAddComposer({
       return [];
     });
     setStagedImageError(null);
+    setAiPrompt("");
+    setAiExpandError(null);
+    setAiUndoSnapshot(null);
+    setPixelArtStyleHint("");
     setFieldErrors({});
     setError(null);
+  }
+
+  const aiBlockedForPrivate = visibility === "PRIVATE" && !aiAllowPrivateProjects;
+
+  async function handleExpandWithAi() {
+    setAiExpandError(null);
+    if (aiBlockedForPrivate) {
+      setAiExpandError("AI spec expansion is disabled for Private projects on this deployment.");
+      return;
+    }
+    const seedPrompt = aiPrompt.trim();
+    const hasSeed =
+      seedPrompt.length >= 6 ||
+      title.trim().length >= 4 ||
+      description.trim().length >= 10 ||
+      requirements.length > 0;
+    if (!hasSeed) {
+      setAiExpandError("Enter a short idea, rough bulleted list, or title/description first (6+ chars).");
+      return;
+    }
+
+    setAiExpanding(true);
+    try {
+      const res = await fetch("/api/ai/expand-spec", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: seedPrompt,
+          title: title.trim() || undefined,
+          description: description.trim() || undefined,
+          deliverable: deliverable.trim() || undefined,
+          tags: parseTagsInput(tagsText),
+          requirements,
+          visibility,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        draft?: {
+          title: string;
+          description: string;
+          deliverable: string;
+          tags: string[];
+          requirements: RequirementDraftInput[];
+        };
+        error?: string;
+      } | null;
+
+      if (!res.ok || !json?.draft) {
+        setAiExpandError(json?.error ?? "Could not expand spec right now.");
+        return;
+      }
+
+      setAiUndoSnapshot({
+        title,
+        description,
+        deliverable,
+        tagsText,
+        requirements,
+      });
+      setTitle(json.draft.title);
+      setDescription(json.draft.description);
+      setDeliverable(json.draft.deliverable);
+      setTagsText(json.draft.tags.join(", "));
+      setRequirements(json.draft.requirements);
+      setFieldErrors({});
+      setError(null);
+      setLiveAnnouncement("Expanded specification with AI. Review and edit any field before publishing.");
+    } catch {
+      setAiExpandError("Network error while calling AI spec assistant.");
+    } finally {
+      setAiExpanding(false);
+    }
+  }
+
+  function handleUndoAiExpand() {
+    if (!aiUndoSnapshot) return;
+    setTitle(aiUndoSnapshot.title);
+    setDescription(aiUndoSnapshot.description);
+    setDeliverable(aiUndoSnapshot.deliverable);
+    setTagsText(aiUndoSnapshot.tagsText);
+    setRequirements(aiUndoSnapshot.requirements);
+    setAiUndoSnapshot(null);
+    setLiveAnnouncement("Restored your previous draft before AI expansion.");
+  }
+
+  async function handleGeneratePixelArt() {
+    setStagedImageError(null);
+    if (aiBlockedForPrivate) {
+      setStagedImageError("AI 8-bit art generation is disabled for Private projects on this deployment.");
+      return;
+    }
+    if (stagedImages.length >= MAX_STAGED_IMAGES) {
+      setStagedImageError(`You can attach up to ${MAX_STAGED_IMAGES} images per project.`);
+      return;
+    }
+    if (title.trim().length < 3 && description.trim().length < 10) {
+      setStagedImageError("Add a project title or description first so we know what 8-bit art to draw.");
+      return;
+    }
+
+    setGeneratingPixelArt(true);
+    try {
+      const res = await fetch("/api/ai/pixel-art", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: title.trim(),
+          description: description.trim(),
+          styleHint: pixelArtStyleHint.trim() || undefined,
+          visibility,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        image?: {
+          dataUrl: string;
+          mimeType: string;
+          byteSize: number;
+          filename: string;
+          altText: string;
+        };
+        error?: string;
+      } | null;
+
+      if (!res.ok || !json?.image) {
+        setStagedImageError(json?.error ?? "Could not generate 8-bit art right now.");
+        return;
+      }
+
+      const commaIdx = json.image.dataUrl.indexOf(",");
+      if (commaIdx < 0) {
+        setStagedImageError("Received malformed 8-bit image data.");
+        return;
+      }
+      const binaryStr = atob(json.image.dataUrl.slice(commaIdx + 1));
+      const bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      const file = new File([bytes], json.image.filename, { type: json.image.mimeType });
+      setStagedImages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+          altText: json.image!.altText,
+          pixelated: true,
+        },
+      ]);
+      setLiveAnnouncement("Generated 8-bit pixel art and staged it for upload.");
+    } catch {
+      setStagedImageError("Network error while generating 8-bit art.");
+    } finally {
+      setGeneratingPixelArt(false);
+    }
   }
 
   function handleStageImageFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -618,6 +799,64 @@ export function QuickAddComposer({
         </div>
       )}
 
+      {aiSpecAssistEnabled && isAuthenticated && (
+        <section
+          aria-label="AI Spec Assistant"
+          className="mb-4 space-y-2.5 rounded-xl border border-sky-400/30 bg-sky-400/5 p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
+              <Sparkles size={14} aria-hidden="true" />
+              <span>AI Spec Assistant (Optional)</span>
+            </div>
+            {aiUndoSnapshot && (
+              <button
+                type="button"
+                onClick={handleUndoAiExpand}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-slate-200 hover:border-sky-400/50"
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                Undo AI Fill
+              </button>
+            )}
+          </div>
+          <label htmlFor="ai-spec-prompt" className="block text-[11px] text-slate-400">
+            Paste a short description or bulleted list — or leave blank to expand what you already typed below.
+          </label>
+          <textarea
+            id="ai-spec-prompt"
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            rows={2}
+            maxLength={2500}
+            disabled={aiExpanding || aiBlockedForPrivate}
+            placeholder="e.g. CLI tool to sync Obsidian notes to Notion:\n- two-way markdown sync\n- conflict preview\n- dry-run mode"
+            className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none disabled:opacity-50"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-400">
+              {aiBlockedForPrivate
+                ? "Disabled while Visibility is Private on this deployment."
+                : "Opt-in: nothing is sent until you click Expand."}
+            </span>
+            <button
+              type="button"
+              onClick={handleExpandWithAi}
+              disabled={aiExpanding || aiBlockedForPrivate}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/70 disabled:opacity-50"
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span>{aiExpanding ? "Expanding spec..." : "Expand into Full Spec"}</span>
+            </button>
+          </div>
+          {aiExpandError && (
+            <p role="alert" className="text-xs text-rose-300">
+              {aiExpandError}
+            </p>
+          )}
+        </section>
+      )}
+
       <div className="space-y-4">
         <div>
           <label htmlFor="req-title" className="mb-1 flex items-center justify-between text-xs font-semibold text-slate-300">
@@ -866,6 +1105,29 @@ export function QuickAddComposer({
                 disabled={stagedImages.length >= MAX_STAGED_IMAGES}
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-200"
               />
+              {aiPixelArtEnabled && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    id="ai-pixel-art-hint"
+                    type="text"
+                    value={pixelArtStyleHint}
+                    onChange={(e) => setPixelArtStyleHint(e.target.value)}
+                    maxLength={160}
+                    disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
+                    placeholder="Optional 8-bit style hint (e.g. retro terminal, neon cyan)..."
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGeneratePixelArt}
+                    disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400/70 disabled:opacity-50"
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{generatingPixelArt ? "Drawing 8-bit art..." : "Generate 8-Bit Art"}</span>
+                  </button>
+                </div>
+              )}
               {stagedImageError && (
                 <p role="alert" className="text-xs text-rose-300">
                   {stagedImageError}
@@ -881,7 +1143,7 @@ export function QuickAddComposer({
                       <img
                         src={img.previewUrl}
                         alt={img.altText || "Staged project image"}
-                        className="h-12 w-16 shrink-0 rounded object-cover"
+                        className={`h-12 w-16 shrink-0 rounded object-cover ${img.pixelated ? "[image-rendering:pixelated]" : ""}`}
                       />
                       <input
                         type="text"
