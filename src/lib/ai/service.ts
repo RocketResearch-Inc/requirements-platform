@@ -26,6 +26,46 @@ export interface AiQuotaSnapshot {
   remaining: number;
   limit: number;
   windowDays: number;
+  resetAt?: string;
+}
+
+export interface AiDiagnosticEvent {
+  event: "ai.generation";
+  action: "expand-spec" | "pixel-art";
+  mode?: "project" | "avatar";
+  provider: string;
+  model: string;
+  statusCode: number;
+  outcome: "ok" | "quota_denied" | "validation_failed" | "provider_error" | "refund_failed";
+  latencyMs: number;
+  errorCode?: string;
+  quotaRemaining?: number;
+  quotaLimit?: number;
+  refunded?: boolean;
+}
+
+function classifyAiErrorCode(err: unknown): string {
+  const msg = err instanceof Error ? err.message : "";
+  if (/HTTP (\d{3})/.test(msg)) return `provider_http_${msg.match(/HTTP (\d{3})/)![1]}`;
+  if (/timeout|abort/i.test(msg)) return "provider_timeout";
+  if (/Malformed pixel art grid/i.test(msg)) return "invalid_pixel_grid";
+  if (/blank|insufficient visual detail/i.test(msg)) return "blank_pixel_grid";
+  if (/does not match the selected palette/i.test(msg)) return "palette_mismatch";
+  if (/Invalid AI response|JSON/i.test(msg)) return "invalid_json";
+  if (/Incomplete AI proposal|Empty AI proposal|Unknown priority/i.test(msg)) return "invalid_spec_payload";
+  if (/Invalid generated avatar/i.test(msg)) return "invalid_avatar_png";
+  if (/Invalid image encoding/i.test(msg)) return "invalid_image_encoding";
+  return "generation_error";
+}
+
+function emitAiDiagnostic(entry: AiDiagnosticEvent) {
+  // Structured non-PII diagnostic log: never includes prompts, titles, profile text, emails, or image bytes.
+  const line = JSON.stringify(entry);
+  if (entry.outcome === "ok") {
+    console.info(line);
+  } else {
+    console.warn(line);
+  }
 }
 
 export type ConsumeAiQuota = () => Promise<
@@ -183,9 +223,22 @@ export async function expandProjectSpecDraft(params: {
 
   let quota: AiQuotaSnapshot | undefined;
   let release: (() => Promise<void>) | undefined;
+  const startedAt = Date.now();
+  const providerName = aiConfig.specProvider ?? "none";
   if (consumeQuota) {
     const quotaRes = await consumeQuota();
     if (!quotaRes.ok) {
+      emitAiDiagnostic({
+        event: "ai.generation",
+        action: "expand-spec",
+        provider: providerName,
+        model: aiConfig.specModel,
+        statusCode: quotaRes.statusCode,
+        outcome: "quota_denied",
+        latencyMs: Date.now() - startedAt,
+        quotaRemaining: quotaRes.quota?.remaining,
+        quotaLimit: quotaRes.quota?.limit,
+      });
       return {
         ok: false,
         statusCode: quotaRes.statusCode,
@@ -208,13 +261,50 @@ export async function expandProjectSpecDraft(params: {
 
   try {
     const draft = await adapter.expandSpec(specInput, aiConfig);
+    emitAiDiagnostic({
+      event: "ai.generation",
+      action: "expand-spec",
+      provider: providerName,
+      model: aiConfig.specModel,
+      statusCode: 200,
+      outcome: "ok",
+      latencyMs: Date.now() - startedAt,
+      quotaRemaining: quota?.remaining,
+      quotaLimit: quota?.limit,
+      refunded: false,
+    });
     return { ok: true, statusCode: 200, draft, quota };
-  } catch {
+  } catch (err) {
+    const errorCode = classifyAiErrorCode(err);
     try {
       await release?.();
     } catch {
+      emitAiDiagnostic({
+        event: "ai.generation",
+        action: "expand-spec",
+        provider: providerName,
+        model: aiConfig.specModel,
+        statusCode: 503,
+        outcome: "refund_failed",
+        latencyMs: Date.now() - startedAt,
+        errorCode,
+        refunded: false,
+      });
       return { ok: false, statusCode: 503, error: "Generation failed and the allowance could not be restored. Contact support." };
     }
+    emitAiDiagnostic({
+      event: "ai.generation",
+      action: "expand-spec",
+      provider: providerName,
+      model: aiConfig.specModel,
+      statusCode: 502,
+      outcome: errorCode.startsWith("invalid_") ? "validation_failed" : "provider_error",
+      latencyMs: Date.now() - startedAt,
+      errorCode,
+      quotaRemaining: quota ? Math.min(quota.limit, quota.remaining + 1) : undefined,
+      quotaLimit: quota?.limit,
+      refunded: Boolean(release),
+    });
     return {
       ok: false,
       statusCode: 502,
@@ -300,9 +390,29 @@ export async function generateProjectPixelArt(params: {
 
   let quota: AiQuotaSnapshot | undefined;
   let release: (() => Promise<void>) | undefined;
+  const startedAt = Date.now();
+  const effectiveProvider =
+    aiConfig.imageProvider === "pixel-grid"
+      ? `pixel-grid:${aiConfig.specProvider ?? "none"}`
+      : (aiConfig.imageProvider ?? "none");
+  const effectiveModel =
+    aiConfig.imageProvider === "pixel-grid" ? aiConfig.specModel : aiConfig.imageModel;
+
   if (consumeQuota) {
     const quotaRes = await consumeQuota();
     if (!quotaRes.ok) {
+      emitAiDiagnostic({
+        event: "ai.generation",
+        action: "pixel-art",
+        mode,
+        provider: effectiveProvider,
+        model: effectiveModel,
+        statusCode: quotaRes.statusCode,
+        outcome: "quota_denied",
+        latencyMs: Date.now() - startedAt,
+        quotaRemaining: quotaRes.quota?.remaining,
+        quotaLimit: quotaRes.quota?.limit,
+      });
       return {
         ok: false,
         statusCode: quotaRes.statusCode,
@@ -334,6 +444,20 @@ export async function generateProjectPixelArt(params: {
       .replace(/^-|-$/g, "")
       .slice(0, 32) || "project";
 
+    emitAiDiagnostic({
+      event: "ai.generation",
+      action: "pixel-art",
+      mode,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      statusCode: 200,
+      outcome: "ok",
+      latencyMs: Date.now() - startedAt,
+      quotaRemaining: quota?.remaining,
+      quotaLimit: quota?.limit,
+      refunded: false,
+    });
+
     return {
       ok: true,
       statusCode: 200,
@@ -346,12 +470,39 @@ export async function generateProjectPixelArt(params: {
       },
       quota,
     };
-  } catch {
+  } catch (err) {
+    const errorCode = classifyAiErrorCode(err);
     try {
       await release?.();
     } catch {
+      emitAiDiagnostic({
+        event: "ai.generation",
+        action: "pixel-art",
+        mode,
+        provider: effectiveProvider,
+        model: effectiveModel,
+        statusCode: 503,
+        outcome: "refund_failed",
+        latencyMs: Date.now() - startedAt,
+        errorCode,
+        refunded: false,
+      });
       return { ok: false, statusCode: 503, error: "Generation failed and the allowance could not be restored. Contact support." };
     }
+    emitAiDiagnostic({
+      event: "ai.generation",
+      action: "pixel-art",
+      mode,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      statusCode: 502,
+      outcome: errorCode.startsWith("provider_") ? "provider_error" : "validation_failed",
+      latencyMs: Date.now() - startedAt,
+      errorCode,
+      quotaRemaining: quota ? Math.min(quota.limit, quota.remaining + 1) : undefined,
+      quotaLimit: quota?.limit,
+      refunded: Boolean(release),
+    });
     return {
       ok: false,
       statusCode: 502,

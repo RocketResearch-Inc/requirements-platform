@@ -16,6 +16,12 @@ export interface PixelArtGridSpec {
   altText: string;
 }
 
+export interface ValidatePixelArtGridOptions {
+  fallbackAltText?: string;
+  /** Optional strict hex set (lowercase #rrggbb) enforced when the user chose a named palette. */
+  allowedPaletteColors?: ReadonlySet<string>;
+}
+
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const PNG_SIGNATURE = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -64,8 +70,14 @@ function parseHexRgb(hex: string): [number, number, number] {
 
 export function validatePixelArtGridSpec(
   raw: unknown,
-  fallbackAltText = "Retro 8-bit pixel art project illustration",
+  fallbackAltTextOrOptions: string | ValidatePixelArtGridOptions = "Retro 8-bit pixel art project illustration",
 ): { ok: true; spec: PixelArtGridSpec } | { ok: false; error: string } {
+  const options: ValidatePixelArtGridOptions =
+    typeof fallbackAltTextOrOptions === "string"
+      ? { fallbackAltText: fallbackAltTextOrOptions }
+      : fallbackAltTextOrOptions;
+  const fallbackAltText = options.fallbackAltText ?? "Retro 8-bit pixel art project illustration";
+
   if (!raw || typeof raw !== "object") {
     return { ok: false, error: "Pixel art response must be a JSON object." };
   }
@@ -76,16 +88,22 @@ export function validatePixelArtGridSpec(
   if (!rawPalette || typeof rawPalette !== "object" || Array.isArray(rawPalette)) {
     return { ok: false, error: "Pixel art palette must be a key-to-hex map." };
   }
-  if (!Array.isArray(rawRows) || rawRows.length < 8 || rawRows.length > 32) {
-    return { ok: false, error: "Pixel art rows must contain between 8 and 32 rows." };
+  if (!Array.isArray(rawRows) || rawRows.length < 16 || rawRows.length > 32) {
+    return { ok: false, error: "Pixel art rows must contain between 16 and 32 rows." };
   }
 
   const palette: Record<string, string> = {};
   for (const [key, val] of Object.entries(rawPalette as Record<string, unknown>)) {
-    if (key.length !== 1) continue;
-    if (typeof val !== "string" || !HEX_COLOR_RE.test(val.trim())) continue;
+    if (key.length !== 1 || /\s/.test(key)) {
+      return { ok: false, error: "Pixel art palette keys must be single non-whitespace characters." };
+    }
+    if (typeof val !== "string" || !HEX_COLOR_RE.test(val.trim())) {
+      return { ok: false, error: "Pixel art palette values must be valid #RRGGBB hex colors." };
+    }
     palette[key] = val.trim().toLowerCase();
-    if (Object.keys(palette).length >= 24) break;
+    if (Object.keys(palette).length > 24) {
+      return { ok: false, error: "Pixel art palette exceeds maximum of 24 colors." };
+    }
   }
 
   const paletteKeys = Object.keys(palette);
@@ -93,20 +111,56 @@ export function validatePixelArtGridSpec(
     return { ok: false, error: "Pixel art palette must contain at least 2 valid #RRGGBB hex colors." };
   }
   const bgKey = palette["."] ? "." : paletteKeys[0]!;
+  const bgHex = palette[bgKey]!;
 
+  // Strict grid validation: reject ragged widths, unknown keys, blank grids,
+  // or off-palette colors so broken provider outputs refund the user's quota.
   const size = rawRows.length;
   const rows: string[] = [];
-  for (const row of rawRows) {
+  const usedHexes = new Set<string>();
+  let nonBgPixels = 0;
+
+  for (let y = 0; y < size; y++) {
+    const row = rawRows[y];
     if (typeof row !== "string") {
       return { ok: false, error: "Every pixel art row must be a string." };
     }
     const trimmed = row.replace(/\s+/g, "");
-    let normalized = "";
-    for (let x = 0; x < size; x++) {
-      const ch = trimmed[x] ?? bgKey;
-      normalized += palette[ch] ? ch : bgKey;
+    if (trimmed.length !== size) {
+      return {
+        ok: false,
+        error: `Malformed pixel art grid: row ${y + 1} has width ${trimmed.length}, expected ${size}.`,
+      };
     }
-    rows.push(normalized);
+    for (let x = 0; x < size; x++) {
+      const ch = trimmed[x]!;
+      const hex = palette[ch];
+      if (!hex) {
+        return {
+          ok: false,
+          error: `Malformed pixel art grid: unknown palette key "${ch}" at row ${y + 1}, col ${x + 1}.`,
+        };
+      }
+      if (options.allowedPaletteColors && !options.allowedPaletteColors.has(hex)) {
+        return {
+          ok: false,
+          error: `Pixel art color ${hex} does not match the selected palette.`,
+        };
+      }
+      usedHexes.add(hex);
+      if (hex !== bgHex) {
+        nonBgPixels++;
+      }
+    }
+    rows.push(trimmed);
+  }
+
+  const totalPixels = size * size;
+  if (usedHexes.size < 2 || nonBgPixels / totalPixels < 0.05) {
+    return {
+      ok: false,
+      error: "Generated pixel art was blank or had insufficient visual detail.",
+    };
   }
 
   const rawAlt = typeof obj.altText === "string" ? sanitizeImageAltText(obj.altText) : "";
@@ -193,7 +247,7 @@ export function encodePixelArtPng(spec: PixelArtGridSpec, options?: { targetSize
 }
 
 /**
- * Deterministic 16x16 retro pixel-art emblem generator used by the mock provider
+ * Deterministic 32x32 retro pixel-art emblem generator used by the mock provider
  * and offline unit tests (never used in production unless mock is explicitly enabled
  * outside NODE_ENV=production).
  */
@@ -205,32 +259,34 @@ export function buildMockPixelArtGrid(seedText: string): PixelArtGridSpec {
   }
 
   const accentPalettes: ReadonlyArray<Record<string, string>> = [
-    { ".": "#0b1120", "b": "#1e293b", "a": "#38bdf8", "c": "#34d399", "h": "#f8fafc", "d": "#0f172a" },
-    { ".": "#120c24", "b": "#2e1065", "a": "#a78bfa", "c": "#f472b6", "h": "#fef08a", "d": "#1e1b4b" },
-    { ".": "#0c1914", "b": "#14532d", "a": "#34d399", "c": "#fbbf24", "h": "#ecfdf5", "d": "#052e16" },
-    { ".": "#1c120c", "b": "#431407", "a": "#fb923c", "c": "#38bdf8", "h": "#fff7ed", "d": "#29150c" },
+    { ".": "#0b1120", b: "#1e293b", a: "#38bdf8", c: "#34d399", h: "#f8fafc", d: "#0f172a" },
+    { ".": "#120c24", b: "#2e1065", a: "#a78bfa", c: "#f472b6", h: "#fef08a", d: "#1e1b4b" },
+    { ".": "#0c1914", b: "#14532d", a: "#34d399", c: "#fbbf24", h: "#ecfdf5", d: "#052e16" },
+    { ".": "#1c120c", b: "#431407", a: "#fb923c", c: "#38bdf8", h: "#fff7ed", d: "#29150c" },
   ];
   const palette = accentPalettes[hash % accentPalettes.length]!;
 
-  // Symmetrical 16x16 retro emblem framed in a crisp arcade tile.
+  // Symmetrical 32x32 retro emblem framed in a crisp arcade tile (16x16 motif doubled smoothly with bevel).
   const rows: string[] = [];
-  for (let y = 0; y < 16; y++) {
+  for (let y = 0; y < 32; y++) {
     let leftHalf = "";
-    for (let x = 0; x < 8; x++) {
-      if (y === 0 || y === 15 || x === 0) {
+    for (let x = 0; x < 16; x++) {
+      if (y <= 1 || y >= 30 || x <= 1) {
         leftHalf += ".";
-      } else if (y === 1 || y === 14 || x === 1) {
+      } else if (y <= 3 || y >= 28 || x <= 3) {
         leftHalf += "b";
-      } else if (y === 2 || y === 13 || x === 2) {
+      } else if (y <= 5 || y >= 26 || x <= 5) {
         leftHalf += "d";
       } else {
-        const bitIndex = ((y - 3) * 5 + (x - 3)) % 29;
-        const active = ((hash >>> bitIndex) & 1) === 1 || (x === 7 && (y === 6 || y === 7 || y === 8));
+        const bx = Math.floor((x - 6) / 2);
+        const by = Math.floor((y - 6) / 2);
+        const bitIndex = (by * 5 + bx) % 29;
+        const active = ((hash >>> bitIndex) & 1) === 1 || (bx === 4 && by >= 3 && by <= 6);
         if (!active) {
           leftHalf += "d";
-        } else if (y <= 5) {
+        } else if (y <= 11) {
           leftHalf += "h";
-        } else if ((x + y) % 2 === 0) {
+        } else if ((bx + by) % 2 === 0) {
           leftHalf += "a";
         } else {
           leftHalf += "c";
@@ -247,7 +303,7 @@ export function buildMockPixelArtGrid(seedText: string): PixelArtGridSpec {
     : "Retro 8-bit pixel art project emblem";
 
   return {
-    size: 16,
+    size: 32,
     palette,
     rows,
     altText,
