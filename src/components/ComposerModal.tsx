@@ -119,6 +119,7 @@ export function ComposerModalHost({
       }
     };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("popstate", handleClose);
     const frame = requestAnimationFrame(() => {
       const titleInput = document.querySelector<HTMLInputElement>(".composer-modal-body #req-title");
       if (titleInput) titleInput.focus();
@@ -128,6 +129,7 @@ export function ComposerModalHost({
       cancelAnimationFrame(frame);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("popstate", handleClose);
     };
   }, [open, handleClose]);
 
@@ -146,6 +148,13 @@ export function ComposerModalHost({
         role="dialog"
         aria-modal="true"
         aria-labelledby="composer-modal-title"
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          const anchor = (event.target as HTMLElement | null)?.closest?.("a[href]");
+          if (anchor && anchor.getAttribute("target") !== "_blank") {
+            handleClose();
+          }
+        }}
         className="composer-modal-panel relative my-auto w-full max-w-2xl overflow-hidden rounded-2xl border shadow-2xl"
       >
         <div className="composer-modal-ribbon" aria-hidden="true" />

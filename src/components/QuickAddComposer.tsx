@@ -89,8 +89,6 @@ export function QuickAddComposer({
   proAnnualPriceLabel = "$10/year",
   aiSpecAssistEnabled = false,
   aiPixelArtEnabled = false,
-  aiSpecProcessor,
-  aiArtProcessor,
   aiAllowPrivateProjects = false,
   aiRequirePro = true,
   aiSpecMonthlyLimit = 12,
@@ -904,14 +902,17 @@ export function QuickAddComposer({
             )}
           </div>
           <p className="text-[11px] leading-relaxed text-slate-400">
-            Sends your prompt and draft fields to {aiSpecProcessor}.{" "}
-            {aiSpecProcessor === "Google Gemini Developer API"
-              ? "On Google’s free tier, Google may review and train on inputs/outputs — omit personal, sensitive and confidential data."
-              : "Keep sensitive data out."}{" "}
-            AI can invent or miss requirements. Check accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.{" "}
-            <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
-              Privacy details
-            </Link>
+            Sends your prompt and draft fields to our configured AI provider. Omit personal, sensitive, or confidential
+            data. AI can invent or miss requirements — review for accuracy before publishing. Successful requests count
+            toward your rolling allowance even if discarded.{" "}
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sky-300 underline hover:text-sky-200"
+            >
+              Privacy details ↗
+            </a>
           </p>
           {proposal && (
             <section
@@ -1008,8 +1009,10 @@ export function QuickAddComposer({
               </div>
             </section>
           )}
-          <label htmlFor="ai-spec-prompt" className="block text-[11px] text-slate-400">
-            Paste a short description or bulleted list — or leave blank to expand what you already typed below.
+          <label htmlFor="ai-spec-prompt" className="block text-[11px] leading-relaxed text-slate-300">
+            Start from a short idea or bullet list — or leave this blank to build on the fields below. AI drafts a
+            suggested <strong className="font-semibold text-slate-100">title, Markdown description, checklist, deliverable, and tags</strong>{" "}
+            for you to review and edit before anything is posted.
           </label>
           <textarea
             id="ai-spec-prompt"
@@ -1018,14 +1021,14 @@ export function QuickAddComposer({
             rows={2}
             maxLength={2500}
             disabled={submitting || !!proposal || aiExpanding || aiBlockedForPrivate}
-            placeholder="e.g. CLI tool to sync Obsidian notes to Notion:\n- two-way markdown sync\n- conflict preview\n- dry-run mode"
+            placeholder="e.g. CLI tool to sync Obsidian notes to Notion — two-way markdown sync, conflict preview, dry-run mode"
             className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none disabled:opacity-50"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">
               {aiBlockedForPrivate
                 ? "Disabled while Visibility is Private on this deployment."
-                : "Opt-in: nothing is sent until you click Expand."}
+                : "Optional — fills empty fields below (with an option to replace your description) and never auto-publishes."}
             </span>
             <button
               type="button"
@@ -1034,7 +1037,13 @@ export function QuickAddComposer({
               className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/70 disabled:opacity-50"
             >
               <Sparkles size={13} aria-hidden="true" />
-              <span>{aiExpanding ? "Expanding spec..." : "Expand into Full Spec"}</span>
+              <span>
+                {aiExpanding
+                  ? "Drafting spec..."
+                  : title.trim() || description.trim() || requirements.length > 0
+                    ? "Expand Draft with AI"
+                    : "Draft Full Spec with AI"}
+              </span>
             </button>
           </div>
           {aiExpandError && (
@@ -1366,14 +1375,17 @@ export function QuickAddComposer({
                     </section>
                   )}
                   <p className="text-[11px] leading-relaxed text-slate-400">
-                    Sends your title, first 600 context chars, and style hint to {aiArtProcessor}.{" "}
-                    {aiArtProcessor === "Google Gemini Developer API"
-                      ? "On Google’s free tier, Google may review and train on inputs/outputs — omit personal, sensitive and confidential data."
-                      : "Avoid sensitive data."}{" "}
-                    Art can misrepresent your project. Check accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.{" "}
-                    <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
-                      Privacy details
-                    </Link>
+                    Sends your title, first 600 context characters, and style hint to our configured AI provider. Omit
+                    personal, sensitive, or confidential data, and review artwork before publishing. Successful
+                    requests count toward your rolling allowance even if discarded.{" "}
+                    <a
+                      href="/privacy"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-sky-300 underline hover:text-sky-200"
+                    >
+                      Privacy details ↗
+                    </a>
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input

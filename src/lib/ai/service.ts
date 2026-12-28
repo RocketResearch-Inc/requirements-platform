@@ -240,7 +240,9 @@ export async function generateProjectPixelArt(params: {
   if (!aiConfig.pixelArtEnabled) {
     return { ok: false, statusCode: 503, error: "AI 8-bit art generation is not enabled on this deployment." };
   }
-  if (!config.imageUploadsEnabled) {
+  const rawMode = rawBody && typeof rawBody === "object" ? (rawBody as Record<string, unknown>).mode : undefined;
+  const mode: "project" | "avatar" = rawMode === "avatar" ? "avatar" : "project";
+  if (mode === "project" && !config.imageUploadsEnabled) {
     return { ok: false, statusCode: 503, error: "Project image attachments are disabled on this deployment." };
   }
   if (aiConfig.requirePro && !isProMemberActive(user)) {
@@ -274,7 +276,10 @@ export async function generateProjectPixelArt(params: {
     return {
       ok: false,
       statusCode: 400,
-      error: "Add a project title (3+ chars) or description (10+ chars) so we know what 8-bit art to draw.",
+      error:
+        mode === "avatar"
+          ? "Enter a short avatar idea (3+ chars) so we know what 8-bit icon to draw."
+          : "Add a project title (3+ chars) or description (10+ chars) so we know what 8-bit art to draw.",
     };
   }
 
@@ -300,6 +305,7 @@ export async function generateProjectPixelArt(params: {
         title: title || description.slice(0, 80),
         description: description || title,
         styleHint: styleHint || undefined,
+        mode,
       },
       aiConfig,
     );

@@ -34,6 +34,7 @@ export interface PixelArtInput {
   title: string;
   description: string;
   styleHint?: string;
+  mode?: "project" | "avatar";
 }
 
 export interface GeneratedPixelArt {
@@ -178,6 +179,19 @@ export function buildSpecUserPrompt(input: SpecExpansionInput): string {
 }
 
 export function buildPixelArtPrompt(input: PixelArtInput): string {
+  if (input.mode === "avatar") {
+    const parts = [
+      "Create a crisp, charming retro 8-bit pixel art square profile avatar icon (16x16 pixel grid, vibrant limited 5-8 color palette, clean dark background, centered character/creature/emblem silhouette that reads clearly in a small circular avatar, zero text, zero letters, zero watermarks).",
+      `Avatar subject: ${input.title.trim()}`,
+    ];
+    if (input.description.trim() && input.description.trim() !== input.title.trim()) {
+      parts.push(`Details: ${input.description.trim().slice(0, 300)}`);
+    }
+    if (input.styleHint?.trim()) {
+      parts.push(`Color / style hint: ${input.styleHint.trim().slice(0, 120)}`);
+    }
+    return parts.join("\n");
+  }
   const parts = [
     "Create a crisp, charming retro 8-bit pixel art cover illustration (NES / Game Boy Color inspired, clean visible square pixel grid, vibrant limited 8-12 color palette, clean dark slate background, centered iconic subject, zero text, zero letters, zero watermarks).",
     `Project title: ${input.title.trim()}`,
@@ -471,15 +485,19 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
 
     async generatePixelArt(input, config) {
       if (!config.pixelArtEnabled) throw new Error("Art generation disabled");
-      const fallbackAlt = `Retro 8-bit pixel art illustration for ${sanitizeImageAltText(input.title)}`.slice(0, 180);
+      const isAvatar = input.mode === "avatar";
+      const targetSize = isAvatar ? 128 : 384;
+      const fallbackAlt = isAvatar
+        ? `Retro 8-bit pixel art avatar for ${sanitizeImageAltText(input.title)}`.slice(0, 180)
+        : `Retro 8-bit pixel art illustration for ${sanitizeImageAltText(input.title)}`.slice(0, 180);
 
       if (config.imageProvider === "mock") {
         const grid = buildMockPixelArtGrid(`${input.title} ${input.description} ${input.styleHint ?? ""}`);
-        const pngBytes = encodePixelArtPng(grid, { targetSize: 384 });
+        const pngBytes = encodePixelArtPng(grid, { targetSize });
         return validateGeneratedImageBytes(pngBytes, grid.altText);
       }
 
-      if (config.imageProvider === "pixel-grid") {
+      if (config.imageProvider === "pixel-grid" || (isAvatar && config.specAssistEnabled && config.specProvider && config.specProvider !== "mock")) {
         const rawText = await invokeTextModel({
           systemPrompt: PIXEL_GRID_SYSTEM_PROMPT,
           userPrompt: buildPixelArtPrompt(input),
@@ -491,7 +509,7 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
         if (!validated.ok) {
           throw new Error(validated.error);
         }
-        const pngBytes = encodePixelArtPng(validated.spec, { targetSize: 384 });
+        const pngBytes = encodePixelArtPng(validated.spec, { targetSize });
         return validateGeneratedImageBytes(pngBytes, validated.spec.altText);
       }
 

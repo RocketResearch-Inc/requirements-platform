@@ -1,5 +1,5 @@
 import { Compass, Cpu, Globe, Layers, Rocket, Shield, Sparkles, Terminal } from "lucide-react";
-import { parseAvatarPreset, type AvatarPresetId } from "@/lib/profile-service";
+import { isSafeAvatarPngDataUrl, parseAvatarPreset, type AvatarPresetId } from "@/lib/profile-service";
 
 interface UserAvatarProps {
   image?: string | null;
@@ -65,6 +65,17 @@ export function UserAvatar({ image, label, size = "sm", className = "" }: UserAv
       >
         <Icon size={dim.icon} strokeWidth={2.2} />
       </span>
+    );
+  }
+
+  if (isSafeAvatarPngDataUrl(image)) {
+    return (
+      <img
+        src={image}
+        alt=""
+        aria-hidden="true"
+        className={`user-avatar inline-block shrink-0 rounded-full border border-slate-700/70 bg-[#07090e] object-cover [image-rendering:pixelated] ${dim.box} ${className}`}
+      />
     );
   }
 
