@@ -11,7 +11,8 @@ import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES, type AllowedImageMim
 import { sanitizeImageAltText } from "../images-service.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import type { AiAssistConfig } from "./config.ts";
-import { buildPaletteKeyMap, getPaletteHexSet, resolveRequestedPalette } from "./palettes.ts";
+import { AVATAR_SCENE_PROMPT, AVATAR_SCENE_SCHEMA, renderAvatarScene } from "./avatar-scene.ts";
+import { RETRO_AVATAR_PALETTES, buildPaletteKeyMap, getPaletteHexSet, resolveRequestedPalette } from "./palettes.ts";
 import { buildMockPixelArtGrid, encodePixelArtPng, validatePixelArtGridSpec } from "./pixel-art-png.ts";
 
 export interface SpecExpansionInput {
@@ -75,30 +76,6 @@ const PROJECT_PIXEL_GRID_SYSTEM_PROMPT = [
   "}",
   "Rules: Every row MUST have length 32 and use ONLY keys declared in palette. Fill 35-70% of the canvas with a bold, centered subject with clear dark outlines, shading, and crisp highlights. Zero text or letters inside the art.",
 ].join("\n");
-
-// The server already knows the palette. For selected avatar themes, constrain
-// only the drawing and never ask the model to copy hex codes back to us.
-const AVATAR_ROWS_SCHEMA = {
-  type: "object",
-  properties: {
-    rows: { type: "array", minItems: 32, maxItems: 32, items: { type: "string" } },
-    altText: { type: "string" },
-  },
-  required: ["rows", "altText"],
-  additionalProperties: false,
-};
-
-function avatarGridSystemPrompt(fixedPalette: boolean) {
-  return [
-    "Design a recognizable 32x32 pixel-art profile avatar for a circular crop. Keep the subject inside the middle 26x26 area. Use clear outlines, shading and highlights. No letters, words or watermarks.",
-    fixedPalette
-      ? "Return JSON with rows and altText only. The supplied palette is fixed. Use only the seven keys . d f s a b h and use . for background."
-      : "Return JSON with palette, rows and altText. Define palette as a map of single-character keys to #RRGGBB colors. Use . for background and only declared keys.",
-    "Draw exactly 32 rows from top to bottom. Each row is one string containing four space-separated groups of eight pixels (32 pixels total).",
-    "Example row: ........ ...ffaaa aaaff... ........",
-    "Describe the image in one short sentence in altText.",
-  ].join("\n");
-}
 
 export function extractJsonObjectFromText(rawText: string): unknown {
   const trimmed = rawText.trim();
@@ -203,10 +180,10 @@ export function buildSpecUserPrompt(input: SpecExpansionInput): string {
   return parts.join("\n\n");
 }
 
-export function buildPixelArtPrompt(input: PixelArtInput, fixedPalette = false): string {
-  const requestedPalette = resolveRequestedPalette(input.styleHint);
+export function buildPixelArtPrompt(input: PixelArtInput): string {
+  const requestedPalette = resolveRequestedPalette(input.styleHint) ?? (input.mode === "avatar" ? RETRO_AVATAR_PALETTES[0]! : null);
   const paletteInstruction = requestedPalette
-    ? `${fixedPalette ? "Draw with these keys only. Do not return the palette" : "Use ONLY this exact palette object verbatim"} (${requestedPalette.name}): ${JSON.stringify(buildPaletteKeyMap(requestedPalette))}`
+    ? `${input.mode === "avatar" ? "Use this ink map. Return layers only with altText" : "Use ONLY this exact palette object verbatim"} (${requestedPalette.name}): ${JSON.stringify(buildPaletteKeyMap(requestedPalette))}`
     : null;
 
   if (input.mode === "avatar") {
@@ -268,7 +245,7 @@ async function fetchJsonWithTimeout(
 }
 
 async function invokeTextModel(params: {
-  fixedAvatarPalette?: boolean;
+  avatarScene?: boolean;
   systemPrompt: string;
   userPrompt: string;
   config: AiAssistConfig;
@@ -365,7 +342,7 @@ async function invokeTextModel(params: {
           generationConfig: {
             maxOutputTokens: 1800,
             responseMimeType: "application/json",
-            ...(params.fixedAvatarPalette ? { responseJsonSchema: AVATAR_ROWS_SCHEMA } : {}),
+            ...(params.avatarScene ? { responseJsonSchema: AVATAR_SCENE_SCHEMA } : {}),
           },
         }),
       },
@@ -536,24 +513,15 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
       if (isAvatar && config.imageProvider !== "pixel-grid") throw new Error("Avatar generation requires pixel-grid");
       if (config.imageProvider === "pixel-grid") {
         const requestedPalette = resolveRequestedPalette(input.styleHint);
-        const fixedPalette = isAvatar && config.specProvider === "gemini" && requestedPalette
-          ? buildPaletteKeyMap(requestedPalette) : null;
         const rawText = await invokeTextModel({
-          fixedAvatarPalette: Boolean(fixedPalette),
-          systemPrompt: isAvatar ? avatarGridSystemPrompt(Boolean(fixedPalette)) : PROJECT_PIXEL_GRID_SYSTEM_PROMPT,
-          userPrompt: buildPixelArtPrompt(input, Boolean(fixedPalette)),
+          avatarScene: isAvatar,
+          systemPrompt: isAvatar ? AVATAR_SCENE_PROMPT : PROJECT_PIXEL_GRID_SYSTEM_PROMPT,
+          userPrompt: buildPixelArtPrompt(input),
           config,
           fetchImpl,
         });
         const parsed = extractJsonObjectFromText(rawText);
-        if (isAvatar && (!parsed || typeof parsed !== "object" || !("rows" in parsed) ||
-            !Array.isArray(parsed.rows) || parsed.rows.length !== 32)) {
-          throw new Error("Malformed pixel art grid: expected 32 rows.");
-        }
-        if (fixedPalette && parsed && typeof parsed === "object" && "palette" in parsed) {
-          throw new Error("Malformed pixel art grid: unexpected palette override.");
-        }
-        const grid = fixedPalette ? { ...(parsed as object), palette: fixedPalette } : parsed;
+        const grid = isAvatar ? renderAvatarScene(parsed, requestedPalette ?? RETRO_AVATAR_PALETTES[0]!) : parsed;
         const validated = validatePixelArtGridSpec(grid, {
           fallbackAltText: fallbackAlt,
           allowedPaletteColors: requestedPalette ? getPaletteHexSet(requestedPalette) : undefined,

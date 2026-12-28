@@ -1,3 +1,4 @@
+import { renderAvatarScene } from "../src/lib/ai/avatar-scene.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -164,7 +165,7 @@ describe("32x32 pixel-art engine, strict validation, palette enforcement, and di
     assert.equal(diag.event, "ai.generation");
     assert.equal(diag.action, "pixel-art");
     assert.equal(diag.mode, "avatar");
-    assert.equal(diag.errorCode, "invalid_pixel_grid");
+    assert.equal(diag.errorCode, "invalid_avatar_scene");
     assert.equal(diag.refunded, true);
     assert.ok(!warnings[0]!.includes("Secret cyan otter mascot"), "Diagnostic log must never include prompt text");
   });
@@ -187,13 +188,17 @@ describe("32x32 pixel-art engine, strict validation, palette enforcement, and di
 
 describe("avatar incident regression", () => {
   const rawBody = { mode: "avatar", visibility: "PUBLIC", title: "synthetic-private-idea", styleHint: "Synth Violet" };
+  const face = { shape: "round", ink: "main", x1: 5, y1: 6, x2: 26, y2: 25, mirror: false };
+  const eye = { shape: "rect", ink: "dark", x1: 10, y1: 12, x2: 12, y2: 14, mirror: true };
+  const scene = { layers: [face, eye], altText: "Synthetic mascot" };
+  const theme = resolveRequestedPalette("Arcade Cyan")!;
   const grid = makeValid32x32();
   const grouped = grid.rows.map(r => r.match(/.{8}/g)!.join(" "));
   const response = (shape: unknown) => Response.json({
     candidates: [{ content: { parts: [{ text: JSON.stringify(shape) }] } }],
   });
 
-  it("asks for 32 rows, renders the chosen theme on the server and validates every PNG", async () => {
+  it("asks for bounded geometry, renders the chosen theme on the server and validates every PNG", async () => {
     for (const theme of ["Arcade Cyan", "Synth Violet", "Emerald CRT", "Sunset Ember"]) {
       const palette = buildPaletteKeyMap(resolveRequestedPalette(theme)!);
       let calls = 0;
@@ -201,30 +206,75 @@ describe("avatar incident regression", () => {
         calls++;
         const body = JSON.parse(String(init?.body));
         const schema = body.generationConfig.responseJsonSchema;
-        assert.equal(schema.properties.rows.minItems, 32);
-        assert.equal(schema.properties.rows.maxItems, 32);
+        assert.equal(schema.properties.layers.minItems, 2);
+        assert.equal(schema.properties.layers.maxItems, 22);
+        assert.equal(schema.properties.layers.items.properties.x1.maximum, 31);
         assert.equal(schema.additionalProperties, false);
-        assert.deepEqual(schema.required, ["rows", "altText"]);
+        assert.deepEqual(schema.required, ["layers", "altText"]);
         assert.doesNotMatch(body.systemInstruction.parts[0].text, /#[a-f0-9]{6}/i);
         assert.ok(body.contents[0].parts[0].text.includes(JSON.stringify(palette)));
-        return response({ rows: grouped, altText: "Synthetic mascot" });
+        return response(scene);
       });
       const generated = await adapter.generatePixelArt({ mode: "avatar", styleHint: theme, title: "owl", description: "" }, aiConfig);
-      const expected = encodePixelArtPng({ rows: grid.rows, palette, size: 32, altText: "Synthetic mascot" }, { targetSize: 128 });
+      const drawn = renderAvatarScene(scene, resolveRequestedPalette(theme)!);
+      assert.deepEqual(drawn.palette, palette);
+      assert.equal(drawn.rows[12], ".....aaaaadddaaaaaadddaaaaa.....");
+      const expected = encodePixelArtPng({ ...drawn, size: 32 }, { targetSize: 128 });
       assert.deepEqual(generated.bytes, expected);
       assert.ok(normalizeAvatarPng("data:image/png;base64," + Buffer.from(generated.bytes).toString("base64")));
       assert.equal(calls, 1);
     }
   });
 
+  it("bounds every command and rejects unknown, non-integer and oversized data", () => {
+    for (const change of [{ shape: "script" }, { ink: "constructor" }, { ink: "#ff00ff" }, { x1: "2" },
+        { x2: 32 }, { y1: -1 }, { y2: 0.5 }, { mirror: 1 }, { extra: true }]) {
+      assert.throws(() => renderAvatarScene({ ...scene, layers: [face, { ...eye, ...change }] }, theme), /invalid avatar layer/);
+    }
+    for (const bad of [null, { ...scene, palette: {} }, { ...scene, layers: Array(23).fill(face) },
+        { ...scene, altText: "a".repeat(301) }, { ...scene, layers: [eye] }]) {
+      assert.throws(() => renderAvatarScene(bad, theme), /invalid avatar scene/);
+    }
+    assert.throws(() => renderAvatarScene({ ...scene, layers: [eye, face] }, theme), /insufficient/);
+  });
+
+  it("rasterizes all primitives deterministically, including mirrored, reversed and point paths", () => {
+    for (const shape of ["rect", "round", "oval", "diamond", "up", "down", "left", "right", "line"]) {
+      const draw = (x1: number, y1: number, x2: number, y2: number) =>
+        renderAvatarScene({ ...scene, layers: [face, { ...eye, ink: "accent", shape, x1, y1, x2, y2 }] }, theme).rows;
+      const rows = draw(18, 20, 13, 11);
+      assert.deepEqual(rows, draw(13, 11, 18, 20));
+      assert.equal(rows.length, 32);
+      for (const row of rows) {
+        assert.match(row, /^[.dfhsab]{32}$/);
+        assert.equal(row, [...row].reverse().join(""));
+      }
+      assert.ok(rows.join("").includes("b"));
+      assert.equal(draw(5, 10, 5, 10)[10]![26], "b");
+    }
+  });
+
+  it("renders the same scene via an alternate text provider without changing project prompts", async () => {
+    const adapter = createAiProviderAdapter(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.match(body.messages[0].content, /layers/);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(scene) } }] });
+    });
+    const out = await adapter.generatePixelArt({ mode: "avatar", title: "robot", description: "" },
+      { ...aiConfig, specProvider: "openai" });
+    assert.ok(normalizeAvatarPng("data:image/png;base64," + Buffer.from(out.bytes).toString("base64")));
+  });
+
   it("distinguishes outages and bad grids, refunds exactly once and never silently retries", async () => {
     const cases: Array<[string, () => Response]> = [
       ["provider_http_503", () => new Response(rawBody.title, { status: 503 })],
-      ["invalid_pixel_grid", () => response({ rows: grouped.slice(1) })],
-      ["invalid_pixel_grid", () => response({ rows: ["?", ...grouped.slice(1)] })],
-      ["invalid_pixel_grid", () => response({ rows: ["?".repeat(32), ...grouped.slice(1)] })],
-      ["invalid_pixel_grid", () => response({ rows: grouped, palette: { a: "#ffffff" } })],
-      ["blank_pixel_grid", () => response({ rows: Array(32).fill(".".repeat(32)) })],
+      ["invalid_avatar_scene", () => response({ rows: grouped.slice(1) })],
+      ["invalid_avatar_scene", () => response({ rows: ["?", ...grouped.slice(1)] })],
+      ["invalid_avatar_scene", () => response({ rows: ["?".repeat(32), ...grouped.slice(1)] })],
+      ["invalid_avatar_scene", () => response({ rows: grouped, palette: { a: "#ffffff" } })],
+      ["invalid_avatar_scene", () => response({ rows: Array(32).fill(".".repeat(32)) })],
+      ["invalid_avatar_layer", () => response({ ...scene, layers: [face, { ...eye, y1: -500 }] })],
+      ["blank_pixel_grid", () => response({ ...scene, layers: [face, { ...face, ink: "cut" }] })],
     ];
     for (const [code, reply] of cases) {
       const logs: string[] = [];

@@ -48,6 +48,8 @@ function classifyAiErrorCode(err: unknown): string {
   const msg = err instanceof Error ? err.message : "";
   if (/HTTP (\d{3})/.test(msg)) return `provider_http_${msg.match(/HTTP (\d{3})/)![1]}`;
   if (/timeout|abort/i.test(msg)) return "provider_timeout";
+  if (msg === "Malformed pixel art grid: invalid avatar scene.") return "invalid_avatar_scene";
+  if (msg === "Malformed pixel art grid: invalid avatar layer.") return "invalid_avatar_layer";
   if (/Malformed pixel art grid/i.test(msg)) return "invalid_pixel_grid";
   if (/blank|insufficient visual detail/i.test(msg)) return "blank_pixel_grid";
   if (/does not match the selected palette/i.test(msg)) return "palette_mismatch";
@@ -493,7 +495,7 @@ export async function generateProjectPixelArt(params: {
     const statusCode = unavailable ? 503 : 502;
     const message = unavailable
       ? "The art service is temporarily unavailable. Please try again in a few minutes."
-      : ["invalid_pixel_grid", "blank_pixel_grid", "palette_mismatch", "invalid_avatar_png"].includes(errorCode)
+      : ["invalid_pixel_grid", "invalid_avatar_scene", "invalid_avatar_layer", "blank_pixel_grid", "palette_mismatch", "invalid_avatar_png"].includes(errorCode)
         ? "The generated art failed the image checks. Try generating a new design."
         : "Could not generate 8-bit art right now. Please try again later.";
     emitAiDiagnostic({
