@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentEntitlementUser } from "@/lib/auth";
+import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { buildNotificationFeed } from "@/lib/notifications-service";
 
@@ -17,7 +18,22 @@ export async function GET() {
   }
 
   const now = new Date();
-  const normalizedEmail = user.email.trim().toLowerCase();
+  // Match canAccessProject: an email-bound invitation must also match any
+  // bound user ID. Restricted deployments never accept ID-only grants.
+  const recipient = [
+    ...(user.emailVerified && user.email.trim() ? [{
+      email: { equals: user.email.trim().toLowerCase(), mode: "insensitive" as const },
+      OR: [{ invitedUserId: null }, { invitedUserId: user.id }],
+    }] : []),
+    ...(getConfig().restrictedBeta ? [] : [{ email: null, invitedUserId: user.id }]),
+  ];
+  const activeInvite = {
+    revokedAt: null,
+    AND: [
+      { OR: recipient },
+      { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+    ],
+  };
 
   // Run sequentially to avoid bursting 4 parallel connections on every signed-in page load.
   const receivedProposals = await db.solution.findMany({
@@ -86,24 +102,9 @@ export async function GET() {
               { projectComments: { some: { authorId: user.id, hiddenAt: null } } },
               {
                 OR: [
-                  { visibility: "PUBLIC" },
-                  { acceptedSolution: { authorId: user.id } },
-                  {
-                    invites: {
-                      some: {
-                        revokedAt: null,
-                        AND: [
-                          {
-                            OR: [
-                              { invitedUserId: user.id },
-                              { email: { equals: normalizedEmail, mode: "insensitive" } },
-                            ],
-                          },
-                          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-                        ],
-                      },
-                    },
-                  },
+                  { visibility: "PUBLIC", status: { not: "DRAFT" } },
+                  { visibility: "PRIVATE", acceptedSolution: { authorId: user.id } },
+                  { visibility: "PRIVATE", invites: { some: activeInvite } },
                 ],
               },
             ],
@@ -125,17 +126,8 @@ export async function GET() {
   const privateInvites = await db.projectInvite.findMany({
     where: {
       createdById: { not: user.id },
-      revokedAt: null,
       project: { visibility: "PRIVATE", authorId: { not: user.id } },
-      AND: [
-        {
-          OR: [
-            { invitedUserId: user.id },
-            { email: { equals: normalizedEmail, mode: "insensitive" } },
-          ],
-        },
-        { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-      ],
+      ...activeInvite,
     },
     orderBy: { createdAt: "desc" },
     take: 10,
