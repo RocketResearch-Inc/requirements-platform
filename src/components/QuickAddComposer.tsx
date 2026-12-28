@@ -906,9 +906,9 @@ export function QuickAddComposer({
           <p className="text-[11px] leading-relaxed text-slate-400">
             Sends your prompt and draft fields to {aiSpecProcessor}.{" "}
             {aiSpecProcessor === "Google Gemini Developer API"
-              ? "On Google’s free tier, Google may review and train on inputs/outputs — use non-sensitive data only."
+              ? "On Google’s free tier, Google may review and train on inputs/outputs — omit personal, sensitive and confidential data."
               : "Keep sensitive data out."}{" "}
-            Verify accuracy &amp; rights; successful requests count toward your allowance even if discarded.{" "}
+            AI can invent or miss requirements. Check accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.{" "}
             <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
               Privacy details
             </Link>
@@ -916,7 +916,7 @@ export function QuickAddComposer({
           {proposal && (
             <section
               aria-label="Suggested additions"
-              className="space-y-3 rounded-xl border border-sky-400/35 bg-[#0a0f1c] p-3.5 text-xs text-slate-200"
+              className="space-y-3 rounded-xl border border-sky-400/35 bg-[#0d111a] p-3.5 text-xs text-slate-200"
             >
               {proposal.key !== currentKey ? (
                 <p className="text-amber-200">
@@ -1309,7 +1309,7 @@ export function QuickAddComposer({
                   {art && (
                     <section
                       aria-label="Generated 8-bit art preview"
-                      className="space-y-2.5 rounded-xl border border-emerald-400/35 bg-[#0a0f1c] p-3 text-xs text-slate-200"
+                      className="space-y-2.5 rounded-xl border border-emerald-400/35 bg-[#0d111a] p-3 text-xs text-slate-200"
                     >
                       <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
                         Review 8-bit illustration before staging
@@ -1368,9 +1368,9 @@ export function QuickAddComposer({
                   <p className="text-[11px] leading-relaxed text-slate-400">
                     Sends your title, first 600 context chars, and style hint to {aiArtProcessor}.{" "}
                     {aiArtProcessor === "Google Gemini Developer API"
-                      ? "On Google’s free tier, Google may review and train on inputs/outputs — use non-sensitive data only."
+                      ? "On Google’s free tier, Google may review and train on inputs/outputs — omit personal, sensitive and confidential data."
                       : "Avoid sensitive data."}{" "}
-                    Verify accuracy &amp; rights; successful requests count even if discarded.{" "}
+                    Art can misrepresent your project. Check accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.{" "}
                     <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
                       Privacy details
                     </Link>
