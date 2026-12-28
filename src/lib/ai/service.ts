@@ -489,13 +489,20 @@ export async function generateProjectPixelArt(params: {
       });
       return { ok: false, statusCode: 503, error: "Generation failed and the allowance could not be restored. Contact support." };
     }
+    const unavailable = errorCode === "provider_http_503" || errorCode === "provider_timeout";
+    const statusCode = unavailable ? 503 : 502;
+    const message = unavailable
+      ? "The art service is temporarily unavailable. Please try again in a few minutes."
+      : ["invalid_pixel_grid", "blank_pixel_grid", "palette_mismatch", "invalid_avatar_png"].includes(errorCode)
+        ? "The generated art failed the image checks. Try generating a new design."
+        : "Could not generate 8-bit art right now. Please try again later.";
     emitAiDiagnostic({
       event: "ai.generation",
       action: "pixel-art",
       mode,
       provider: effectiveProvider,
       model: effectiveModel,
-      statusCode: 502,
+      statusCode,
       outcome: errorCode.startsWith("provider_") ? "provider_error" : "validation_failed",
       latencyMs: Date.now() - startedAt,
       errorCode,
@@ -505,8 +512,8 @@ export async function generateProjectPixelArt(params: {
     });
     return {
       ok: false,
-      statusCode: 502,
-      error: "Could not generate 8-bit art right now. Please try again or upload an image manually.",
+      statusCode,
+      error: message + (release ? " Your monthly credit was restored." : ""),
     };
   }
 }

@@ -184,3 +184,72 @@ describe("32x32 pixel-art engine, strict validation, palette enforcement, and di
     assert.match(rateLimit, /resetAt:\s*new Date\(decision\.resetAtMs\)\.toISOString\(\)/);
   });
 });
+
+describe("avatar incident regression", () => {
+  const rawBody = { mode: "avatar", visibility: "PUBLIC", title: "synthetic-private-idea", styleHint: "Synth Violet" };
+  const grid = makeValid32x32();
+  const grouped = grid.rows.map(r => r.match(/.{8}/g)!.join(" "));
+  const response = (shape: unknown) => Response.json({
+    candidates: [{ content: { parts: [{ text: JSON.stringify(shape) }] } }],
+  });
+
+  it("asks for 32 rows, renders the chosen theme on the server and validates every PNG", async () => {
+    for (const theme of ["Arcade Cyan", "Synth Violet", "Emerald CRT", "Sunset Ember"]) {
+      const palette = buildPaletteKeyMap(resolveRequestedPalette(theme)!);
+      let calls = 0;
+      const adapter = createAiProviderAdapter(async (_url, init) => {
+        calls++;
+        const body = JSON.parse(String(init?.body));
+        const schema = body.generationConfig.responseJsonSchema;
+        assert.equal(schema.properties.rows.minItems, 32);
+        assert.equal(schema.properties.rows.maxItems, 32);
+        assert.equal(schema.additionalProperties, false);
+        assert.deepEqual(schema.required, ["rows", "altText"]);
+        assert.doesNotMatch(body.systemInstruction.parts[0].text, /#[a-f0-9]{6}/i);
+        assert.ok(body.contents[0].parts[0].text.includes(JSON.stringify(palette)));
+        return response({ rows: grouped, altText: "Synthetic mascot" });
+      });
+      const generated = await adapter.generatePixelArt({ mode: "avatar", styleHint: theme, title: "owl", description: "" }, aiConfig);
+      const expected = encodePixelArtPng({ rows: grid.rows, palette, size: 32, altText: "Synthetic mascot" }, { targetSize: 128 });
+      assert.deepEqual(generated.bytes, expected);
+      assert.ok(normalizeAvatarPng("data:image/png;base64," + Buffer.from(generated.bytes).toString("base64")));
+      assert.equal(calls, 1);
+    }
+  });
+
+  it("distinguishes outages and bad grids, refunds exactly once and never silently retries", async () => {
+    const cases: Array<[string, () => Response]> = [
+      ["provider_http_503", () => new Response(rawBody.title, { status: 503 })],
+      ["invalid_pixel_grid", () => response({ rows: grouped.slice(1) })],
+      ["invalid_pixel_grid", () => response({ rows: ["?", ...grouped.slice(1)] })],
+      ["invalid_pixel_grid", () => response({ rows: ["?".repeat(32), ...grouped.slice(1)] })],
+      ["invalid_pixel_grid", () => response({ rows: grouped, palette: { a: "#ffffff" } })],
+      ["blank_pixel_grid", () => response({ rows: Array(32).fill(".".repeat(32)) })],
+    ];
+    for (const [code, reply] of cases) {
+      const logs: string[] = [];
+      let releases = 0, calls = 0;
+      const warn = console.warn;
+      try {
+        console.warn = s => logs.push(String(s));
+        const result = await generateProjectPixelArt({
+          user, config, aiConfig, rawBody,
+          adapter: createAiProviderAdapter(async () => { calls++; return reply(); }),
+          consumeQuota: async () => ({ ok: true, quota: { remaining: 57, limit: 60, windowDays: 30 },
+            release: async () => { releases++; } }),
+        });
+        assert(!result.ok);
+        const down = code === "provider_http_503";
+        assert.equal(result.statusCode, down ? 503 : 502);
+        assert.match(result.error, down ? /temporarily unavailable/ : /image checks/);
+        assert.match(result.error, /monthly credit was restored/);
+        assert.equal(releases, 1);
+        assert.equal(calls, 1);
+        assert.equal(logs.length, 1);
+        assert.equal(JSON.parse(logs[0]!).errorCode, code);
+        assert.equal(JSON.parse(logs[0]!).quotaRemaining, 58);
+        assert(!JSON.stringify([result, logs]).includes(rawBody.title));
+      } finally { console.warn = warn; }
+    }
+  });
+});

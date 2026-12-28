@@ -210,7 +210,11 @@ export function ProfileSettingsPanel({
           res.status === 429 && retryHeader && !json?.quota?.resetAt
             ? ` Try again in ~${Math.max(1, Math.ceil(Number(retryHeader) / 60))} min.`
             : "";
-        setAvatarArtError((json?.error ?? "Could not generate an 8-bit avatar right now.") + retryNote);
+        // An intermediary may replace a 5xx JSON response. Do not promise a refund without confirmation.
+        const fallback = res.status === 503
+          ? "Avatar generation is temporarily unavailable. Try again in a few minutes."
+          : "No usable avatar was received. Try again later or roll an instant avatar.";
+        setAvatarArtError((json?.error ?? fallback) + retryNote);
         return;
       }
       pushPreviewCandidate(json.image.dataUrl, "AI", styleHint);
