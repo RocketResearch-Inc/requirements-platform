@@ -51,6 +51,8 @@ export interface PortableSpecDocument {
     schemaVersion: "getreqs.coverage.v1";
     responses: Array<{
       requirement: string;
+      requirementItemId?: string;
+      title: string;
       status: "MET" | "PARTIAL" | "PROPOSED";
       notes: string;
     }>;
@@ -89,6 +91,8 @@ export function buildPortableSpecDocument(
       schemaVersion: "getreqs.coverage.v1",
       responses: requirements.map((req) => ({
         requirement: req.key,
+        ...(req.id ? { requirementItemId: req.id } : {}),
+        title: req.title,
         status: "PROPOSED",
         notes: "",
       })),

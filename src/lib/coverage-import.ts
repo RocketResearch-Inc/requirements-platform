@@ -70,7 +70,8 @@ export function buildCoverageTemplateJson(requirements: readonly CoverageTargetR
       responses: requirements.map((req, index) => ({
         requirement: formatRequirementKey(index),
         title: req.title,
-        status: "MET",
+        requirementItemId: req.id,
+        status: "PROPOSED",
         notes: "",
       })),
     },
@@ -106,6 +107,9 @@ export function parseCoverageReportJson(
     entries = parsed;
   } else if (parsed && typeof parsed === "object") {
     const obj = parsed as Record<string, unknown>;
+    if ("schemaVersion" in obj && obj.schemaVersion !== "getreqs.coverage.v1") {
+      return { ok: false, error: "Use a getreqs.coverage.v1 report, not a spec or a different schema." };
+    }
     if (Array.isArray(obj.responses)) entries = obj.responses;
     else if (Array.isArray(obj.coverage)) entries = obj.coverage;
     else if (Array.isArray(obj.requirements)) entries = obj.requirements;
@@ -125,13 +129,14 @@ export function parseCoverageReportJson(
 
   const byId = new Map<string, string>();
   const byKey = new Map<string, string>();
-  const byTitle = new Map<string, string>();
+  const byTitle = new Map<string, string | null>();
 
   requirements.forEach((req, idx) => {
     byId.set(req.id, req.id);
     byKey.set(formatRequirementKey(idx).toUpperCase(), req.id);
     byKey.set(String(idx + 1), req.id);
-    byTitle.set(normalizeTitle(req.title), req.id);
+    const title = normalizeTitle(req.title);
+    byTitle.set(title, byTitle.has(title) ? null : req.id);
   });
 
   const updates: Record<string, ImportedCoverageUpdate> = {};
@@ -158,11 +163,24 @@ export function parseCoverageReportJson(
     const titleCandidate = typeof row.title === "string" ? row.title.trim() : "";
 
     const normalizedKey = keyCandidate.toUpperCase().replace(/^\[|\]$/g, "");
-    const targetId =
-      (idCandidate && byId.get(idCandidate)) ||
-      (normalizedKey && byKey.get(normalizedKey)) ||
-      (titleCandidate && byTitle.get(normalizeTitle(titleCandidate))) ||
-      null;
+    // An explicit ID is authoritative. REQ-N is positional and may be reused
+    // across projects. All supplied identifiers must agree on the same row.
+    const suppliedId = "requirementItemId" in row || "id" in row;
+    const suppliedKey = "requirement" in row || "key" in row || "reqId" in row;
+    const targetId = suppliedId ? byId.get(idCandidate)
+      : suppliedKey ? byKey.get(normalizedKey)
+      : byTitle.get(normalizeTitle(titleCandidate));
+    const target = requirements.find((req) => req.id === targetId);
+    const duplicateAliases = ["id", "requirementItemId"].filter((k) => k in row).length > 1 ||
+      ["requirement", "key", "reqId"].filter((k) => k in row).length > 1;
+    if (duplicateAliases || (suppliedId && !targetId) ||
+        (targetId && suppliedKey && byKey.get(normalizedKey) !== targetId) ||
+        (target && "title" in row && normalizeTitle(target.title) !== normalizeTitle(titleCandidate))) {
+      return { ok: false, error: "Coverage identifiers disagree. Export the current spec and check the requirement IDs and order." };
+    }
+    if (targetId && Object.hasOwn(updates, targetId)) {
+      return { ok: false, error: "The report contains more than one response for a requirement." };
+    }
 
     if (!targetId) {
       const label = keyCandidate || idCandidate || titleCandidate || "(unnamed entry)";

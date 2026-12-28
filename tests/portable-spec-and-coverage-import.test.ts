@@ -81,8 +81,8 @@ describe("Portable spec JSON, deterministic REQ-N keys, and optional coverage JS
     assert.equal(parsedTemplate.ok, true);
     if (parsedTemplate.ok) {
       assert.equal(parsedTemplate.matchedCount, 2);
-      assert.equal(parsedTemplate.updates.req_a.status, "MET");
-      assert.equal(parsedTemplate.updates.req_b.status, "MET");
+      assert.equal(parsedTemplate.updates.req_a.status, "PROPOSED");
+      assert.equal(parsedTemplate.updates.req_b.status, "PROPOSED");
     }
 
     const mixed = parseCoverageReportJson(
@@ -109,6 +109,22 @@ describe("Portable spec JSON, deterministic REQ-N keys, and optional coverage JS
     assert.equal(parseCoverageReportJson("not json", sampleReqs).ok, false);
     assert.equal(parseCoverageReportJson("[]", sampleReqs).ok, false);
     assert.equal(parseCoverageReportJson(JSON.stringify([{ requirement: "REQ-999", status: "MET" }]), sampleReqs).ok, false);
+  });
+
+  it("rejects stale identifiers, conflicting titles, duplicate results and mistaken spec imports", () => {
+    const template = JSON.parse(buildCoverageTemplateJson(sampleReqs));
+    assert.equal(template.responses[0].requirementItemId, "req_a");
+    assert.equal(parseCoverageReportJson(JSON.stringify(template), [...sampleReqs].reverse()).ok, false);
+    const row = { requirementItemId: "req_a", requirement: "REQ-1", title: sampleReqs[0].title, status: "MET" };
+    for (const invalid of [
+      [{ ...row, id: "req_b" }], [{ ...row, key: "REQ-2" }],
+      [{ ...row, requirementItemId: "other" }], [{ ...row, requirementItemId: null }],
+      [{ ...row, requirement: "REQ-2" }], [{ ...row, title: "stale title" }],
+      [row, { requirement: "REQ-1" }], { schemaVersion: "getreqs.spec.v1", requirements: [row] },
+    ]) assert.equal(parseCoverageReportJson(JSON.stringify(invalid), sampleReqs).ok, false);
+    assert.equal(parseCoverageReportJson(JSON.stringify([row]), sampleReqs).ok, true);
+    const duplicateTitles = sampleReqs.map((r) => ({ ...r, title: "Duplicate" }));
+    assert.equal(parseCoverageReportJson('[{"title":"duplicate","status":"MET"}]', duplicateTitles).ok, false);
   });
 
   it("keeps external spec alignment tool strictly opt-in and HTTPS-only", () => {
