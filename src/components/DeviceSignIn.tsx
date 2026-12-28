@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 const button = "rounded-lg bg-sky-300 px-4 py-2 font-semibold text-slate-950 hover:bg-sky-200 disabled:opacity-60";
-const field = "w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-base text-white";
+const field = "w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-base text-slate-100";
 async function post(payload: Record<string, string>) {
   const response = await fetch("/api/auth/device", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -54,7 +54,7 @@ export function DeviceSignIn({ returnTo }: { returnTo: string }) {
     <summary className="cursor-pointer font-semibold text-sky-300">Sign in without a password</summary>
     {waiting ? <div className="mt-3 space-y-3">
       <p role="status">If your account is eligible, check your inbox. Keep this tab open. The request expires in 10 minutes.</p>
-      <p>Request label <strong className="ml-2 font-mono text-lg tracking-widest text-white">{waiting.label}</strong></p>
+      <p>Request label <strong className="ml-2 font-mono text-lg tracking-widest text-slate-100">{waiting.label}</strong></p>
       <p>Open the email on your phone, match this label and approve. Then finish here. Never forward the link.</p>
       <button type="button" className={button} disabled={busy} onClick={() => submit("finish")}>Finish sign-in</button>
       <button type="button" className="ml-4 underline" disabled={busy} onClick={() => submit("cancel")}>Cancel</button>

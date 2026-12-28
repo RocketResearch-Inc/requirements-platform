@@ -130,3 +130,39 @@ test("device quotas fit the database counter and limit repeated mail requests",a
     }
   }
 });
+
+test("approval mail has one direct link and matching visible safety guidance in both formats", async () => {
+  const f = fixture();
+  await f.issue();
+  const { text, html } = f.mail[0];
+  const link = config.appUrl + "/signin/approve#" + f.proof();
+  assert(html.includes('href="' + link + '"'));
+  assert.equal(html.match(/href=/g)?.length, 1);
+  for (const part of [text, html]) {
+    assert.equal(part.split(link).length, 2);
+    assert(part.includes(f.label) && part.includes("Only approve if you started this request"));
+    assert(part.includes("Never forward this link") && part.includes("10 minutes"));
+    assert(part.includes("Finish sign-in"));
+    assert(part.split("\n").every(line => Buffer.byteLength(line) < 900));
+  }
+  assert(!/display:\s*none|opacity:\s*0|<img|<script|<style|<iframe/i.test(html));
+  assert(Buffer.byteLength(html) < 2000);
+});
+
+test("passwordless address and comparison label use the theme foreground", async () => {
+  const { readFileSync } = await import("node:fs");
+  const component = readFileSync(new URL("../src/components/DeviceSignIn.tsx", import.meta.url), "utf8");
+  assert.match(component, /const field = "[^"]*bg-slate-950[^"]*text-slate-100/);
+  assert.match(component, /<strong className="[^"]*text-slate-100">\{waiting.label\}/);
+  const css = readFileSync(new URL("../src/app/townsquare.css", import.meta.url), "utf8");
+  assert.match(css, /--color-slate-100: var\(--ink\)/);
+  assert.match(css, /--color-slate-950: var\(--field\)/);
+});
+
+test("device email escapes a self-hosted display name", async () => {
+  const f = fixture();
+  const branded = deviceFlow({ ...config, appName: 'Lab & <img src="x">' }, secret);
+  await branded.issue(f.db, { send: async m => { f.mail.push(m); } }, f.user.email, f.token, new Date(Date.now()+60000));
+  assert(f.mail[0].html.includes("Lab &amp; &lt;img"));
+  assert(!f.mail[0].html.includes("<img"));
+});

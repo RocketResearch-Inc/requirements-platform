@@ -4,7 +4,7 @@ import { newBetaSessionToken } from "./auth-policy.ts";
 import { betaEnrollmentVersion } from "./beta-access.ts";
 import type { PlatformConfig } from "./config.ts";
 import { SESSION_TTL_MS } from "./email-auth-service.ts";
-import { renderBrandedEmailHtml } from "./email-template.ts";
+import { escapeEmailHtml } from "./email-template.ts";
 import { isEmailAllowedForInstance } from "./entitlements.ts";
 import type { TransactionalMailer } from "./mailer.ts";
 
@@ -55,38 +55,31 @@ export function deviceFlow(config: PlatformConfig, secret: string) {
     const host = new URL(config.appUrl).host;
     // The fragment never goes through a GET, referrer or redirect. No GET approves a device.
     const link = config.appUrl + "/signin/approve#" + code + "." + token + "." + mac("mail", token);
-    const message = "A browser requested sign-in at " + host +
-      ". Only approve if you started this request and the browser shows " + code +
-      ". This signs in that browser, not this phone. Ignore unsolicited requests. Never forward this link. It expires in 10 minutes.";
+    // Keep the visible instructions identical in both alternatives. The label
+    // belongs in the message body, never a hidden notification preview.
+    const heading = "Review a browser sign-in request";
+    const intro = "A browser requested sign-in at " + host + ".";
+    const check = "Only approve if you started this request and the browser shows this label:";
+    const warning = "Approval signs in the requesting browser. If you did not request this, ignore this email. Never forward this link.";
+    const next = "The link expires in 10 minutes. After approval, select Finish sign-in in the original tab.";
+    const html = escapeEmailHtml;
     try {
       await mailer.send({
         to: user.email,
-        subject: "Review a browser sign-in request",
-        text: message + "\n\n" + link,
-        html: renderBrandedEmailHtml({
-          appName: config.appName,
-          appUrl: config.appUrl,
-          eyebrow: "Security",
-          preheader: `Match label ${code} on your browser to approve sign-in at ${host}.`,
-          badge: { text: "Browser Sign-In", tone: "sky" },
-          heading: "Review a browser sign-in request",
-          paragraphs: [
-            `A browser requested passwordless sign-in to your ${config.appName} account at ${host}.`,
-          ],
-          codeBlock: {
-            label: "Request Label",
-            code,
-            caption: "Confirm this 8-character label matches the browser tab where you started sign-in.",
-          },
-          callout: {
-            tone: "warning",
-            label: "Before you approve",
-            text: "Approving signs in that browser, not this phone. Ignore unsolicited requests and never forward this email. Expires in 10 minutes.",
-          },
-          cta: { label: "Review Sign-In Request", url: link, tone: "dark" },
-          footnote: "After approving, return to your original browser tab and select Finish sign-in.",
-          showFallbackUrl: false,
-        }),
+        subject: heading,
+        text: [config.appName, heading, intro, check, code, warning, next, link].join("\n\n"),
+        html: [
+          '<div style="max-width:520px;margin:16px auto;padding:22px;border:1px solid #cbd5e1;border-top:4px solid #2563eb;border-radius:10px;background:#fff;color:#0f172a;font:16px/1.5 Arial,sans-serif">',
+          `<strong style="color:#1d4ed8">${html(config.appName)}</strong>`,
+          `<h1 style="font-size:21px">${heading}</h1>`,
+          `<p>${html(intro)}</p>`,
+          `<p>${check}</p>`,
+          `<strong style="font: bold 22px monospace;letter-spacing:2px">${code}</strong>`,
+          `<p>${warning}</p>`,
+          `<a href="${html(link)}" style="display:inline-block;background:#0f172a;color:#fff;padding:12px 18px;border-radius:7px;font-weight:bold">Review Sign-In Request</a>`,
+          `<p>${next}</p>`,
+          '</div>',
+        ].join("\n"),
       });
     } catch {
       await db.verificationToken.deleteMany({ where: { token, identifier } });
