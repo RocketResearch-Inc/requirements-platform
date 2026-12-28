@@ -6,7 +6,7 @@ import { isBetaTermsApproved } from "./beta-terms.ts";
  */
 
 import { parseTrustedProxyMode, type TrustedProxyMode } from "./abuse-controls.ts";
-import { loadAiAssistConfig } from "./ai/config.ts";
+import { loadAiAssistConfig, processorName } from "./ai/config.ts";
 
 export type PlatformMode = "hosted" | "self-hosted";
 export type BillingMode = "disabled" | "mock" | "stripe";
@@ -56,6 +56,8 @@ export interface PlatformConfig {
   /** Opt-in deploy-configurable AI 8-bit pixel-art generation (defaults to false). */
   aiPixelArtEnabled: boolean;
   /** Explicit opt-in allowing AI assist on PRIVATE projects (defaults to false; only enable on zero-training tiers). */
+  aiSpecProcessor?: string;
+  aiArtProcessor?: string;
   aiAllowPrivateProjects: boolean;
   /** Whether AI assist requires an active Pro or Official membership (defaults to true). */
   aiRequirePro: boolean;
@@ -585,6 +587,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     trustedProxyMode,
     aiSpecAssistEnabled: aiAssist.specAssistEnabled,
     aiPixelArtEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled,
+    aiSpecProcessor: aiAssist.specAssistEnabled ? processorName(aiAssist.specProvider) : undefined,
+    aiArtProcessor: aiAssist.pixelArtEnabled && imageUploadsEnabled
+      ? processorName(aiAssist.imageProvider === "pixel-grid" ? aiAssist.specProvider : aiAssist.imageProvider) : undefined,
     aiAllowPrivateProjects: aiAssist.allowPrivateProjects,
     aiRequirePro: aiAssist.requirePro,
     aiSpecMonthlyLimit: aiAssist.specMonthlyLimit,

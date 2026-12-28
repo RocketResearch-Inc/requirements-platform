@@ -24,6 +24,7 @@ export function generateMetadata(): Metadata {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
+  const showAi = !config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock";
   const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
   const showSyntheticDemoBanner =
     config.authDevLogin || (config.platformMode === "hosted" && config.billingProvider === "mock");
@@ -176,8 +177,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           uploadsEnabled={config.imageUploadsEnabled}
           isMockBilling={config.billingProvider === "mock"}
           proAnnualPriceLabel={config.proAnnualPriceLabel}
-          aiSpecAssistEnabled={config.aiSpecAssistEnabled}
-          aiPixelArtEnabled={config.aiPixelArtEnabled}
+          aiSpecAssistEnabled={showAi && config.aiSpecAssistEnabled}
+          aiPixelArtEnabled={showAi && config.aiPixelArtEnabled}
+          aiSpecProcessor={config.aiSpecProcessor}
+          aiArtProcessor={config.aiArtProcessor}
           aiAllowPrivateProjects={config.aiAllowPrivateProjects}
           aiRequirePro={config.aiRequirePro}
           aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}

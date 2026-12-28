@@ -27,7 +27,7 @@ export interface AiQuotaSnapshot {
 }
 
 export type ConsumeAiQuota = () => Promise<
-  | { ok: true; quota: AiQuotaSnapshot }
+  | { ok: true; quota: AiQuotaSnapshot; release?: () => Promise<void> }
   | { ok: false; statusCode: 429 | 503; error: string; quota?: AiQuotaSnapshot }
 >;
 
@@ -62,8 +62,8 @@ export type PixelArtServiceOutcome =
       quota?: AiQuotaSnapshot;
     };
 
-function parseVisibility(raw: unknown): ProjectVisibility {
-  return typeof raw === "string" && raw.trim().toUpperCase() === "PRIVATE" ? "PRIVATE" : "PUBLIC";
+function parseVisibility(raw: unknown): ProjectVisibility | null {
+  return raw === "PUBLIC" || raw === "PRIVATE" ? raw : null;
 }
 
 function parseOptionalString(raw: unknown, maxLen: number): string {
@@ -83,10 +83,10 @@ function parseOptionalTags(raw: unknown): string[] {
 function parseOptionalRequirements(raw: unknown): RequirementDraftInput[] {
   if (!Array.isArray(raw)) return [];
   const list: RequirementDraftInput[] = [];
-  for (const item of raw.slice(0, 20)) {
+  for (const item of raw.slice(0, 50)) {
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
-    const title = parseOptionalString(rec.title, 240);
+    const title = parseOptionalString(rec.title, 300);
     if (title.length < 3) continue;
     const priority =
       typeof rec.priority === "string" && rec.priority.trim().toUpperCase() === "NICE_TO_HAVE"
@@ -130,6 +130,7 @@ export async function expandProjectSpecDraft(params: {
 
   const body = rawBody as Record<string, unknown>;
   const visibility = parseVisibility(body.visibility);
+  if (!visibility) return { ok: false, statusCode: 400, error: "Choose PUBLIC or PRIVATE visibility." };
   if (visibility === "PRIVATE" && !aiConfig.allowPrivateProjects) {
     return {
       ok: false,
@@ -138,6 +139,22 @@ export async function expandProjectSpecDraft(params: {
     };
   }
 
+  if ((typeof body.prompt === "string" && body.prompt.length > 2500) ||
+      (typeof body.title === "string" && body.title.length > 140) ||
+      (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.length > 8 ||
+        body.tags.some(t => typeof t !== "string" || t.length > 32)))) {
+    return { ok: false, statusCode: 400, error: "Shorten the prompt, title or tags before expanding." };
+  }
+  if ((typeof body.description === "string" && body.description.length > 2500) ||
+      (typeof body.deliverable === "string" && body.deliverable.length > 400) ||
+      (Array.isArray(body.requirements) && body.requirements.length > 50)) {
+    return { ok: false, statusCode: 400, error: "Expand a shorter draft (2,500 context characters, 400 deliverable characters and 50 items max)." };
+  }
+  if (body.requirements !== undefined && (!Array.isArray(body.requirements) || body.requirements.some(r =>
+    typeof r?.title !== "string" || r.title.trim().length < 3 || r.title.length > 300 ||
+    !["MUST_HAVE", "NICE_TO_HAVE"].includes(r.priority)))) {
+    return { ok: false, statusCode: 400, error: "Check requirement titles (3–300 characters) and priorities." };
+  }
   const prompt = parseOptionalString(body.prompt, 2500);
   const currentTitle = parseOptionalString(body.title, 140);
   const currentDescription = parseOptionalString(body.description, 2500);
@@ -145,6 +162,9 @@ export async function expandProjectSpecDraft(params: {
   const currentTags = parseOptionalTags(body.tags);
   const currentRequirements = parseOptionalRequirements(body.requirements);
 
+  if (currentRequirements.length === 50 && currentTitle && currentDescription && currentDeliverable && currentTags.length) {
+    return { ok: false, statusCode: 400, error: "This draft has no empty fields or room for additional requirements." };
+  }
   const hasEnoughContext =
     prompt.length >= 6 ||
     currentTitle.length >= 4 ||
@@ -160,6 +180,7 @@ export async function expandProjectSpecDraft(params: {
   }
 
   let quota: AiQuotaSnapshot | undefined;
+  let release: (() => Promise<void>) | undefined;
   if (consumeQuota) {
     const quotaRes = await consumeQuota();
     if (!quotaRes.ok) {
@@ -171,6 +192,7 @@ export async function expandProjectSpecDraft(params: {
       };
     }
     quota = quotaRes.quota;
+    release = quotaRes.release;
   }
 
   const specInput: SpecExpansionInput = {
@@ -186,6 +208,11 @@ export async function expandProjectSpecDraft(params: {
     const draft = await adapter.expandSpec(specInput, aiConfig);
     return { ok: true, statusCode: 200, draft, quota };
   } catch {
+    try {
+      await release?.();
+    } catch {
+      return { ok: false, statusCode: 503, error: "Generation failed and the allowance could not be restored. Contact support." };
+    }
     return {
       ok: false,
       statusCode: 502,
@@ -230,6 +257,7 @@ export async function generateProjectPixelArt(params: {
 
   const body = rawBody as Record<string, unknown>;
   const visibility = parseVisibility(body.visibility);
+  if (!visibility) return { ok: false, statusCode: 400, error: "Choose PUBLIC or PRIVATE visibility." };
   if (visibility === "PRIVATE" && !aiConfig.allowPrivateProjects) {
     return {
       ok: false,
@@ -251,6 +279,7 @@ export async function generateProjectPixelArt(params: {
   }
 
   let quota: AiQuotaSnapshot | undefined;
+  let release: (() => Promise<void>) | undefined;
   if (consumeQuota) {
     const quotaRes = await consumeQuota();
     if (!quotaRes.ok) {
@@ -262,6 +291,7 @@ export async function generateProjectPixelArt(params: {
       };
     }
     quota = quotaRes.quota;
+    release = quotaRes.release;
   }
 
   try {
@@ -293,6 +323,11 @@ export async function generateProjectPixelArt(params: {
       quota,
     };
   } catch {
+    try {
+      await release?.();
+    } catch {
+      return { ok: false, statusCode: 503, error: "Generation failed and the allowance could not be restored. Contact support." };
+    }
     return {
       ok: false,
       statusCode: 502,

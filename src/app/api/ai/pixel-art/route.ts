@@ -26,6 +26,9 @@ export async function POST(request: Request) {
     );
   }
 
+  if (!config.aiPixelArtEnabled) {
+    return NextResponse.json({ error: "Generation is disabled." }, { status: 503, headers: NO_STORE_HEADERS });
+  }
   const user = await getCurrentEntitlementUser();
   if (!user) {
     return NextResponse.json(
@@ -58,6 +61,7 @@ export async function POST(request: Request) {
         bucket: "ai-pixel-art-monthly",
         userId: user.id,
         maxRequests: aiConfig.pixelArtMonthlyLimit,
+        dailyAttempts: aiConfig.artDailyAttempts,
         featureLabel: "8-bit art",
       });
       if (!monthly.ok) {
@@ -74,6 +78,7 @@ export async function POST(request: Request) {
       }
       return {
         ok: true,
+        release: monthly.release,
         quota: { remaining: monthly.remaining, limit: monthly.limit, windowDays: 30 },
       };
     },

@@ -37,6 +37,8 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "email-reset-password": { maxRequests: 8, windowMinutes: 15 },
   "ai-spec-assist": { maxRequests: 6, windowMinutes: 60 },
   "ai-pixel-art": { maxRequests: 3, windowMinutes: 60 },
+  "ai-spec-daily": { maxRequests: 24, windowMinutes: 1440 },
+  "ai-art-daily": { maxRequests: 6, windowMinutes: 1440 },
   "ai-spec-monthly": { maxRequests: 12, windowMinutes: 60 * 24 * 30 },
   "ai-pixel-art-monthly": { maxRequests: 2, windowMinutes: 60 * 24 * 30 },
 };
@@ -50,12 +52,12 @@ type SharedWriteRateLimit = (params: {
   maxRequests: number;
   windowMs: number;
   maxKeys: number;
-}) => Promise<RateLimitDecision | null>;
+}) => Promise<(RateLimitDecision & { release?: () => Promise<void> }) | null>;
 
 const checkProductionSharedLimit: SharedWriteRateLimit = async (params) => {
   if (process.env.NODE_ENV !== "production") return null;
   const { getConfig } = await import("./config.ts");
-  if (!getConfig().restrictedBeta) return null;
+  if (!getConfig().restrictedBeta && !params.bucket.startsWith("ai-")) return null;
 
   const { checkPostgresWriteRateLimit } = await import("./shared-write-rate-limit.ts");
   const { db } = await import("./db.ts");
@@ -105,7 +107,7 @@ export async function enforceWriteRateLimit(
 }
 
 export type MonthlyQuotaOutcome =
-  | { ok: true; remaining: number; limit: number; resetAtMs: number }
+  | { ok: true; remaining: number; limit: number; resetAtMs: number; release: () => Promise<void> }
   | { ok: false; response: Response };
 
 /**
@@ -118,6 +120,7 @@ export async function enforcePerUserMonthlyQuota(
     userId: string;
     maxRequests: number;
     featureLabel: string;
+    dailyAttempts?: number;
     nowMs?: number;
   },
   checkSharedLimit: SharedWriteRateLimit = checkProductionSharedLimit,
@@ -127,54 +130,71 @@ export async function enforcePerUserMonthlyQuota(
   const windowMs = 30 * 24 * 60 * 60 * 1000;
   const headers = { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" };
 
-  let decision: RateLimitDecision | null;
+  const unavailable = (): MonthlyQuotaOutcome => ({
+    ok: false, response: Response.json({ error: "AI quota checks are temporarily unavailable." },
+      { status: 503, headers: { ...headers, "Retry-After": "5" } }),
+  });
+  const now = params.nowMs ?? Date.now();
+  const localKey = bucket + ":" + userId;
+  let decision;
+  let undo: (() => Promise<void>) | undefined;
   try {
     decision = await checkSharedLimit({
-      bucket,
-      userId,
-      clientIp: "account",
-      maxRequests: limit,
-      windowMs,
-      maxKeys: MAX_KEYS_PER_BUCKET,
+      bucket, userId, clientIp: "account", maxRequests: limit, windowMs, maxKeys: MAX_KEYS_PER_BUCKET,
     });
-  } catch {
-    return {
-      ok: false,
-      response: Response.json(
-        { error: "Monthly quota checks are temporarily unavailable. Please try again shortly." },
-        { status: 503, headers: { ...headers, "Retry-After": "5" } },
-      ),
-    };
-  }
-
-  if (!decision) {
-    const cacheKey = `${bucket}:${limit}`;
-    let limiter = customQuotaLimiters.get(cacheKey);
-    if (!limiter) {
-      limiter = new SlidingWindowRateLimiter({ maxRequests: limit, windowMs, maxKeys: MAX_KEYS_PER_BUCKET });
-      customQuotaLimiters.set(cacheKey, limiter);
+    if (decision) {
+      undo = decision.release;
+    } else {
+      const local = quotaLimiter(bucket, limit, windowMs);
+      decision = local.check(localKey, now);
+      undo = async () => local.release(localKey, now);
     }
-    decision = limiter.check(`${bucket}:${userId}`, params.nowMs);
+  } catch {
+    return unavailable();
   }
-
   if (!decision.allowed) {
     return {
       ok: false,
-      response: Response.json(
-        {
-          error: `Monthly ${featureLabel} allowance reached (${limit} per rolling 30-day period).`,
-          quota: { remaining: 0, limit, windowDays: 30 },
-        },
-        { status: 429, headers: { ...headers, ...buildRateLimitHeaders(decision) } },
-      ),
+      response: Response.json({
+        error: decision.saturated ? "AI capacity temporarily unavailable." :
+          `Monthly ${featureLabel} allowance reached (${limit} per rolling 30-day period).`,
+        ...(decision.saturated ? {} : { quota: { remaining: 0, limit, windowDays: 30 } }),
+      }, { status: decision.saturated ? 503 : 429, headers: { ...headers, ...buildRateLimitHeaders(decision) } }),
     };
   }
+  if (!undo) return unavailable();
+  const refund = undo;
+  let released: Promise<void> | undefined;
+  const release = () => released ??= refund();
 
-  return {
-    ok: true,
-    remaining: decision.remaining,
-    limit: decision.limit,
-    resetAtMs: decision.resetAtMs,
-  };
+  // The deployment cap counts all dispatched attempts, even when the provider
+  // fails. Charge it only after admission to the member's rolling allowance.
+  const daily = bucket === "ai-spec-monthly" ? "ai-spec-daily" : "ai-art-daily";
+  const maxRequests = params.dailyAttempts ?? WRITE_LIMITS[daily].maxRequests;
+  const day = 86_400_000;
+  try {
+    if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 60) throw new Error("Invalid daily cap");
+    const global = await checkSharedLimit({
+      bucket: daily, userId: "deployment", clientIp: "all", maxRequests, windowMs: day, maxKeys: MAX_KEYS_PER_BUCKET,
+    }) ?? quotaLimiter(daily, maxRequests, day).check(daily, now);
+    if (!global.allowed) {
+      await release();
+      return { ok: false, response: Response.json({ error: "Daily AI capacity reached. Try again later." },
+        { status: 429, headers: { ...headers, ...buildRateLimitHeaders(global) } }) };
+    }
+  } catch {
+    await release().catch(() => {});
+    return unavailable();
+  }
+  return { ok: true, remaining: decision.remaining, limit, resetAtMs: decision.resetAtMs, release };
 }
 
+function quotaLimiter(bucket: string, maxRequests: number, windowMs: number) {
+  const key = bucket + ":" + maxRequests;
+  let limiter = customQuotaLimiters.get(key);
+  if (!limiter) {
+    limiter = new SlidingWindowRateLimiter({ maxRequests, windowMs, maxKeys: MAX_KEYS_PER_BUCKET });
+    customQuotaLimiters.set(key, limiter);
+  }
+  return limiter;
+}

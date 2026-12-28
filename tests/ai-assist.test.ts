@@ -451,11 +451,9 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     });
     assert.equal(privOk.ok, true);
 
-    // JSON extraction & normalization fallbacks
+    // Extract fenced JSON but never substitute invented requirements for an empty response.
     assert.deepEqual(extractJsonObjectFromText('Here you go:\n```json\n{"ok":true}\n```'), { ok: true });
-    const normalized = normalizeExpandedSpecOutput({}, { prompt: "- fast cache\n- zero deps" });
-    assert.ok(normalized.title.length >= 4);
-    assert.ok(normalized.requirements.length >= 1);
+    assert.throws(() => normalizeExpandedSpecOutput({}, { prompt: "fast cache" }), /Incomplete/);
   });
 
   it("wires CSRF, auth, rate limiting, monthly quotas, no-store headers, and opt-in Pro composer controls", () => {

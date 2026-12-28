@@ -25,6 +25,18 @@ export default function PrivacyPolicyPage() {
         {deviceEnabled(config) && <p>For passwordless sign-in, we email an approval link. We use a temporary browser cookie and a one-time request record to sign in the requesting tab. Requests expire after ten minutes and expired records are cleared on subsequent requests.</p>}
       </header>
 
+      {(config.aiSpecAssistEnabled || config.aiPixelArtEnabled) && (
+        <section className="space-y-2">
+          <h2 className="text-lg font-semibold">Optional AI generation</h2>
+          {config.aiSpecAssistEnabled && <p>Expanding a draft sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {config.aiSpecProcessor}.</p>}
+          {config.aiPixelArtEnabled && <p>Generating art sends your title, up to 600 context characters and style hint to {config.aiArtProcessor}.</p>}
+          <p>These requests happen only when you choose generation, even before publication. {config.aiAllowPrivateProjects
+            ? "This also applies to private drafts."
+            : "Generation is blocked for drafts marked private."} Keep sensitive information out. Provider retention and training policies may vary. Verify generated claims and usage rights before sharing.</p>
+          <p>Production AI limits use database request times and hashed identifiers. The account allowance covers a rolling 30 days. Expired counters are cleared on the next check for that action.</p>
+        </section>
+      )}
+
       <section className="space-y-2">
         <h2 className="text-lg font-semibold text-slate-100">Who can see your work</h2>
         <p>
@@ -104,7 +116,7 @@ export default function PrivacyPolicyPage() {
           This site does not process payments or payouts.
           {config.restrictedBeta && process.env.NODE_ENV === "production"
             ? "For write limits, the database stores request times and a keyed hash of the action, account ID and network identifier. The latter can include an IP address when a trusted proxy is configured. Expired counters are removed on the next check for that action."
-            : "Write limits use temporary in-process identifiers, which may include IP information depending on proxy configuration."}
+            : "Except for production AI requests, write limits use temporary in-process identifiers, which may include IP information depending on proxy configuration."}
         </p>
         <p>
           {config.restrictedBeta ? "The beta composer does not read or save tab drafts. Clear site data after using a shared device." : <>

@@ -176,6 +176,15 @@ export class SlidingWindowRateLimiter implements RateLimiter {
     };
   }
 
+  /** Undo exactly one reservation, including when multiple hits share a millisecond. */
+  release(key: string, hit: number) {
+    const hits = this.hits.get(key);
+    if (!hits) return;
+    const index = hits.indexOf(hit);
+    if (index >= 0) hits.splice(index, 1);
+    if (!hits.length) this.hits.delete(key);
+  }
+
   private reclaimStaleEntries(cutoff: number): void {
     for (const [k, timestamps] of this.hits) {
       const recent = timestamps.filter((ts) => ts > cutoff);
@@ -245,7 +254,9 @@ export type WriteRateLimitBucket =
   | "ai-spec-assist"
   | "ai-pixel-art"
   | "ai-spec-monthly"
-  | "ai-pixel-art-monthly";
+  | "ai-pixel-art-monthly"
+  | "ai-spec-daily"
+  | "ai-art-daily";
 
 export const ABUSE_REPORT_REASONS = [
   "SPAM",

@@ -1,5 +1,6 @@
 "use client";
 
+import { mergeSuggestion, type DraftFields } from "@/lib/ai/proposal";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -40,6 +41,8 @@ interface QuickAddComposerProps {
   proAnnualPriceLabel?: string;
   aiSpecAssistEnabled?: boolean;
   aiPixelArtEnabled?: boolean;
+  aiSpecProcessor?: string;
+  aiArtProcessor?: string;
   aiAllowPrivateProjects?: boolean;
   aiRequirePro?: boolean;
   aiSpecMonthlyLimit?: number;
@@ -65,13 +68,7 @@ interface StagedImageDraft {
   pixelated?: boolean;
 }
 
-interface ComposerUndoSnapshot {
-  title: string;
-  description: string;
-  deliverable: string;
-  tagsText: string;
-  requirements: RequirementDraftInput[];
-}
+type SpecChange = { key: string; fields: DraftFields };
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_STAGED_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -88,6 +85,8 @@ export function QuickAddComposer({
   proAnnualPriceLabel = "$10/year",
   aiSpecAssistEnabled = false,
   aiPixelArtEnabled = false,
+  aiSpecProcessor,
+  aiArtProcessor,
   aiAllowPrivateProjects = false,
   aiRequirePro = true,
   aiSpecMonthlyLimit = 12,
@@ -116,10 +115,17 @@ export function QuickAddComposer({
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiExpanding, setAiExpanding] = useState(false);
   const [aiExpandError, setAiExpandError] = useState<string | null>(null);
-  const [aiUndoSnapshot, setAiUndoSnapshot] = useState<ComposerUndoSnapshot | null>(null);
+  const [aiUndoSnapshot, setAiUndoSnapshot] = useState<SpecChange | null>(null);
+  const [proposal, setProposal] = useState<SpecChange | null>(null);
+  const generation = useRef(0);
+  const draft = { title, description, deliverable, tagsText, requirements };
+  const draftKey = (fields: DraftFields) => JSON.stringify([fields, newReqTitle, visibility, aiPrompt]);
+  const currentKey = draftKey(draft);
   const [specQuotaRemaining, setSpecQuotaRemaining] = useState<number | null>(null);
   const [pixelArtStyleHint, setPixelArtStyleHint] = useState("");
   const [generatingPixelArt, setGeneratingPixelArt] = useState(false);
+  const [art, setArt] = useState<{ key: string; file: File; altText: string } | null>(null);
+  const artKey = JSON.stringify([title, description, visibility, pixelArtStyleHint]);
   const [pixelQuotaRemaining, setPixelQuotaRemaining] = useState<number | null>(null);
   const [restoredDraft, setRestoredDraft] = useState(false);
   const [bountyResetNotice, setBountyResetNotice] = useState<string | null>(null);
@@ -178,6 +184,7 @@ export function QuickAddComposer({
 
   useEffect(() => {
     return () => {
+      generation.current++;
       for (const item of stagedImagesRef.current) {
         URL.revokeObjectURL(item.previewUrl);
       }
@@ -191,6 +198,10 @@ export function QuickAddComposer({
   }, [createdResult]);
 
   function resetComposerFields() {
+    generation.current++;
+    setProposal(null);
+    setAiExpanding(false);
+    setGeneratingPixelArt(false);
     const empty = createEmptyComposerState();
     setTitle(empty.title);
     setDescription(empty.description);
@@ -208,6 +219,7 @@ export function QuickAddComposer({
     setAiPrompt("");
     setAiExpandError(null);
     setAiUndoSnapshot(null);
+    setArt(null);
     setPixelArtStyleHint("");
     setFieldErrors({});
     setError(null);
@@ -233,6 +245,11 @@ export function QuickAddComposer({
       return;
     }
 
+    if (newReqTitle.trim()) {
+      setAiExpandError("Add or clear the unfinished checklist item first.");
+      return;
+    }
+    const epoch = generation.current;
     setAiExpanding(true);
     try {
       const res = await fetch("/api/ai/expand-spec", {
@@ -244,7 +261,7 @@ export function QuickAddComposer({
           description: description.trim() || undefined,
           deliverable: deliverable.trim() || undefined,
           tags: parseTagsInput(tagsText),
-          requirements,
+          requirements: requirements.map(({ title, priority }) => ({ title, priority })),
           visibility,
         }),
       });
@@ -260,6 +277,7 @@ export function QuickAddComposer({
         error?: string;
       } | null;
 
+      if (epoch !== generation.current) return;
       if (typeof json?.quota?.remaining === "number") {
         setSpecQuotaRemaining(json.quota.remaining);
       }
@@ -269,37 +287,39 @@ export function QuickAddComposer({
         return;
       }
 
-      setAiUndoSnapshot({
-        title,
-        description,
-        deliverable,
-        tagsText,
-        requirements,
-      });
-      setTitle(json.draft.title);
-      setDescription(json.draft.description);
-      setDeliverable(json.draft.deliverable);
-      setTagsText(json.draft.tags.join(", "));
-      setRequirements(json.draft.requirements);
-      setFieldErrors({});
-      setError(null);
-      setLiveAnnouncement("Expanded specification with AI. Review and edit any field before publishing.");
+      const fields = mergeSuggestion(draft, json.draft);
+      setProposal({ key: currentKey, fields });
+      setLiveAnnouncement("Review the suggested additions before applying them.");
     } catch {
-      setAiExpandError("Network error while calling AI spec assistant.");
+      if (epoch === generation.current) setAiExpandError("Unable to get suggestions. Your draft is unchanged.");
     } finally {
-      setAiExpanding(false);
+      if (epoch === generation.current) setAiExpanding(false);
     }
   }
 
+  function replaceFields(fields: DraftFields) {
+    setTitle(fields.title);
+    setDescription(fields.description);
+    setDeliverable(fields.deliverable);
+    setTagsText(fields.tagsText);
+    setRequirements(fields.requirements);
+    setFieldErrors({});
+    setError(null);
+    setProposal(null);
+  }
+
   function handleUndoAiExpand() {
-    if (!aiUndoSnapshot) return;
-    setTitle(aiUndoSnapshot.title);
-    setDescription(aiUndoSnapshot.description);
-    setDeliverable(aiUndoSnapshot.deliverable);
-    setTagsText(aiUndoSnapshot.tagsText);
-    setRequirements(aiUndoSnapshot.requirements);
+    if (!aiUndoSnapshot || aiUndoSnapshot.key !== currentKey) return;
+    replaceFields(aiUndoSnapshot.fields);
     setAiUndoSnapshot(null);
     setLiveAnnouncement("Restored your previous draft before AI expansion.");
+  }
+
+  function applySuggestion() {
+    if (!proposal || proposal.key !== currentKey || submittingRef.current) return;
+    setAiUndoSnapshot({ key: draftKey(proposal.fields), fields: draft });
+    replaceFields(proposal.fields);
+    setLiveAnnouncement("Added suggestions to your draft. Review them before publishing.");
   }
 
   async function handleGeneratePixelArt() {
@@ -317,6 +337,7 @@ export function QuickAddComposer({
       return;
     }
 
+    const epoch = generation.current;
     setGeneratingPixelArt(true);
     try {
       const res = await fetch("/api/ai/pixel-art", {
@@ -324,7 +345,7 @@ export function QuickAddComposer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: title.trim(),
-          description: description.trim(),
+          description: description.trim().slice(0, 600),
           styleHint: pixelArtStyleHint.trim() || undefined,
           visibility,
         }),
@@ -341,6 +362,7 @@ export function QuickAddComposer({
         error?: string;
       } | null;
 
+      if (epoch !== generation.current) return;
       if (typeof json?.quota?.remaining === "number") {
         setPixelQuotaRemaining(json.quota.remaining);
       }
@@ -361,21 +383,12 @@ export function QuickAddComposer({
         bytes[i] = binaryStr.charCodeAt(i);
       }
       const file = new File([bytes], json.image.filename, { type: json.image.mimeType });
-      setStagedImages((prev) => [
-        ...prev,
-        {
-          id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-          file,
-          previewUrl: URL.createObjectURL(file),
-          altText: json.image!.altText,
-          pixelated: true,
-        },
-      ]);
-      setLiveAnnouncement("Generated 8-bit pixel art and staged it for upload.");
+      setArt({ key: artKey, file, altText: json.image.altText });
+      setLiveAnnouncement("Review the illustration before adding it.");
     } catch {
-      setStagedImageError("Network error while generating 8-bit art.");
+      if (epoch === generation.current) setStagedImageError("Network error while generating 8-bit art.");
     } finally {
-      setGeneratingPixelArt(false);
+      if (epoch === generation.current) setGeneratingPixelArt(false);
     }
   }
 
@@ -485,7 +498,7 @@ export function QuickAddComposer({
 
   async function submitForm() {
     if (
-      submittingRef.current ||
+      aiExpanding || generatingPixelArt || !!proposal || !!art || submittingRef.current ||
       !shouldAllowComposerSubmit({ submitting, hasCreatedResult: Boolean(createdResult) })
     ) {
       return;
@@ -834,8 +847,8 @@ export function QuickAddComposer({
                 <span>AI Spec Assistant{aiPixelArtEnabled ? " & 8-Bit Art" : ""} · Pro Perk</span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Turn short bulleted ideas into full Markdown specs ({aiSpecMonthlyLimit}/mo
-                {aiPixelArtEnabled ? ` + ${aiPixelArtMonthlyLimit} retro 8-bit images/mo` : ""}) with Pro ({proAnnualPriceLabel}).
+                Turn short bulleted ideas into full Markdown specs ({aiSpecMonthlyLimit} per rolling 30 days
+                {aiPixelArtEnabled ? ` + ${aiPixelArtMonthlyLimit} retro 8-bit images per rolling 30 days` : ""}) with Pro ({proAnnualPriceLabel}), subject to shared daily limits.
               </p>
             </div>
             <Link
@@ -858,11 +871,11 @@ export function QuickAddComposer({
               </span>
               <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-300">
                 {specQuotaRemaining !== null
-                  ? `${specQuotaRemaining}/${aiSpecMonthlyLimit} left this month`
-                  : `${aiSpecMonthlyLimit}/mo included`}
+                  ? `${specQuotaRemaining}/${aiSpecMonthlyLimit} left in rolling 30 days`
+                  : `${aiSpecMonthlyLimit} per rolling 30 days included`}
               </span>
             </div>
-            {aiUndoSnapshot && (
+            {aiUndoSnapshot?.key === currentKey && !proposal && !submitting && !aiExpanding && (
               <button
                 type="button"
                 onClick={handleUndoAiExpand}
@@ -873,6 +886,22 @@ export function QuickAddComposer({
               </button>
             )}
           </div>
+          <p className="text-xs">Expand sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {aiSpecProcessor}. Keep sensitive data out. AI can invent or miss requirements. Verify accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.</p>
+          {proposal && (
+            <section aria-label="Suggested additions" className="space-y-2 rounded-lg border p-3 text-sm">
+              {proposal.key !== currentKey
+                ? <p>Your draft changed. Discard these suggestions to continue.</p>
+                : <>
+                    <strong>Review additions before applying</strong>
+                    {(["title", "description", "deliverable", "tagsText"] as const).map(k =>
+                      draft[k] !== proposal.fields[k] && <p key={k} className="whitespace-pre-wrap break-words">{proposal.fields[k]}</p>)}
+                    <ul>{proposal.fields.requirements.slice(requirements.length).map(item =>
+                      <li key={item.title}>{item.priority === "MUST_HAVE" ? "Must have" : "Nice to have"} — {item.title}</li>)}</ul>
+                    <button type="button" className="underline" onClick={applySuggestion}>Apply additions</button>{" "}
+                  </>}
+              <button type="button" className="underline" onClick={() => setProposal(null)}>Discard suggestions</button>
+            </section>
+          )}
           <label htmlFor="ai-spec-prompt" className="block text-[11px] text-slate-400">
             Paste a short description or bulleted list — or leave blank to expand what you already typed below.
           </label>
@@ -882,7 +911,7 @@ export function QuickAddComposer({
             onChange={(e) => setAiPrompt(e.target.value)}
             rows={2}
             maxLength={2500}
-            disabled={aiExpanding || aiBlockedForPrivate}
+            disabled={submitting || !!proposal || aiExpanding || aiBlockedForPrivate}
             placeholder="e.g. CLI tool to sync Obsidian notes to Notion:\n- two-way markdown sync\n- conflict preview\n- dry-run mode"
             className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none disabled:opacity-50"
           />
@@ -895,7 +924,7 @@ export function QuickAddComposer({
             <button
               type="button"
               onClick={handleExpandWithAi}
-              disabled={aiExpanding || aiBlockedForPrivate}
+              disabled={submitting || !!proposal || aiExpanding || aiBlockedForPrivate}
               className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/70 disabled:opacity-50"
             >
               <Sparkles size={13} aria-hidden="true" />
@@ -1156,14 +1185,14 @@ export function QuickAddComposer({
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
                 onChange={handleStageImageFile}
-                disabled={stagedImages.length >= MAX_STAGED_IMAGES}
+                disabled={generatingPixelArt || submitting || stagedImages.length >= MAX_STAGED_IMAGES}
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-200"
               />
               {aiPixelArtEnabled && (
                 aiLockedBehindPro ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-[11px] text-slate-300">
                     <span>
-                      Retro 8-bit art generation ({aiPixelArtMonthlyLimit}/mo) is included with Pro ({proAnnualPriceLabel}).
+                      Retro 8-bit art generation ({aiPixelArtMonthlyLimit} per rolling 30 days) is included with Pro ({proAnnualPriceLabel}), subject to shared daily limits.
                     </span>
                     <Link href="/account" className="font-semibold text-emerald-300 hover:underline">
                       Upgrade to Pro →
@@ -1171,6 +1200,21 @@ export function QuickAddComposer({
                   </div>
                 ) : (
                 <div className="space-y-1.5 pt-1">
+                  {art && (
+                    <section className="space-y-1">
+                      {art.key === artKey && stagedImages.length < MAX_STAGED_IMAGES ? <>
+                        <ArtPreview file={art.file} alt={art.altText} />
+                        <button type="button" className="underline" onClick={() => {
+                          const item = { id: crypto.randomUUID(), file: art.file,
+                            previewUrl: URL.createObjectURL(art.file), altText: art.altText, pixelated: true };
+                          setStagedImages(prev => [...prev, item]);
+                          setArt(null);
+                        }}>Add illustration</button>{" "}
+                      </> : <p>Check your draft and attachment limit before adding this image.</p>}
+                      <button type="button" className="underline" onClick={() => setArt(null)}>Discard illustration</button>
+                    </section>
+                  )}
+                  <p className="text-xs">Generate sends the title, first 600 context characters and style hint to {aiArtProcessor}. Avoid sensitive data. Art can misrepresent the project. Check accuracy and rights before publishing. Successful requests count even if discarded, subject to shared daily limits.</p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       id="ai-pixel-art-hint"
@@ -1178,14 +1222,14 @@ export function QuickAddComposer({
                       value={pixelArtStyleHint}
                       onChange={(e) => setPixelArtStyleHint(e.target.value)}
                       maxLength={160}
-                      disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
+                      disabled={!!art || submitting || generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
                       placeholder="Optional 8-bit style hint (e.g. retro terminal, neon cyan)..."
                       className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
                     />
                     <button
                       type="button"
                       onClick={handleGeneratePixelArt}
-                      disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
+                      disabled={!!art || submitting || generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
                       className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400/70 disabled:opacity-50"
                     >
                       <Sparkles size={13} aria-hidden="true" />
@@ -1194,8 +1238,8 @@ export function QuickAddComposer({
                   </div>
                   <p className="font-mono text-[10px] text-slate-500">
                     {pixelQuotaRemaining !== null
-                      ? `${pixelQuotaRemaining}/${aiPixelArtMonthlyLimit} 8-bit generations left this month`
-                      : `${aiPixelArtMonthlyLimit}/mo included · staged as PNG for upload`}
+                      ? `${pixelQuotaRemaining}/${aiPixelArtMonthlyLimit} 8-bit generations left in rolling 30 days`
+                      : `${aiPixelArtMonthlyLimit} per rolling 30 days included · available to review`}
                   </p>
                 </div>
                 )
@@ -1262,7 +1306,7 @@ export function QuickAddComposer({
         </span>
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || aiExpanding || generatingPixelArt || !!proposal || !!art}
           className="rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-5 py-2 text-sm font-bold text-slate-950 disabled:opacity-60"
         >
           {submitting
@@ -1276,4 +1320,14 @@ export function QuickAddComposer({
       </div>
     </form>
   );
+}
+
+function ArtPreview({ file, alt }: { file: File; alt: string }) {
+  const image = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    if (image.current) image.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <img ref={image} alt={alt} className="max-h-48 rounded" />;
 }

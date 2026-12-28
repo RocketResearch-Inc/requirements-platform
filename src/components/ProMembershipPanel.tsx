@@ -329,12 +329,12 @@ export function ProMembershipPanel({
             {(aiSpecAssistEnabled || aiPixelArtEnabled) && (
               <li className="rounded-lg border border-sky-400/25 bg-sky-400/5 p-3 sm:col-span-2">
                 <strong className="block text-sky-200">
-                  AI Spec Assistant{aiPixelArtEnabled ? " & Retro 8-Bit Art" : ""}
+                  {aiSpecAssistEnabled ? "AI Spec Assistant" : ""}{aiSpecAssistEnabled && aiPixelArtEnabled ? " & " : ""}{aiPixelArtEnabled ? "8-Bit Art" : ""}
                 </strong>
                 <span className="text-[11px] text-slate-300">
                   Includes up to {aiSpecAssistEnabled ? `${aiSpecMonthlyLimit} AI spec expansions` : ""}
                   {aiSpecAssistEnabled && aiPixelArtEnabled ? " and " : ""}
-                  {aiPixelArtEnabled ? `${aiPixelArtMonthlyLimit} 8-bit project artworks` : ""} per 30 days inside Post Requirements.
+                  {aiPixelArtEnabled ? `${aiPixelArtMonthlyLimit} 8-bit project artworks` : ""} per rolling 30 days, subject to shared daily capacity.
                 </span>
               </li>
             )}
@@ -347,12 +347,12 @@ export function ProMembershipPanel({
               <div className="space-y-0.5">
                 <div className="inline-flex items-center gap-1.5 font-semibold text-sky-200">
                   <Sparkles size={13} aria-hidden="true" />
-                  <span>AI Spec Assistant{aiPixelArtEnabled ? " & 8-Bit Art" : ""} Active</span>
+                  <span>{aiSpecAssistEnabled ? "AI Spec Assistant" : ""}{aiSpecAssistEnabled && aiPixelArtEnabled ? " & " : ""}{aiPixelArtEnabled ? "8-Bit Art" : ""} Active</span>
                 </div>
                 <p className="text-[11px] text-slate-300">
                   Your Pro membership includes up to {aiSpecAssistEnabled ? `${aiSpecMonthlyLimit} spec expansions` : ""}
                   {aiSpecAssistEnabled && aiPixelArtEnabled ? " and " : ""}
-                  {aiPixelArtEnabled ? `${aiPixelArtMonthlyLimit} retro 8-bit artworks` : ""} every 30 days inside Post Requirements.
+                  {aiPixelArtEnabled ? `${aiPixelArtMonthlyLimit} retro 8-bit artworks` : ""} per rolling 30 days, subject to shared daily capacity.
                 </p>
               </div>
               <Link

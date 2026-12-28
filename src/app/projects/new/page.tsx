@@ -23,6 +23,7 @@ export default async function NewProjectPage() {
     redirect("/signin?returnTo=/projects/new");
   }
 
+  const showAi = !config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock";
   const billingEnabled = config.platformMode === "hosted" && config.billingProvider === "mock";
 
   return (
@@ -49,8 +50,10 @@ export default async function NewProjectPage() {
         uploadsEnabled={config.imageUploadsEnabled}
         isMockBilling={config.billingProvider === "mock"}
         proAnnualPriceLabel={config.proAnnualPriceLabel}
-        aiSpecAssistEnabled={config.aiSpecAssistEnabled}
-        aiPixelArtEnabled={config.aiPixelArtEnabled}
+        aiSpecAssistEnabled={showAi && config.aiSpecAssistEnabled}
+        aiPixelArtEnabled={showAi && config.aiPixelArtEnabled}
+        aiSpecProcessor={config.aiSpecProcessor}
+        aiArtProcessor={config.aiArtProcessor}
         aiAllowPrivateProjects={config.aiAllowPrivateProjects}
         aiRequirePro={config.aiRequirePro}
         aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}

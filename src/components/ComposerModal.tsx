@@ -40,6 +40,8 @@ interface ComposerModalHostProps {
   proAnnualPriceLabel?: string;
   aiSpecAssistEnabled?: boolean;
   aiPixelArtEnabled?: boolean;
+  aiSpecProcessor?: string;
+  aiArtProcessor?: string;
   aiAllowPrivateProjects?: boolean;
   aiRequirePro?: boolean;
   aiSpecMonthlyLimit?: number;
@@ -57,6 +59,8 @@ export function ComposerModalHost({
   proAnnualPriceLabel = "$10/year",
   aiSpecAssistEnabled = false,
   aiPixelArtEnabled = false,
+  aiSpecProcessor,
+  aiArtProcessor,
   aiAllowPrivateProjects = false,
   aiRequirePro = true,
   aiSpecMonthlyLimit = 12,
@@ -181,6 +185,8 @@ export function ComposerModalHost({
             proAnnualPriceLabel={proAnnualPriceLabel}
             aiSpecAssistEnabled={aiSpecAssistEnabled}
             aiPixelArtEnabled={aiPixelArtEnabled}
+            aiSpecProcessor={aiSpecProcessor}
+            aiArtProcessor={aiArtProcessor}
             aiAllowPrivateProjects={aiAllowPrivateProjects}
             aiRequirePro={aiRequirePro}
             aiSpecMonthlyLimit={aiSpecMonthlyLimit}

@@ -3,7 +3,7 @@
  * AI spec expansion and 8-bit pixel-art generation.
  *
  * All features default to OFF unless explicitly enabled via environment variables.
- * Private project content is never sent to external AI providers unless the
+ * Drafts explicitly marked PRIVATE are blocked unless the
  * deployment explicitly sets AI_ALLOW_PRIVATE_PROJECTS=true (intended only for
  * zero-training commercial/cloud-credit endpoints).
  */
@@ -39,6 +39,8 @@ export interface AiAssistConfig {
   imageModel: string;
   imageApiKey: string | null;
   imageBaseUrl: string | null;
+  specDailyAttempts: number;
+  artDailyAttempts: number;
   azureApiVersion: string;
   timeoutMs: number;
 }
@@ -120,50 +122,51 @@ function firstNonEmpty(...values: Array<string | undefined>): string | null {
   return null;
 }
 
-function validateProviderBaseUrl(raw: string | null, isProd: boolean): string | null {
+// Native adapters have fixed origins. Only the compatible adapter accepts
+// arbitrary explicit endpoints and only with its own feature-specific key.
+type Provider = AiSpecProvider | AiImageProvider;
+function endpoint(provider: Provider | null, raw: string | null, prod: boolean): string | null {
   if (!raw) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return null;
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  if (url.username || url.password || /[?#\\\s]/.test(raw)) return null;
+  if (provider === "azure-openai") {
+    if (url.protocol !== "https:" || url.port || url.pathname !== "/" ||
+        !/^[a-z0-9-]+\.openai\.azure\.com$/.test(url.hostname)) return null;
+    return url.origin;
   }
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    return null;
-  }
-  const host = parsed.hostname.toLowerCase();
-  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
-  if (parsed.protocol === "https:") {
-    return raw.replace(/\/+$/, "");
-  }
-  if (!isProd && parsed.protocol === "http:" && isLoopback) {
-    return raw.replace(/\/+$/, "");
-  }
-  return null;
+  if (provider !== "openai-compatible") return null;
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(local && !prod && url.protocol === "http:")) return null;
+  return url.href.replace(/\/+$/, "");
 }
 
-function resolveApiKeyForProvider(
-  provider: AiSpecProvider | AiImageProvider | null,
-  explicitKey: string | null,
+function credentials(
+  provider: Provider | null,
+  kind: "SPEC" | "IMAGE",
   env: Record<string, string | undefined>,
-): string | null {
-  if (!provider || provider === "mock") return null;
-  if (explicitKey) return explicitKey;
+  prod: boolean,
+) {
+  const specific = firstNonEmpty(env["AI_" + kind + "_BASE_URL"]);
+  const legacy = firstNonEmpty(env.AI_BASE_URL);
+  const raw = specific ?? legacy ??
+    (provider === "azure-openai" ? firstNonEmpty(env.AZURE_OPENAI_ENDPOINT) : null);
+  const baseUrl = endpoint(provider, raw, prod);
+  const explicit = firstNonEmpty(env["AI_" + kind + "_API_KEY"]);
+  const nativeKey = provider === "openai" ? env.OPENAI_API_KEY
+    : provider === "azure-openai" && (!specific || specific === env.AZURE_OPENAI_ENDPOINT) ? env.AZURE_OPENAI_API_KEY
+    : provider === "gemini" ? env.GEMINI_API_KEY
+    : provider === "anthropic" ? env.ANTHROPIC_API_KEY : undefined;
+  const needsEndpoint = provider === "openai-compatible" || provider === "azure-openai";
+  const compatible = provider !== "openai-compatible" || Boolean(specific && explicit);
+  const valid = !legacy && compatible && (needsEndpoint ? !!baseUrl : !raw);
+  const apiKey = valid ? firstNonEmpty(explicit ?? undefined, nativeKey) : null;
+  return { baseUrl, apiKey, ready: valid && (provider === "mock" ? !prod : Boolean(provider && apiKey)) };
+}
 
-  switch (provider) {
-    case "openai":
-      return firstNonEmpty(env.AI_API_KEY, env.OPENAI_API_KEY);
-    case "azure-openai":
-      return firstNonEmpty(env.AI_API_KEY, env.AZURE_OPENAI_API_KEY);
-    case "gemini":
-      return firstNonEmpty(env.AI_API_KEY, env.GEMINI_API_KEY, env.GOOGLE_API_KEY);
-    case "anthropic":
-      return firstNonEmpty(env.AI_API_KEY, env.ANTHROPIC_API_KEY);
-    case "openai-compatible":
-      return firstNonEmpty(env.AI_API_KEY, env.OPENAI_API_KEY);
-    case "pixel-grid":
-      return firstNonEmpty(env.AI_SPEC_API_KEY, env.AI_API_KEY);
-  }
+function attemptCap(raw: string | undefined, fallback: number) {
+  if (raw === undefined) return fallback;
+  return /^(?:[1-9]|[1-5]\d|60)$/.test(raw.trim()) ? Number(raw) : 0;
 }
 
 function parseTimeoutMs(raw: string | undefined): number {
@@ -185,40 +188,6 @@ function parseImageProvider(raw: string | undefined): AiImageProvider | null {
   return normalized;
 }
 
-function isSpecProviderConfigured(params: {
-  provider: AiSpecProvider | null;
-  apiKey: string | null;
-  baseUrl: string | null;
-  isProd: boolean;
-}): boolean {
-  const { provider, apiKey, baseUrl, isProd } = params;
-  if (!provider) return false;
-  if (provider === "mock") return !isProd;
-  if (!apiKey) return false;
-  if ((provider === "azure-openai" || provider === "openai-compatible") && !baseUrl) {
-    return false;
-  }
-  return true;
-}
-
-function isImageProviderConfigured(params: {
-  provider: AiImageProvider | null;
-  apiKey: string | null;
-  baseUrl: string | null;
-  specReady: boolean;
-  isProd: boolean;
-}): boolean {
-  const { provider, apiKey, baseUrl, specReady, isProd } = params;
-  if (!provider) return false;
-  if (provider === "mock") return !isProd;
-  if (provider === "pixel-grid") return specReady;
-  if (!apiKey) return false;
-  if ((provider === "azure-openai" || provider === "openai-compatible") && !baseUrl) {
-    return false;
-  }
-  return true;
-}
-
 export function loadAiAssistConfig(
   env: Record<string, string | undefined> = process.env,
   options?: { allowReadOnlyPreview?: boolean },
@@ -234,55 +203,34 @@ export function loadAiAssistConfig(
   const pixelArtMonthlyLimit = parseMonthlyQuota(env.AI_PIXEL_ART_MONTHLY_LIMIT, 2);
 
   const specProvider = parseSpecProvider(env.AI_SPEC_PROVIDER ?? env.AI_PROVIDER);
-  const rawSpecBaseUrl = firstNonEmpty(env.AI_SPEC_BASE_URL, env.AI_BASE_URL, env.AZURE_OPENAI_ENDPOINT);
-  const specBaseUrl = validateProviderBaseUrl(rawSpecBaseUrl, isProd);
-  const specApiKey = resolveApiKeyForProvider(specProvider, firstNonEmpty(env.AI_SPEC_API_KEY), env);
-  const specModel =
-    firstNonEmpty(env.AI_SPEC_MODEL) ?? (specProvider ? DEFAULT_SPEC_MODELS[specProvider] : "");
-
-  const specConfigured = isSpecProviderConfigured({
-    provider: specProvider,
-    apiKey: specApiKey,
-    baseUrl: specBaseUrl,
-    isProd,
-  });
-
-  const explicitImageProvider = parseImageProvider(env.AI_IMAGE_PROVIDER);
-  // If pixel art is opted in without an explicit image provider, fall back to
-  // `pixel-grid` when a text spec provider is configured so Claude/text-only credits still work.
-  const imageProvider: AiImageProvider | null =
-    explicitImageProvider ??
-    (requestedImage && specConfigured ? "pixel-grid" : null);
-
-  const rawImageBaseUrl = firstNonEmpty(env.AI_IMAGE_BASE_URL, env.AI_BASE_URL, env.AZURE_OPENAI_ENDPOINT);
-  const imageBaseUrl = validateProviderBaseUrl(rawImageBaseUrl, isProd);
-  const imageApiKey = resolveApiKeyForProvider(imageProvider, firstNonEmpty(env.AI_IMAGE_API_KEY), env);
-  const imageModel =
-    firstNonEmpty(env.AI_IMAGE_MODEL) ?? (imageProvider ? DEFAULT_IMAGE_MODELS[imageProvider] : "");
-
-  const imageConfigured = isImageProviderConfigured({
-    provider: imageProvider,
-    apiKey: imageApiKey,
-    baseUrl: imageBaseUrl,
-    specReady: specConfigured,
-    isProd,
-  });
-
+  const spec = credentials(specProvider, "SPEC", env, isProd);
+  const specModel = firstNonEmpty(env.AI_SPEC_MODEL) ?? (specProvider ? DEFAULT_SPEC_MODELS[specProvider] : "");
+  // Omission alone allows the text-only grid default. A typo never switches processors.
+  const implicitGrid = env.AI_IMAGE_PROVIDER === undefined && requestedImage && spec.ready &&
+    !firstNonEmpty(env.AI_IMAGE_BASE_URL, env.AI_IMAGE_API_KEY, env.AI_IMAGE_MODEL);
+  const imageProvider = implicitGrid ? (specProvider === "mock" ? "mock" : "pixel-grid") : parseImageProvider(env.AI_IMAGE_PROVIDER);
+  const image = credentials(imageProvider, "IMAGE", env, isProd);
+  const imageModel = firstNonEmpty(env.AI_IMAGE_MODEL) ?? (imageProvider ? DEFAULT_IMAGE_MODELS[imageProvider] : "");
+  const gridReady = spec.ready && specProvider !== "mock" && !firstNonEmpty(env.AI_IMAGE_BASE_URL, env.AI_IMAGE_API_KEY, env.AI_IMAGE_MODEL);
+  const specDailyAttempts = attemptCap(env.AI_SPEC_DAILY_ATTEMPTS, 24);
+  const artDailyAttempts = attemptCap(env.AI_ART_DAILY_ATTEMPTS, 6);
   return {
-    specAssistEnabled: requestedSpec && specConfigured,
-    pixelArtEnabled: requestedImage && imageConfigured,
+    specDailyAttempts,
+    artDailyAttempts,
+    specAssistEnabled: requestedSpec && spec.ready && specDailyAttempts > 0,
+    pixelArtEnabled: requestedImage && artDailyAttempts > 0 && (imageProvider === "pixel-grid" ? gridReady : image.ready),
     allowPrivateProjects,
     requirePro,
     specMonthlyLimit,
     pixelArtMonthlyLimit,
     specProvider,
     specModel,
-    specApiKey,
-    specBaseUrl,
+    specApiKey: spec.apiKey,
+    specBaseUrl: spec.baseUrl,
     imageProvider,
     imageModel,
-    imageApiKey,
-    imageBaseUrl,
+    imageApiKey: image.apiKey,
+    imageBaseUrl: image.baseUrl,
     azureApiVersion: firstNonEmpty(env.AI_AZURE_API_VERSION) ?? "2024-10-21",
     timeoutMs: parseTimeoutMs(env.AI_REQUEST_TIMEOUT_MS),
   };
@@ -300,4 +248,16 @@ export function getPublicAiAssistCapabilities(config: Pick<
     specMonthlyLimit: config.specMonthlyLimit,
     pixelArtMonthlyLimit: config.pixelArtMonthlyLimit,
   };
+}
+
+export function processorName(provider: Provider | null) {
+  switch (provider) {
+    case "openai": return "OpenAI";
+    case "azure-openai": return "Azure OpenAI";
+    case "anthropic": return "Anthropic";
+    case "gemini": return "Google Gemini Developer API";
+    case "openai-compatible": return "the site’s configured third-party AI gateway";
+    case "mock": return "the local simulator";
+    default: return "the configured AI service";
+  }
 }

@@ -75,3 +75,35 @@ Leave PASSWORDLESS_EMAIL_ENABLED unset to disable this sign-in method. Enabling 
 Only existing verified email/password members with the USER role and no linked provider qualify. Existing membership and removal rules apply. The approval link expires in ten minutes. It opens a review page without changing state. Compare the public label to the initiating tab, approve only a request you started and select Finish sign-in in that same tab. Never forward an approval email. Losing the tab requires a new request. Starting another request in the same browser replaces the temporary cookie.
 
 This is an alternative to a password and depends on the security of the mailbox. It does not provide multi-factor or phishing-resistant authentication. Use SSO instead where required. Disabling the flag stops initiation, approval and redemption. A previously issued session follows normal revocation and expiry rules.
+
+### Optional AI suggestions
+
+Generation is off by default. Leave `AI_SPEC_ASSIST_ENABLED`, `AI_PIXEL_ART_ENABLED` and
+`AI_ALLOW_PRIVATE_PROJECTS` unset or false. The hosted release can run without model credentials.
+For a local demonstration use the mock provider with synthetic input outside production.
+
+Before enabling either tool, review the processor, contract, permitted inputs, retention, training
+policy and budget. A draft's visibility is supplied by the composer. The private-draft check
+cannot detect confidential text pasted into a public draft. The processor receives the fields
+listed beside each action before publication. Suggestions may contain factual errors, omissions,
+unsafe instructions or material you have no right to use. Review every addition and illustration.
+Successful generations count even when discarded.
+
+- Select `AI_SPEC_PROVIDER` and `AI_SPEC_MODEL`. Native adapters use their own key (OPENAI_API_KEY,
+  ANTHROPIC_API_KEY, GEMINI_API_KEY or AZURE_OPENAI_API_KEY) or a feature-specific AI_SPEC_API_KEY.
+  Gemini uses the Gemini Developer API. Anthropic uses its direct API. Vertex AI and Bedrock are
+  unsupported. Azure needs AZURE_OPENAI_ENDPOINT and the deployment name as the model.
+  Check API version and model compatibility separately for text and image generation. No cloud
+  credit coverage or live provider compatibility is implied.
+- For art, opt in separately with uploads enabled. Omit the image provider and image overrides to
+  use the text adapter for a locally rendered pixel grid, or select AI_IMAGE_PROVIDER and AI_IMAGE_MODEL.
+  For openai-compatible endpoints explicitly pair AI_SPEC_BASE_URL with AI_SPEC_API_KEY or
+  AI_IMAGE_BASE_URL with AI_IMAGE_API_KEY. Use a vetted HTTPS gateway and identify its operator
+  in your notice. Remove legacy AI_BASE_URL. Shared AI_API_KEY and GOOGLE_API_KEY are ignored.
+- Pro gating defaults on. AI_SPEC_MONTHLY_LIMIT and AI_PIXEL_ART_MONTHLY_LIMIT default to 12 and 2
+  per account per rolling 30 days. AI_SPEC_DAILY_ATTEMPTS and AI_ART_DAILY_ATTEMPTS default to 24
+  and 6 per database per rolling 24 hours (1–60, invalid daily caps disable the feature).
+  Provider failures count toward daily and abuse limits. An ordinary failed call releases its
+  account reservation. A process crash or unavailable database may leave a reservation until expiry.
+  These request counts cannot enforce a dollar budget. Set independent provider spending controls
+  and verify pricing before enabling. Limit checks require the shared counter and AUTH_SECRET in production.

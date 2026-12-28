@@ -396,8 +396,8 @@ export default async function AccountPage({ searchParams }: {
         proAnnualPriceLabel={config.proAnnualPriceLabel}
         hasStripeCustomer={Boolean(billingAccount?.stripeCustomerId)}
         checkoutStatus={checkoutStatus}
-        aiSpecAssistEnabled={config.aiSpecAssistEnabled}
-        aiPixelArtEnabled={config.aiPixelArtEnabled}
+        aiSpecAssistEnabled={config.aiRequirePro && config.aiSpecAssistEnabled}
+        aiPixelArtEnabled={config.aiRequirePro && config.aiPixelArtEnabled}
         aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}
         aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
       />

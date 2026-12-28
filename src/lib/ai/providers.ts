@@ -6,6 +6,7 @@
  * OpenAI-compatible gateways, a `pixel-grid` text-to-PNG renderer, and `mock`.
  */
 
+import { readBoundedJsonBody } from "../request-body.ts";
 import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES, type AllowedImageMime } from "../image-storage.ts";
 import { sanitizeImageAltText } from "../images-service.ts";
 import type { RequirementDraftInput } from "../validation.ts";
@@ -59,7 +60,7 @@ const SPEC_SYSTEM_PROMPT = [
   '    { "title": "Testable requirement statement (10-180 chars)", "priority": "MUST_HAVE" | "NICE_TO_HAVE" }',
   "  ]",
   "}",
-  "Include 5 to 9 crisp, non-overlapping requirements (mostly MUST_HAVE, 1-3 NICE_TO_HAVE). Preserve every core requirement the user already listed.",
+  "Include 5 to 9 crisp, non-overlapping requirements (mostly MUST_HAVE, 1-3 NICE_TO_HAVE). Suggest additions only. The editor keeps every existing requirement. Do not invent facts or claim verified results.",
 ].join("\n");
 
 const PIXEL_GRID_SYSTEM_PROMPT = [
@@ -100,18 +101,8 @@ export function normalizeExpandedSpecOutput(
   const obj = raw as Record<string, unknown>;
 
   const rawTitle = typeof obj.title === "string" ? obj.title.replace(/\s+/g, " ").trim() : "";
-  const fallbackTitle = (fallback.currentTitle?.trim() || fallback.prompt.split("\n")[0]?.trim() || "Software Project Spec")
-    .replace(/^[-*•\d.)\s]+/, "")
-    .trim();
-  const title = (rawTitle.length >= 4 ? rawTitle : fallbackTitle).slice(0, 140);
-
   const rawDesc = typeof obj.description === "string" ? obj.description.trim() : "";
-  const fallbackDesc = fallback.currentDescription?.trim() || fallback.prompt.trim();
-  const description = (rawDesc.length >= 10 ? rawDesc : fallbackDesc).slice(0, 6000);
-
   const rawDeliverable = typeof obj.deliverable === "string" ? obj.deliverable.replace(/\s+/g, " ").trim() : "";
-  const fallbackDeliverable = fallback.currentDeliverable?.trim() || "Working implementation with documentation and automated tests";
-  const deliverable = (rawDeliverable.length >= 4 ? rawDeliverable : fallbackDeliverable).slice(0, 400);
 
   const rawTags = Array.isArray(obj.tags) ? obj.tags : fallback.currentTags ?? [];
   const tags = Array.from(
@@ -124,7 +115,7 @@ export function normalizeExpandedSpecOutput(
   ).slice(0, 6);
 
   const rawReqs = Array.isArray(obj.requirements) ? obj.requirements : [];
-  const seenReqTitles = new Set<string>();
+  const seenReqTitles = new Set((fallback.currentRequirements ?? []).map(r => r.title.trim().replace(/\s+/g, " ").toLowerCase()));
   const requirements: RequirementDraftInput[] = [];
   for (const item of rawReqs) {
     if (requirements.length >= 12) break;
@@ -135,31 +126,28 @@ export function normalizeExpandedSpecOutput(
     const dedupeKey = reqTitle.toLowerCase();
     if (seenReqTitles.has(dedupeKey)) continue;
     seenReqTitles.add(dedupeKey);
-    const rawPriority = typeof rec.priority === "string" ? rec.priority.trim().toUpperCase() : "MUST_HAVE";
-    const priority = rawPriority === "NICE_TO_HAVE" ? "NICE_TO_HAVE" : "MUST_HAVE";
+    const rawPriority = typeof rec.priority === "string" ? rec.priority.trim().toUpperCase() : "";
+    if (rawPriority !== "NICE_TO_HAVE" && rawPriority !== "MUST_HAVE") throw new Error("Unknown priority");
+    const priority = rawPriority;
     requirements.push({ title: reqTitle, priority });
   }
 
-  if (requirements.length === 0 && fallback.currentRequirements?.length) {
-    for (const req of fallback.currentRequirements.slice(0, 12)) {
-      if (req.title.trim().length >= 3) {
-        requirements.push({ title: req.title.trim().slice(0, 240), priority: req.priority });
-      }
-    }
-  }
-  if (requirements.length === 0) {
-    requirements.push({
-      title: "Deliver core functionality matching the project description with clear setup documentation",
-      priority: "MUST_HAVE",
-    });
+  if (rawTitle.length < 4 || rawDesc.length < 10 || rawDeliverable.length < 4 ||
+      !rawReqs.some(r => typeof r?.title === "string" && r.title.trim().length >= 3)) {
+    throw new Error("Incomplete AI proposal");
   }
 
+  if (fallback.currentTitle && fallback.currentDescription && fallback.currentDeliverable &&
+      (fallback.currentTags?.length || !tags.length) &&
+      (!requirements.length || fallback.currentRequirements?.length === 50)) {
+    throw new Error("Empty AI proposal");
+  }
   return {
-    title: title.length >= 4 ? title : "Expanded Project Specification",
-    description: description.length >= 10 ? description : `${title} — structured project specification.`,
-    deliverable: deliverable.length >= 4 ? deliverable : "Working implementation with documentation and tests",
+    title: rawTitle.slice(0, 140),
+    description: rawDesc.slice(0, 6000),
+    deliverable: rawDeliverable.slice(0, 400),
     tags,
-    requirements,
+    requirements: [...(fallback.currentRequirements ?? []), ...requirements].slice(0, 50),
   };
 }
 
@@ -206,15 +194,25 @@ async function fetchJsonWithTimeout(
   init: RequestInit,
   timeoutMs: number,
   fetchImpl: typeof fetch = fetch,
+  maxBytes = 128 * 1024,
 ): Promise<Record<string, unknown>> {
   const res = await fetchImpl(url, {
     ...init,
     signal: AbortSignal.timeout(timeoutMs),
+    redirect: "error",
+    cache: "no-store",
   });
   if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
     throw new Error(`AI provider returned HTTP ${res.status}.`);
   }
-  const data = (await res.json()) as unknown;
+  if (!res.body || Number(res.headers.get("Content-Length")) > maxBytes) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error("Missing or oversized AI response");
+  }
+  const parsed = await readBoundedJsonBody(res, { maxBytes });
+  if (!parsed.ok) throw new Error("Invalid AI response");
+  const data = parsed.value;
   if (!data || typeof data !== "object") {
     throw new Error("AI provider returned an unexpected response payload.");
   }
@@ -250,6 +248,7 @@ async function invokeTextModel(params: {
         body: JSON.stringify({
           model: config.specModel,
           temperature: 0.3,
+          max_tokens: 1800,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: systemPrompt },
@@ -281,6 +280,7 @@ async function invokeTextModel(params: {
         },
         body: JSON.stringify({
           temperature: 0.3,
+          max_tokens: 1800,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: systemPrompt },
@@ -315,6 +315,7 @@ async function invokeTextModel(params: {
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           generationConfig: {
             temperature: 0.3,
+            maxOutputTokens: 1800,
             responseMimeType: "application/json",
           },
         }),
@@ -370,7 +371,7 @@ function buildMockExpandedSpec(input: SpecExpansionInput): ExpandedSpecDraft {
     .filter((line) => line.length >= 3);
 
   const seedTitle = input.currentTitle?.trim() || lines[0] || "Structured Software Spec";
-  const title = seedTitle.slice(0, 120);
+  const title = seedTitle.length < 4 ? "Project draft" : seedTitle.slice(0, 120);
 
   const bulletReqs: RequirementDraftInput[] = [];
   for (const existing of input.currentRequirements ?? []) {
@@ -443,9 +444,19 @@ function validateGeneratedImageBytes(bytes: Uint8Array, altText: string): Genera
   };
 }
 
+function decodeImage(value: unknown): Uint8Array {
+  if (typeof value !== "string" || !value || value.length > 4 * Math.ceil(MAX_PROJECT_IMAGE_BYTES / 3)) {
+    throw new Error("Invalid image encoding");
+  }
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.toString("base64") !== value) throw new Error("Invalid image encoding");
+  return bytes;
+}
+
 export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProviderAdapter {
   return {
     async expandSpec(input, config) {
+      if (!config.specAssistEnabled) throw new Error("Spec generation disabled");
       if (config.specProvider === "mock") {
         return buildMockExpandedSpec(input);
       }
@@ -460,6 +471,7 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
     },
 
     async generatePixelArt(input, config) {
+      if (!config.pixelArtEnabled) throw new Error("Art generation disabled");
       const fallbackAlt = `Retro 8-bit pixel art illustration for ${sanitizeImageAltText(input.title)}`.slice(0, 180);
 
       if (config.imageProvider === "mock") {
@@ -512,13 +524,14 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
           },
           config.timeoutMs,
           fetchImpl,
+          4 * Math.ceil(MAX_PROJECT_IMAGE_BYTES / 3) + 128 * 1024,
         );
         const items = data.data as Array<{ b64_json?: string; revised_prompt?: string }> | undefined;
         const b64 = items?.[0]?.b64_json;
         if (!b64) {
           throw new Error("Image provider did not return base64 image data.");
         }
-        const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+        const bytes = decodeImage(b64);
         return validateGeneratedImageBytes(bytes, fallbackAlt);
       }
 
@@ -542,13 +555,14 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
           },
           config.timeoutMs,
           fetchImpl,
+          4 * Math.ceil(MAX_PROJECT_IMAGE_BYTES / 3) + 128 * 1024,
         );
         const items = data.data as Array<{ b64_json?: string }> | undefined;
         const b64 = items?.[0]?.b64_json;
         if (!b64) {
           throw new Error("Azure OpenAI image endpoint did not return base64 image data.");
         }
-        const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+        const bytes = decodeImage(b64);
         return validateGeneratedImageBytes(bytes, fallbackAlt);
       }
 
@@ -566,12 +580,15 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
             body: JSON.stringify({
               contents: [{ role: "user", parts: [{ text: prompt }] }],
               generationConfig: {
+                candidateCount: 1,
+                maxOutputTokens: 2048,
                 responseModalities: ["IMAGE"],
               },
             }),
           },
           config.timeoutMs,
           fetchImpl,
+          4 * Math.ceil(MAX_PROJECT_IMAGE_BYTES / 3) + 128 * 1024,
         );
         const candidates = data.candidates as
           | Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }>
@@ -580,7 +597,7 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
         if (!inlineData?.data) {
           throw new Error("Gemini image endpoint did not return inline image data.");
         }
-        const bytes = new Uint8Array(Buffer.from(inlineData.data, "base64"));
+        const bytes = decodeImage(inlineData.data);
         return validateGeneratedImageBytes(bytes, fallbackAlt);
       }
 
