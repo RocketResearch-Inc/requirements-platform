@@ -68,7 +68,11 @@ interface StagedImageDraft {
   pixelated?: boolean;
 }
 
-type SpecChange = { key: string; fields: DraftFields };
+type SpecChange = {
+  key: string;
+  fields: DraftFields;
+  expandedDescription?: string;
+};
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_STAGED_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -117,6 +121,7 @@ export function QuickAddComposer({
   const [aiExpandError, setAiExpandError] = useState<string | null>(null);
   const [aiUndoSnapshot, setAiUndoSnapshot] = useState<SpecChange | null>(null);
   const [proposal, setProposal] = useState<SpecChange | null>(null);
+  const [includeExpandedDescription, setIncludeExpandedDescription] = useState(false);
   const generation = useRef(0);
   const draft = { title, description, deliverable, tagsText, requirements };
   const draftKey = (fields: DraftFields) => JSON.stringify([fields, newReqTitle, visibility, aiPrompt]);
@@ -288,7 +293,14 @@ export function QuickAddComposer({
       }
 
       const fields = mergeSuggestion(draft, json.draft);
-      setProposal({ key: currentKey, fields });
+      const currentDesc = draft.description.trim();
+      const generatedDesc = json.draft.description.trim();
+      const expandedDescription =
+        currentDesc.length > 0 && generatedDesc.length >= 10 && generatedDesc !== currentDesc
+          ? json.draft.description
+          : undefined;
+      setIncludeExpandedDescription(false);
+      setProposal({ key: currentKey, fields, expandedDescription });
       setLiveAnnouncement("Review the suggested additions before applying them.");
     } catch {
       if (epoch === generation.current) setAiExpandError("Unable to get suggestions. Your draft is unchanged.");
@@ -306,6 +318,7 @@ export function QuickAddComposer({
     setFieldErrors({});
     setError(null);
     setProposal(null);
+    setIncludeExpandedDescription(false);
   }
 
   function handleUndoAiExpand() {
@@ -317,8 +330,12 @@ export function QuickAddComposer({
 
   function applySuggestion() {
     if (!proposal || proposal.key !== currentKey || submittingRef.current) return;
-    setAiUndoSnapshot({ key: draftKey(proposal.fields), fields: draft });
-    replaceFields(proposal.fields);
+    const nextFields =
+      includeExpandedDescription && proposal.expandedDescription
+        ? { ...proposal.fields, description: proposal.expandedDescription }
+        : proposal.fields;
+    setAiUndoSnapshot({ key: draftKey(nextFields), fields: draft });
+    replaceFields(nextFields);
     setLiveAnnouncement("Added suggestions to your draft. Review them before publishing.");
   }
 
@@ -886,20 +903,109 @@ export function QuickAddComposer({
               </button>
             )}
           </div>
-          <p className="text-xs">Expand sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {aiSpecProcessor}. {aiSpecProcessor === "Google Gemini Developer API" ? "Google may review inputs and outputs and use them for training. Use only non-sensitive examples without personal or confidential data." : "Keep sensitive data out."} AI can invent or miss requirements. Verify accuracy and rights. Successful requests count even if discarded, subject to shared daily limits.</p>
+          <p className="text-[11px] leading-relaxed text-slate-400">
+            Sends your prompt and draft fields to {aiSpecProcessor}.{" "}
+            {aiSpecProcessor === "Google Gemini Developer API"
+              ? "On Google’s free tier, Google may review and train on inputs/outputs — use non-sensitive data only."
+              : "Keep sensitive data out."}{" "}
+            Verify accuracy &amp; rights; successful requests count toward your allowance even if discarded.{" "}
+            <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
+              Privacy details
+            </Link>
+          </p>
           {proposal && (
-            <section aria-label="Suggested additions" className="space-y-2 rounded-lg border p-3 text-sm">
-              {proposal.key !== currentKey
-                ? <p>Your draft changed. Discard these suggestions to continue.</p>
-                : <>
-                    <strong>Review additions before applying</strong>
-                    {(["title", "description", "deliverable", "tagsText"] as const).map(k =>
-                      draft[k] !== proposal.fields[k] && <p key={k} className="whitespace-pre-wrap break-words">{proposal.fields[k]}</p>)}
-                    <ul>{proposal.fields.requirements.slice(requirements.length).map(item =>
-                      <li key={item.title}>{item.priority === "MUST_HAVE" ? "Must have" : "Nice to have"} — {item.title}</li>)}</ul>
-                    <button type="button" className="underline" onClick={applySuggestion}>Apply additions</button>{" "}
-                  </>}
-              <button type="button" className="underline" onClick={() => setProposal(null)}>Discard suggestions</button>
+            <section
+              aria-label="Suggested additions"
+              className="space-y-3 rounded-xl border border-sky-400/35 bg-[#0a0f1c] p-3.5 text-xs text-slate-200"
+            >
+              {proposal.key !== currentKey ? (
+                <p className="text-amber-200">
+                  Your draft changed while reviewing. Discard these suggestions to generate fresh ones.
+                </p>
+              ) : (
+                <>
+                  <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                    Review suggested additions before applying
+                  </div>
+                  <div className="space-y-2">
+                    {([
+                      ["title", "Title"],
+                      ["description", "Description"],
+                      ["deliverable", "Deliverable"],
+                      ["tagsText", "Tags"],
+                    ] as const).map(([k, label]) =>
+                      draft[k] !== proposal.fields[k] ? (
+                        <div key={k} className="rounded-lg border border-slate-800 bg-[#07090e] p-2.5">
+                          <div className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            {label}
+                          </div>
+                          <p className="whitespace-pre-wrap break-words text-slate-200">{proposal.fields[k]}</p>
+                        </div>
+                      ) : null,
+                    )}
+                    {proposal.expandedDescription && (
+                      <div className="space-y-2 rounded-lg border border-sky-400/25 bg-[#07090e] p-2.5">
+                        <label className="flex cursor-pointer items-center gap-2 font-medium text-sky-200">
+                          <input
+                            type="checkbox"
+                            checked={includeExpandedDescription}
+                            onChange={(e) => setIncludeExpandedDescription(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-sky-400"
+                          />
+                          <span>Also replace existing description with expanded Markdown</span>
+                        </label>
+                        <p className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-300">
+                          {proposal.expandedDescription}
+                        </p>
+                      </div>
+                    )}
+                    {proposal.fields.requirements.length > requirements.length && (
+                      <div className="rounded-lg border border-slate-800 bg-[#07090e] p-2.5">
+                        <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          New Checklist Items ({proposal.fields.requirements.length - requirements.length})
+                        </div>
+                        <ul className="space-y-1">
+                          {proposal.fields.requirements.slice(requirements.length).map((item) => (
+                            <li key={item.title} className="flex items-start gap-2 text-slate-200">
+                              <span
+                                className={`mt-0.5 shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                                  item.priority === "MUST_HAVE"
+                                    ? "border border-sky-400/40 bg-sky-400/15 text-sky-300"
+                                    : "border border-slate-700 bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                {item.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+                              </span>
+                              <span>{item.title}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {proposal.key === currentKey && (
+                  <button
+                    type="button"
+                    onClick={applySuggestion}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:brightness-105"
+                  >
+                    Apply additions
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProposal(null);
+                    setIncludeExpandedDescription(false);
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-slate-500 hover:text-slate-100"
+                >
+                  Discard suggestions
+                </button>
+              </div>
             </section>
           )}
           <label htmlFor="ai-spec-prompt" className="block text-[11px] text-slate-400">
@@ -1199,22 +1305,76 @@ export function QuickAddComposer({
                     </Link>
                   </div>
                 ) : (
-                <div className="space-y-1.5 pt-1">
+                <div className="space-y-2 pt-1">
                   {art && (
-                    <section className="space-y-1">
-                      {art.key === artKey && stagedImages.length < MAX_STAGED_IMAGES ? <>
-                        <ArtPreview file={art.file} alt={art.altText} />
-                        <button type="button" className="underline" onClick={() => {
-                          const item = { id: crypto.randomUUID(), file: art.file,
-                            previewUrl: URL.createObjectURL(art.file), altText: art.altText, pixelated: true };
-                          setStagedImages(prev => [...prev, item]);
-                          setArt(null);
-                        }}>Add illustration</button>{" "}
-                      </> : <p>Check your draft and attachment limit before adding this image.</p>}
-                      <button type="button" className="underline" onClick={() => setArt(null)}>Discard illustration</button>
+                    <section
+                      aria-label="Generated 8-bit art preview"
+                      className="space-y-2.5 rounded-xl border border-emerald-400/35 bg-[#0a0f1c] p-3 text-xs text-slate-200"
+                    >
+                      <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                        Review 8-bit illustration before staging
+                      </div>
+                      {art.key === artKey && stagedImages.length < MAX_STAGED_IMAGES ? (
+                        <div className="flex flex-wrap items-start gap-3">
+                          <ArtPreview file={art.file} alt={art.altText} />
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <p className="text-[11px] text-slate-400">
+                              <span className="font-semibold text-slate-300">Alt text:</span> {art.altText}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const item = {
+                                    id: crypto.randomUUID(),
+                                    file: art.file,
+                                    previewUrl: URL.createObjectURL(art.file),
+                                    altText: art.altText,
+                                    pixelated: true,
+                                  };
+                                  setStagedImages((prev) => [...prev, item]);
+                                  setArt(null);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-400 to-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:brightness-105"
+                              >
+                                Add illustration
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setArt(null)}
+                                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-slate-500 hover:text-slate-100"
+                              >
+                                Discard illustration
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <p className="text-amber-200">
+                            Check your draft and attachment limit before adding this image.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setArt(null)}
+                            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-slate-500 hover:text-slate-100"
+                          >
+                            Discard illustration
+                          </button>
+                        </div>
+                      )}
                     </section>
                   )}
-                  <p className="text-xs">Generate sends the title, first 600 context characters and style hint to {aiArtProcessor}. {aiArtProcessor === "Google Gemini Developer API" ? "Google may review inputs and outputs and use them for training. Use only non-sensitive examples without personal or confidential data." : "Avoid sensitive data."} Art can misrepresent the project. Check accuracy and rights before publishing. Successful requests count even if discarded, subject to shared daily limits.</p>
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    Sends your title, first 600 context chars, and style hint to {aiArtProcessor}.{" "}
+                    {aiArtProcessor === "Google Gemini Developer API"
+                      ? "On Google’s free tier, Google may review and train on inputs/outputs — use non-sensitive data only."
+                      : "Avoid sensitive data."}{" "}
+                    Verify accuracy &amp; rights; successful requests count even if discarded.{" "}
+                    <Link href="/privacy" className="text-sky-300 underline hover:text-sky-200">
+                      Privacy details
+                    </Link>
+                  </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       id="ai-pixel-art-hint"
@@ -1329,5 +1489,11 @@ function ArtPreview({ file, alt }: { file: File; alt: string }) {
     if (image.current) image.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return <img ref={image} alt={alt} className="max-h-48 rounded" />;
+  return (
+    <img
+      ref={image}
+      alt={alt}
+      className="h-32 w-32 shrink-0 rounded-lg border border-slate-700/80 bg-[#07090e] object-contain [image-rendering:pixelated]"
+    />
+  );
 }

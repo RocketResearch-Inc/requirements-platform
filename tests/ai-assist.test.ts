@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { getPublicAiAssistCapabilities, loadAiAssistConfig } from "../src/lib/ai/config.ts";
 import { buildMockPixelArtGrid, encodePixelArtPng, validatePixelArtGridSpec } from "../src/lib/ai/pixel-art-png.ts";
+import { mergeSuggestion } from "../src/lib/ai/proposal.ts";
 import {
   createAiProviderAdapter,
   extractJsonObjectFromText,
@@ -484,5 +485,28 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     const proPanelSrc = readFileSync(new URL("../src/components/ProMembershipPanel.tsx", import.meta.url), "utf8");
     assert.match(proPanelSrc, /aiSpecAssistEnabled/);
     assert.match(proPanelSrc, /aiPixelArtEnabled/);
+
+    // Opt-in description replacement preserves authored description by default and replaces only when requested
+    const baseDraft = {
+      title: "Short CLI",
+      description: "One-line summary.",
+      deliverable: "",
+      tagsText: "",
+      requirements: [{ title: "Keep existing item", priority: "MUST_HAVE" as const }],
+    };
+    const expanded = {
+      title: "Expanded CLI",
+      description: "## Overview\nMuch fuller Markdown spec with concrete acceptance criteria.",
+      deliverable: "CLI binary + tests",
+      tags: ["cli"],
+      requirements: [{ title: "Add dry-run flag", priority: "MUST_HAVE" as const }],
+    };
+    assert.equal(mergeSuggestion(baseDraft, expanded).description, "One-line summary.");
+    assert.equal(
+      mergeSuggestion(baseDraft, expanded, { replaceDescription: true }).description,
+      expanded.description,
+    );
+    assert.match(composerSrc, /includeExpandedDescription/);
+    assert.match(composerSrc, /Also replace existing description with expanded Markdown/);
   });
 });
