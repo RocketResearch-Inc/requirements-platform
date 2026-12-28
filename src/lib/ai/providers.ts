@@ -11,6 +11,7 @@ import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES, type AllowedImageMim
 import { sanitizeImageAltText } from "../images-service.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import type { AiAssistConfig } from "./config.ts";
+import { buildPaletteKeyMap, getPaletteHexSet, resolveRequestedPalette } from "./palettes.ts";
 import { buildMockPixelArtGrid, encodePixelArtPng, validatePixelArtGridSpec } from "./pixel-art-png.ts";
 
 export interface SpecExpansionInput {
@@ -64,15 +65,26 @@ const SPEC_SYSTEM_PROMPT = [
   "Include 5 to 9 crisp, non-overlapping requirements (mostly MUST_HAVE, 1-3 NICE_TO_HAVE). Suggest additions only. The editor keeps every existing requirement. Do not invent facts or claim verified results.",
 ].join("\n");
 
-const PIXEL_GRID_SYSTEM_PROMPT = [
-  "You are a retro 8-bit pixel artist creating a charming, recognizable 16x16 pixel-art icon for a software project.",
+const PROJECT_PIXEL_GRID_SYSTEM_PROMPT = [
+  "You are a retro 8-bit pixel artist creating a detailed, immediately recognizable 32x32 pixel-art cover illustration for a software project.",
   "Return ONLY valid JSON (no markdown fences, no commentary) with this exact shape:",
   "{",
-  '  "palette": { ".": "#0f172a", "a": "#38bdf8", "b": "#34d399", "c": "#f8fafc", "d": "#1e293b", "e": "#fbbf24" },',
-  '  "rows": [16 strings, each exactly 16 single-character palette keys],',
+  '  "palette": { ".": "#0b1120", "d": "#0f172a", "f": "#1e293b", "s": "#0284c7", "a": "#38bdf8", "b": "#34d399", "h": "#f8fafc" },',
+  '  "rows": [32 strings, each EXACTLY 32 single-character palette keys],',
   '  "altText": "Accessible 1-sentence description of the 8-bit pixel art (20-140 chars)"',
   "}",
-  "Use 4 to 8 high-contrast retro colors, crisp silhouette centered with a 1-2px dark border, and zero text letters inside the art.",
+  "Rules: Every row MUST have length 32 and use ONLY keys declared in palette. Fill 35-70% of the canvas with a bold, centered subject with clear dark outlines, shading, and crisp highlights. Zero text or letters inside the art.",
+].join("\n");
+
+const AVATAR_PIXEL_GRID_SYSTEM_PROMPT = [
+  "You are a retro 8-bit pixel artist designing an expressive, charming 32x32 square profile avatar (mascot, character, creature, or iconic emblem) that reads clearly inside a circular user avatar crop.",
+  "Return ONLY valid JSON (no markdown fences, no commentary) with this exact shape:",
+  "{",
+  '  "palette": { ".": "#0b1120", "d": "#0f172a", "f": "#1e293b", "s": "#0284c7", "a": "#38bdf8", "b": "#34d399", "h": "#f8fafc" },',
+  '  "rows": [32 strings, each EXACTLY 32 single-character palette keys],',
+  '  "altText": "Accessible 1-sentence description of the 8-bit profile avatar (20-140 chars)"',
+  "}",
+  "Rules: Every row MUST have length 32 and use ONLY keys declared in palette. Keep the subject well-centered inside the middle 26x26 safe zone so circular avatar crops never clip faces or edges. Use clear silhouette, distinct eyes/features or emblem geometry, shading, and specular highlights. Zero text or letters inside the art.",
 ].join("\n");
 
 export function extractJsonObjectFromText(rawText: string): unknown {
@@ -179,25 +191,34 @@ export function buildSpecUserPrompt(input: SpecExpansionInput): string {
 }
 
 export function buildPixelArtPrompt(input: PixelArtInput): string {
+  const requestedPalette = resolveRequestedPalette(input.styleHint);
+  const paletteInstruction = requestedPalette
+    ? `Use ONLY this exact palette object verbatim (${requestedPalette.name}): ${JSON.stringify(buildPaletteKeyMap(requestedPalette))}`
+    : null;
+
   if (input.mode === "avatar") {
     const parts = [
-      "Create a crisp, charming retro 8-bit pixel art square profile avatar icon (16x16 pixel grid, vibrant limited 5-8 color palette, clean dark background, centered character/creature/emblem silhouette that reads clearly in a small circular avatar, zero text, zero letters, zero watermarks).",
+      "Create a crisp, expressive retro 8-bit pixel art square profile avatar (32x32 pixel grid, clean dark background, centered character/creature/emblem inside a circular-safe frame, strong silhouette + shading + highlights, zero text, zero letters, zero watermarks).",
       `Avatar subject: ${input.title.trim()}`,
     ];
     if (input.description.trim() && input.description.trim() !== input.title.trim()) {
       parts.push(`Details: ${input.description.trim().slice(0, 460)}`);
     }
-    if (input.styleHint?.trim()) {
+    if (paletteInstruction) {
+      parts.push(paletteInstruction);
+    } else if (input.styleHint?.trim()) {
       parts.push(`Color / style hint: ${input.styleHint.trim().slice(0, 120)}`);
     }
     return parts.join("\n");
   }
   const parts = [
-    "Create a crisp, charming retro 8-bit pixel art cover illustration (NES / Game Boy Color inspired, clean visible square pixel grid, vibrant limited 8-12 color palette, clean dark slate background, centered iconic subject, zero text, zero letters, zero watermarks).",
+    "Create a crisp, charming retro 8-bit pixel art cover illustration (32x32 pixel grid, NES / Game Boy Color inspired, clean dark slate background, bold centered iconic subject with shading and highlights, zero text, zero letters, zero watermarks).",
     `Project title: ${input.title.trim()}`,
     `Project description: ${input.description.trim().slice(0, 600)}`,
   ];
-  if (input.styleHint?.trim()) {
+  if (paletteInstruction) {
+    parts.push(paletteInstruction);
+  } else if (input.styleHint?.trim()) {
     parts.push(`Extra visual style hint: ${input.styleHint.trim().slice(0, 160)}`);
   }
   return parts.join("\n");
@@ -499,14 +520,18 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
 
       if (isAvatar && config.imageProvider !== "pixel-grid") throw new Error("Avatar generation requires pixel-grid");
       if (config.imageProvider === "pixel-grid") {
+        const requestedPalette = resolveRequestedPalette(input.styleHint);
         const rawText = await invokeTextModel({
-          systemPrompt: PIXEL_GRID_SYSTEM_PROMPT,
+          systemPrompt: isAvatar ? AVATAR_PIXEL_GRID_SYSTEM_PROMPT : PROJECT_PIXEL_GRID_SYSTEM_PROMPT,
           userPrompt: buildPixelArtPrompt(input),
           config,
           fetchImpl,
         });
         const parsed = extractJsonObjectFromText(rawText);
-        const validated = validatePixelArtGridSpec(parsed, fallbackAlt);
+        const validated = validatePixelArtGridSpec(parsed, {
+          fallbackAltText: fallbackAlt,
+          allowedPaletteColors: requestedPalette ? getPaletteHexSet(requestedPalette) : undefined,
+        });
         if (!validated.ok) {
           throw new Error(validated.error);
         }

@@ -151,16 +151,24 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     const detected = detectAllowedImageFormat(pngBytes);
     assert.deepEqual(detected, { mimeType: "image/png", ext: "png" });
 
-    // Validation rejects malformed palette and normalizes unknown grid chars safely
-    assert.equal(validatePixelArtGridSpec({ palette: { ".": "not-a-hex" }, rows: ["........"] }).ok, false);
+    // Strict validation rejects malformed palette, unknown grid chars, and blank grids
+    assert.equal(validatePixelArtGridSpec({ palette: { ".": "not-a-hex" }, rows: Array(16).fill(".".repeat(16)) }).ok, false);
+    assert.equal(
+      validatePixelArtGridSpec({
+        palette: { ".": "#0f172a", "a": "#38bdf8" },
+        rows: Array.from({ length: 16 }, () => "..aa?a.........."),
+        altText: "Malformed unknown key",
+      }).ok,
+      false,
+    );
     const valid = validatePixelArtGridSpec({
       palette: { ".": "#0f172a", "a": "#38bdf8" },
-      rows: Array.from({ length: 8 }, () => "..aa?a.."),
+      rows: Array.from({ length: 16 }, () => "..aaaa.........."),
       altText: "8-bit cyan terminal emblem",
     });
     assert.equal(valid.ok, true);
     if (valid.ok) {
-      assert.equal(valid.spec.rows[0], "..aa.a..");
+      assert.equal(valid.spec.rows[0], "..aaaa..........");
       assert.equal(valid.spec.altText, "8-bit cyan terminal emblem");
     }
   });
@@ -196,7 +204,7 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
       calls.push({ url, headers, body });
 
       if (url.includes("/chat/completions")) {
-        const isPixel = JSON.stringify(body).includes("16x16 pixel-art");
+        const isPixel = JSON.stringify(body).includes("32x32 pixel-art");
         return new Response(
           JSON.stringify({ choices: [{ message: { content: isPixel ? samplePixelGridJson : sampleSpecJson } }] }),
           { status: 200 },

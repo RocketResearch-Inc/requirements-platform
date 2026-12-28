@@ -71,7 +71,7 @@ export async function POST(request: Request) {
       if (!monthly.ok) {
         const body = (await monthly.response.json().catch(() => ({}))) as {
           error?: string;
-          quota?: { remaining: number; limit: number; windowDays: number };
+          quota?: { remaining: number; limit: number; windowDays: number; resetAt?: string };
         };
         return {
           ok: false,
@@ -83,7 +83,12 @@ export async function POST(request: Request) {
       return {
         ok: true,
         release: monthly.release,
-        quota: { remaining: monthly.remaining, limit: monthly.limit, windowDays: 30 },
+        quota: {
+          remaining: monthly.remaining,
+          limit: monthly.limit,
+          windowDays: 30,
+          resetAt: new Date(monthly.resetAtMs).toISOString(),
+        },
       };
     },
   });

@@ -91,6 +91,7 @@ export function ProjectImagesManager({
   const [attachingArt, setAttachingArt] = useState(false);
   const [generatedArt, setGeneratedArt] = useState<{ dataUrl: string; altText: string } | null>(null);
   const [artQuotaRemaining, setArtQuotaRemaining] = useState<number | null>(null);
+  const [artQuotaResetAt, setArtQuotaResetAt] = useState<string | null>(null);
   const [artError, setArtError] = useState<string | null>(null);
 
   const aiBlockedForPrivate = projectVisibility === "PRIVATE" && !aiAllowPrivateProjects;
@@ -217,20 +218,23 @@ export function ProjectImagesManager({
         }),
       });
       const json = (await res.json().catch(() => null)) as {
-        art?: { dataUrl: string; altText: string };
-        quota?: { remaining: number; limit: number };
+        image?: { dataUrl: string; altText: string };
+        quota?: { remaining: number; limit: number; resetAt?: string };
         error?: string;
       } | null;
       if (typeof json?.quota?.remaining === "number") {
         setArtQuotaRemaining(json.quota.remaining);
       }
-      if (!res.ok || !json?.art?.dataUrl) {
+      if (typeof json?.quota?.resetAt === "string") {
+        setArtQuotaResetAt(json.quota.resetAt);
+      }
+      if (!res.ok || !json?.image?.dataUrl) {
         setArtError(json?.error ?? "Could not generate 8-bit art right now.");
         return;
       }
       setGeneratedArt({
-        dataUrl: json.art.dataUrl,
-        altText: json.art.altText || `8-bit pixel art cover for ${projectTitle || slug}`,
+        dataUrl: json.image.dataUrl,
+        altText: json.image.altText || `8-bit pixel art cover for ${projectTitle || slug}`,
       });
     } catch {
       setArtError("Network error while generating 8-bit cover art.");
@@ -492,6 +496,7 @@ export function ProjectImagesManager({
               {artQuotaRemaining !== null
                 ? `${artQuotaRemaining}/${aiPixelArtMonthlyLimit} left (30d)`
                 : `${aiPixelArtMonthlyLimit}/30d allowance`}
+              {artQuotaResetAt ? ` · resets ${new Date(artQuotaResetAt).toLocaleString()}` : ""}
             </span>
           </div>
 

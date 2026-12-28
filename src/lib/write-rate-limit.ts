@@ -36,8 +36,8 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "email-login": { maxRequests: 15, windowMinutes: 15 },
   "email-forgot-password": { maxRequests: 6, windowMinutes: 15 },
   "email-reset-password": { maxRequests: 8, windowMinutes: 15 },
-  "ai-spec-assist": { maxRequests: 6, windowMinutes: 60 },
-  "ai-pixel-art": { maxRequests: 3, windowMinutes: 60 },
+  "ai-spec-assist": { maxRequests: 12, windowMinutes: 60 },
+  "ai-pixel-art": { maxRequests: 10, windowMinutes: 60 },
   "ai-spec-daily": { maxRequests: 24, windowMinutes: 1440 },
   "ai-art-daily": { maxRequests: 6, windowMinutes: 1440 },
   "ai-spec-monthly": { maxRequests: 12, windowMinutes: 60 * 24 * 30 },
@@ -159,7 +159,16 @@ export async function enforcePerUserMonthlyQuota(
       response: Response.json({
         error: decision.saturated ? "AI capacity temporarily unavailable." :
           `Monthly ${featureLabel} allowance reached (${limit} per rolling 30-day period).`,
-        ...(decision.saturated ? {} : { quota: { remaining: 0, limit, windowDays: 30 } }),
+        ...(decision.saturated
+          ? {}
+          : {
+              quota: {
+                remaining: 0,
+                limit,
+                windowDays: 30,
+                resetAt: new Date(decision.resetAtMs).toISOString(),
+              },
+            }),
       }, { status: decision.saturated ? 503 : 429, headers: { ...headers, ...buildRateLimitHeaders(decision) } }),
     };
   }

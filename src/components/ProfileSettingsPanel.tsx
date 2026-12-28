@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { avatarProfilePreview, AVATAR_CONTEXT_LIMIT } from "@/lib/ai/avatar-context";
+import { RETRO_AVATAR_PALETTES } from "@/lib/ai/palettes";
 import { useRouter } from "next/navigation";
 import { Dices, Sparkles } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -24,12 +25,24 @@ interface ProfileSettingsPanelProps {
   aiPixelArtMonthlyLimit?: number;
 }
 
-const RETRO_AVATAR_PALETTES = [
-  { name: "Arcade Cyan", bg: "#0b1120", frame: "#1e293b", fill: "#0f172a", primary: "#38bdf8", secondary: "#34d399", highlight: "#f8fafc" },
-  { name: "Synth Violet", bg: "#120c24", frame: "#2e1065", fill: "#1e1b4b", primary: "#a78bfa", secondary: "#f472b6", highlight: "#fef08a" },
-  { name: "Emerald CRT", bg: "#0c1914", frame: "#14532d", fill: "#052e16", primary: "#34d399", secondary: "#fbbf24", highlight: "#ecfdf5" },
-  { name: "Sunset Ember", bg: "#1c120c", frame: "#431407", fill: "#29150c", primary: "#fb923c", secondary: "#38bdf8", highlight: "#fff7ed" },
-] as const;
+interface AvatarPreviewCandidate {
+  id: string;
+  dataUrl: string;
+  source: "AI" | "Instant";
+  paletteName: string;
+}
+
+function formatResetLabel(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
 
 function renderRetroAvatarDataUrl(seedText: string, paletteIdx: number): string | null {
   if (typeof document === "undefined") return null;
@@ -45,28 +58,30 @@ function renderRetroAvatarDataUrl(seedText: string, paletteIdx: number): string 
     hash = Math.imul(hash, 16777619) >>> 0;
   }
   const palette = RETRO_AVATAR_PALETTES[Math.abs(paletteIdx) % RETRO_AVATAR_PALETTES.length]!;
-  const cell = 8; // 16x16 grid scaled 8x = 128x128
+  const cell = 4; // 32x32 grid scaled 4x = 128x128
 
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 8; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 16; x++) {
       let color: string;
-      if (y === 0 || y === 15 || x === 0) {
+      if (y <= 1 || y >= 30 || x <= 1) {
         color = palette.bg;
-      } else if (y === 1 || y === 14 || x === 1) {
+      } else if (y <= 3 || y >= 28 || x <= 3) {
         color = palette.frame;
-      } else if (y === 2 || y === 13 || x === 2) {
+      } else if (y <= 5 || y >= 26 || x <= 5) {
         color = palette.fill;
       } else {
-        const bitIndex = ((y - 3) * 5 + (x - 3)) % 29;
-        const active = ((hash >>> bitIndex) & 1) === 1 || (x === 7 && (y === 6 || y === 7 || y === 8));
+        const bx = Math.floor((x - 6) / 2);
+        const by = Math.floor((y - 6) / 2);
+        const bitIndex = (by * 5 + bx) % 29;
+        const active = ((hash >>> bitIndex) & 1) === 1 || (bx === 4 && by >= 3 && by <= 6);
         if (!active) color = palette.fill;
-        else if (y <= 5) color = palette.highlight;
-        else if ((x + y) % 2 === 0) color = palette.primary;
+        else if (y <= 11) color = palette.highlight;
+        else if ((bx + by) % 2 === 0) color = palette.primary;
         else color = palette.secondary;
       }
       ctx.fillStyle = color;
       ctx.fillRect(x * cell, y * cell, cell, cell);
-      ctx.fillRect((15 - x) * cell, y * cell, cell, cell);
+      ctx.fillRect((31 - x) * cell, y * cell, cell, cell);
     }
   }
   const dataUrl = canvas.toDataURL("image/png");
@@ -106,6 +121,10 @@ export function ProfileSettingsPanel({
   }
   const [generatingAvatar, setGeneratingAvatar] = useState(false);
   const [avatarArtError, setAvatarArtError] = useState<string | null>(null);
+  const [avatarQuotaRemaining, setAvatarQuotaRemaining] = useState<number | null>(null);
+  const [avatarQuotaLimit, setAvatarQuotaLimit] = useState<number>(aiPixelArtMonthlyLimit);
+  const [avatarQuotaResetAt, setAvatarQuotaResetAt] = useState<string | null>(null);
+  const [avatarCandidates, setAvatarCandidates] = useState<AvatarPreviewCandidate[]>([]);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -118,6 +137,18 @@ export function ProfileSettingsPanel({
   const styleHint = RETRO_AVATAR_PALETTES[pixelPaletteIdx]!.name;
   const canUseAiAvatar = aiPixelArtEnabled && (!aiRequirePro || isProActive);
 
+  function pushPreviewCandidate(dataUrl: string, source: "AI" | "Instant", paletteName: string) {
+    setAvatarCandidates((prev) => {
+      const next: AvatarPreviewCandidate = {
+        id: `${source}-${Date.now()}-${prev.length}`,
+        dataUrl,
+        source,
+        paletteName,
+      };
+      return [next, ...prev.filter((item) => item.dataUrl !== dataUrl)].slice(0, 6);
+    });
+  }
+
   function handleRollInstantPixelAvatar(nextPaletteIdx = pixelPaletteIdx) {
     setAvatarArtError(null);
     const nextRoll = pixelRollCount + 1;
@@ -129,6 +160,8 @@ export function ProfileSettingsPanel({
       setAvatarArtError("Could not create 8-bit avatar in this browser.");
       return;
     }
+    const paletteName = RETRO_AVATAR_PALETTES[Math.abs(nextPaletteIdx) % RETRO_AVATAR_PALETTES.length]!.name;
+    pushPreviewCandidate(dataUrl, "Instant", paletteName);
     setImage(dataUrl);
     setCustomUrl("");
     setNotice("8-bit avatar preview updated. Click Save Profile to keep it.");
@@ -159,15 +192,31 @@ export function ProfileSettingsPanel({
       });
       const json = (await res.json().catch(() => null)) as {
         image?: { dataUrl: string };
+        quota?: { remaining: number; limit: number; resetAt?: string };
         error?: string;
       } | null;
+      if (typeof json?.quota?.remaining === "number") {
+        setAvatarQuotaRemaining(json.quota.remaining);
+      }
+      if (typeof json?.quota?.limit === "number") {
+        setAvatarQuotaLimit(json.quota.limit);
+      }
+      if (typeof json?.quota?.resetAt === "string") {
+        setAvatarQuotaResetAt(json.quota.resetAt);
+      }
       if (!res.ok || !json?.image?.dataUrl || !isSafeAvatarPngDataUrl(json.image.dataUrl)) {
-        setAvatarArtError(json?.error ?? "Could not generate an 8-bit avatar right now.");
+        const retryHeader = res.headers.get("Retry-After");
+        const retryNote =
+          res.status === 429 && retryHeader && !json?.quota?.resetAt
+            ? ` Try again in ~${Math.max(1, Math.ceil(Number(retryHeader) / 60))} min.`
+            : "";
+        setAvatarArtError((json?.error ?? "Could not generate an 8-bit avatar right now.") + retryNote);
         return;
       }
+      pushPreviewCandidate(json.image.dataUrl, "AI", styleHint);
       setImage(json.image.dataUrl);
       setCustomUrl("");
-      setNotice("AI 8-bit avatar preview ready. Click Save Profile to keep it.");
+      setNotice("AI 8-bit avatar preview ready. Compare previews below or click Save Profile to keep it.");
     } catch {
       setAvatarArtError("Network error while generating 8-bit avatar.");
     } finally {
@@ -321,7 +370,17 @@ export function ProfileSettingsPanel({
               className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#0d111a] p-3.5 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-emerald-200">Create 8-Bit Profile Art</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-emerald-200">Create 8-Bit Profile Art (32×32)</span>
+                  {canUseAiAvatar && (
+                    <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                      {avatarQuotaRemaining !== null
+                        ? `${avatarQuotaRemaining}/${avatarQuotaLimit} AI left`
+                        : `${avatarQuotaLimit}/30d AI allowance`}
+                      {formatResetLabel(avatarQuotaResetAt) ? ` · resets ${formatResetLabel(avatarQuotaResetAt)}` : ""}
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="8-bit color palette">
                   {RETRO_AVATAR_PALETTES.map((pal, idx) => (
                     <button
@@ -403,8 +462,47 @@ export function ProfileSettingsPanel({
                 </button>
               </div>
 
+              {avatarCandidates.length > 0 && (
+                <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span className="font-mono uppercase tracking-wider">Recent Previews (click to compare)</span>
+                    <span>{avatarCandidates.length} saved in session</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Compare generated 8-bit previews">
+                    {avatarCandidates.map((cand, idx) => {
+                      const active = image === cand.dataUrl;
+                      return (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => {
+                            setImage(cand.dataUrl);
+                            setCustomUrl("");
+                          }}
+                          aria-pressed={active}
+                          title={`${cand.source} preview (${cand.paletteName})`}
+                          className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition ${
+                            active
+                              ? "border-emerald-400 bg-emerald-400/15"
+                              : "border-slate-800 bg-[#07090e] hover:border-slate-600"
+                          }`}
+                        >
+                          <img
+                            src={cand.dataUrl}
+                            alt={`${cand.source} 8-bit preview ${idx + 1}`}
+                            style={{ imageRendering: "pixelated" }}
+                            className="h-12 w-12 rounded-full border border-slate-700 object-cover"
+                          />
+                          <span className="font-mono text-[10px] text-slate-400">{cand.source}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-400">
-                Instant is local. {canUseAiAvatar && <>AI shares your {aiPixelArtMonthlyLimit}/30-day art limit. Omit sensitive or confidential details. </>}
+                Instant is local and unlimited. {canUseAiAvatar && <>AI shares your {avatarQuotaLimit}/30-day art limit. Omit sensitive or confidential details. </>}
                 Saved avatars can appear publicly.{" "}
                 <a href="/terms" target="_blank" rel="noopener noreferrer" className="underline">Terms of Use</a>
                 {" · "}<a href="/privacy" target="_blank" rel="noopener noreferrer" className="underline">Privacy</a>
