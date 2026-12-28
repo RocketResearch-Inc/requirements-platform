@@ -11,6 +11,7 @@
  * - Fails closed when unconfigured; never logs verification/reset links or credentials.
  */
 
+import crypto from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 
@@ -48,19 +49,58 @@ function dotStuffBody(body: string): string {
     .replace(/(^|\r\n)\./g, "$1..");
 }
 
-function buildMimeMessage(params: {
+export function resolveEhloDomain(
+  fromAddr: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const explicit = env.EMAIL_EHLO_DOMAIN?.trim().toLowerCase();
+  const fromDomain = fromAddr.split("@")[1]?.trim().toLowerCase();
+  let appHost: string | undefined;
+  const rawAppUrl = env.APP_URL?.trim();
+  if (rawAppUrl) {
+    try {
+      appHost = new URL(rawAppUrl).hostname.toLowerCase();
+    } catch {
+      appHost = undefined;
+    }
+  }
+  const candidates = [explicit, fromDomain, appHost];
+  for (const candidate of candidates) {
+    if (
+      candidate &&
+      candidate.includes(".") &&
+      !candidate.endsWith(".local") &&
+      !candidate.endsWith(".localhost") &&
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return "localhost.localdomain";
+}
+
+export function buildMimeMessage(params: {
   from: string;
   to: string;
   subject: string;
   text: string;
   html: string;
   boundary: string;
+  messageIdDomain?: string;
+  replyTo?: string;
+  date?: Date;
 }): string {
+  const domain = params.messageIdDomain ?? resolveEhloDomain(extractAddress(params.from));
+  const messageId = `<${crypto.randomUUID()}@${domain}>`;
   const headers = [
     `From: ${params.from}`,
     `To: ${params.to}`,
+    ...(params.replyTo ? [`Reply-To: ${params.replyTo}`] : []),
     `Subject: ${params.subject}`,
-    `Date: ${new Date().toUTCString()}`,
+    `Date: ${(params.date ?? new Date()).toUTCString()}`,
+    `Message-ID: ${messageId}`,
+    "Auto-Submitted: auto-generated",
+    "X-Auto-Response-Suppress: OOF, AutoReply",
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${params.boundary}"`,
   ].join("\r\n");
@@ -89,6 +129,8 @@ async function sendViaStarttlsSmtp(params: {
   username: string;
   password: string;
   from: string;
+  replyTo?: string;
+  ehloDomain?: string;
   message: TransactionalEmailMessage;
   timeoutMs?: number;
 }): Promise<void> {
@@ -96,8 +138,11 @@ async function sendViaStarttlsSmtp(params: {
   const fromHeader = sanitizeHeaderValue(params.from, "From");
   const toHeader = sanitizeHeaderValue(params.message.to, "To");
   const subjectHeader = sanitizeHeaderValue(params.message.subject, "Subject");
+  const replyToHeader = params.replyTo ? sanitizeHeaderValue(params.replyTo, "Reply-To") : undefined;
   const fromAddr = extractAddress(fromHeader);
   const toAddr = extractAddress(toHeader);
+  if (replyToHeader) extractAddress(replyToHeader);
+  const ehloDomain = params.ehloDomain ?? resolveEhloDomain(fromAddr);
 
   let socket: net.Socket | tls.TLSSocket = net.createConnection({
     host: params.host,
@@ -175,7 +220,7 @@ async function sendViaStarttlsSmtp(params: {
   try {
     attachListeners(socket);
     await readReply("220");
-    await command("EHLO getreqs.local", "250");
+    await command(`EHLO ${ehloDomain}`, "250");
     await command("STARTTLS", "220");
 
     // Upgrade socket to verified TLS before sending credentials.
@@ -196,7 +241,7 @@ async function sendViaStarttlsSmtp(params: {
     socket = tlsSocket;
     attachListeners(socket);
 
-    await command("EHLO getreqs.local", "250");
+    await command(`EHLO ${ehloDomain}`, "250");
     const authPayload = Buffer.from(`\0${params.username}\0${params.password}`, "utf8").toString("base64");
     await command(`AUTH PLAIN ${authPayload}`, "235");
     await command(`MAIL FROM:<${fromAddr}>`, "250");
@@ -206,10 +251,12 @@ async function sendViaStarttlsSmtp(params: {
     const mime = buildMimeMessage({
       from: fromHeader,
       to: toHeader,
+      replyTo: replyToHeader,
       subject: subjectHeader,
       text: params.message.text,
       html: params.message.html,
       boundary: `getreqs_${Date.now().toString(36)}`,
+      messageIdDomain: ehloDomain,
     });
     socket.write(`${mime}\r\n.\r\n`);
     await readReply("250");
@@ -225,6 +272,7 @@ export function createConfiguredMailer(
 ): TransactionalMailer | null {
   const resendKey = env.RESEND_API_KEY?.trim() ?? "";
   const emailFrom = env.EMAIL_FROM?.trim() ?? env.EMAIL_USER?.trim() ?? "";
+  const replyTo = env.EMAIL_REPLY_TO?.trim() || undefined;
 
   if (resendKey && emailFrom) {
     return {
@@ -232,6 +280,8 @@ export function createConfiguredMailer(
         const from = sanitizeHeaderValue(emailFrom, "From");
         const to = sanitizeHeaderValue(message.to, "To");
         const subject = sanitizeHeaderValue(message.subject, "Subject");
+        const replyToHeader = replyTo ? sanitizeHeaderValue(replyTo, "Reply-To") : undefined;
+        if (replyToHeader) extractAddress(replyToHeader);
         const res = await fetchImpl("https://api.resend.com/emails", {
           method: "POST",
           headers: {
@@ -241,9 +291,14 @@ export function createConfiguredMailer(
           body: JSON.stringify({
             from,
             to: [to],
+            ...(replyToHeader ? { reply_to: replyToHeader } : {}),
             subject,
             text: message.text,
             html: message.html,
+            headers: {
+              "Auto-Submitted": "auto-generated",
+              "X-Auto-Response-Suppress": "OOF, AutoReply",
+            },
           }),
         });
         if (!res.ok) {
@@ -262,12 +317,15 @@ export function createConfiguredMailer(
   if (host && user && pass && emailFrom && Number.isInteger(port) && port > 0 && port <= 65535) {
     return {
       async send(message) {
+        const ehloDomain = resolveEhloDomain(extractAddress(emailFrom), env);
         await sendViaStarttlsSmtp({
           host,
           port,
           username: user,
           password: pass,
           from: emailFrom,
+          replyTo,
+          ehloDomain,
           message,
         });
       },

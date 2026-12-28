@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, ImagePlus, Maximize2, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ImagePlus, Maximize2, Sparkles, Trash2, X } from "lucide-react";
 import { ReportButton } from "@/components/ReportButton";
 
 export interface ProjectImageItem {
@@ -22,10 +23,33 @@ interface ProjectImagesManagerProps {
   maxImages?: number;
   initialImages: ProjectImageItem[];
   heading?: string;
+  projectTitle?: string;
+  projectDescription?: string;
+  projectVisibility?: "PUBLIC" | "PRIVATE";
+  aiPixelArtEnabled?: boolean;
+  aiAllowPrivateProjects?: boolean;
+  aiRequirePro?: boolean;
+  isProActive?: boolean;
+  aiPixelArtMonthlyLimit?: number;
+  aiArtProcessor?: string;
 }
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const ALLOWED_CLIENT_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function decodeDataUrlToFile(dataUrl: string, filename: string): File {
+  const comma = dataUrl.indexOf(",");
+  if (comma === -1) throw new Error("Invalid generated image payload.");
+  const header = dataUrl.slice(0, comma);
+  const mimeMatch = /^data:(image\/(?:png|jpeg|webp|gif));base64$/i.exec(header);
+  if (!mimeMatch) throw new Error("Unsupported generated image format.");
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], filename, { type: mimeMatch[1] });
+}
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -41,6 +65,15 @@ export function ProjectImagesManager({
   maxImages = 6,
   initialImages,
   heading = "Project Visuals & Mockups",
+  projectTitle = "",
+  projectDescription = "",
+  projectVisibility = "PUBLIC",
+  aiPixelArtEnabled = false,
+  aiAllowPrivateProjects = false,
+  aiRequirePro = true,
+  isProActive = false,
+  aiPixelArtMonthlyLimit = 2,
+  aiArtProcessor,
 }: ProjectImagesManagerProps) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -53,6 +86,15 @@ export function ProjectImagesManager({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [pixelStyleHint, setPixelStyleHint] = useState("");
+  const [generatingArt, setGeneratingArt] = useState(false);
+  const [attachingArt, setAttachingArt] = useState(false);
+  const [generatedArt, setGeneratedArt] = useState<{ dataUrl: string; altText: string } | null>(null);
+  const [artQuotaRemaining, setArtQuotaRemaining] = useState<number | null>(null);
+  const [artError, setArtError] = useState<string | null>(null);
+
+  const aiBlockedForPrivate = projectVisibility === "PRIVATE" && !aiAllowPrivateProjects;
+  const aiLockedBehindPro = aiRequirePro && !isProActive;
 
   useEffect(() => {
     setImages(initialImages);
@@ -152,6 +194,83 @@ export function ProjectImagesManager({
       setError("Network error while uploading image.");
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function handleGeneratePixelArt() {
+    setArtError(null);
+    setNotice(null);
+    if (aiBlockedForPrivate) {
+      setArtError("8-bit cover art generation is disabled for Private projects on this deployment.");
+      return;
+    }
+    setGeneratingArt(true);
+    try {
+      const res = await fetch("/api/ai/pixel-art", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: projectTitle.trim() || slug,
+          description: projectDescription.trim().slice(0, 600),
+          styleHint: pixelStyleHint.trim() || undefined,
+          visibility: projectVisibility,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        art?: { dataUrl: string; altText: string };
+        quota?: { remaining: number; limit: number };
+        error?: string;
+      } | null;
+      if (typeof json?.quota?.remaining === "number") {
+        setArtQuotaRemaining(json.quota.remaining);
+      }
+      if (!res.ok || !json?.art?.dataUrl) {
+        setArtError(json?.error ?? "Could not generate 8-bit art right now.");
+        return;
+      }
+      setGeneratedArt({
+        dataUrl: json.art.dataUrl,
+        altText: json.art.altText || `8-bit pixel art cover for ${projectTitle || slug}`,
+      });
+    } catch {
+      setArtError("Network error while generating 8-bit cover art.");
+    } finally {
+      setGeneratingArt(false);
+    }
+  }
+
+  async function handleAttachGeneratedArt() {
+    if (!generatedArt) return;
+    const trimmedAlt = generatedArt.altText.trim();
+    if (trimmedAlt.length < 3) {
+      setArtError("Please enter descriptive alt text (at least 3 characters) before attaching.");
+      return;
+    }
+    setArtError(null);
+    setAttachingArt(true);
+    try {
+      const file = decodeDataUrlToFile(generatedArt.dataUrl, `${slug}-8bit-cover.png`);
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("altText", trimmedAlt);
+      const res = await fetch(`/api/projects/${encodeURIComponent(slug)}/images`, {
+        method: "POST",
+        body: formData,
+      });
+      const json = (await res.json().catch(() => null)) as { image?: ProjectImageItem; error?: string } | null;
+      if (!res.ok || !json?.image) {
+        setArtError(json?.error ?? "Could not attach generated 8-bit art.");
+        return;
+      }
+      setImages((prev) => [...prev, json.image!]);
+      setGeneratedArt(null);
+      setPixelStyleHint("");
+      setNotice("8-bit cover art attached to project.");
+      router.refresh();
+    } catch {
+      setArtError("Could not decode or upload the generated 8-bit PNG.");
+    } finally {
+      setAttachingArt(false);
     }
   }
 
@@ -351,6 +470,126 @@ export function ProjectImagesManager({
             </button>
           </div>
         </form>
+      )}
+
+      {canManage && uploadsEnabled && aiPixelArtEnabled && images.length < maxImages && (
+        <div className="space-y-3 rounded-xl border border-sky-400/25 bg-[#0d111a] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-sky-300">
+                <Sparkles size={13} aria-hidden="true" />
+                <span>Generate 8-Bit Cover Art (Opt-In)</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                Create a crisp retro 8-bit cover illustration from this project’s title and description.{" "}
+                {aiArtProcessor ? `Sent to ${aiArtProcessor} only when you click Generate.` : ""}{" "}
+                <Link href="/privacy" target="_blank" rel="noreferrer" className="text-sky-300 underline">
+                  Privacy notice
+                </Link>
+              </p>
+            </div>
+            <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] text-slate-300">
+              {artQuotaRemaining !== null
+                ? `${artQuotaRemaining}/${aiPixelArtMonthlyLimit} left (30d)`
+                : `${aiPixelArtMonthlyLimit}/30d allowance`}
+            </span>
+          </div>
+
+          {artError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-400/35 bg-rose-400/10 px-3 py-2 text-xs text-rose-200"
+            >
+              {artError}
+            </div>
+          )}
+
+          {aiLockedBehindPro ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#07090e] px-3 py-2.5 text-xs text-slate-300">
+              <span>8-bit AI cover art is included with Pro Membership.</span>
+              <Link
+                href="/account#billing"
+                className="rounded-md border border-sky-400/40 bg-sky-400/10 px-3 py-1 font-semibold text-sky-300 hover:bg-sky-400/20"
+              >
+                Manage Pro Membership
+              </Link>
+            </div>
+          ) : aiBlockedForPrivate ? (
+            <p className="rounded-lg border border-slate-800 bg-[#07090e] px-3 py-2 text-xs text-slate-400">
+              AI cover art generation is disabled for Private projects on this deployment.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  value={pixelStyleHint}
+                  onChange={(e) => setPixelStyleHint(e.target.value)}
+                  maxLength={120}
+                  placeholder="Optional style hint (e.g., retro terminal green, isometric pixel workbench)..."
+                  aria-label="8-bit art style hint"
+                  className="flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={generatingArt || attachingArt}
+                  onClick={handleGeneratePixelArt}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-400/15 px-4 py-2 text-xs font-bold text-sky-200 hover:bg-sky-400/25 disabled:opacity-50"
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  <span>{generatingArt ? "Generating..." : generatedArt ? "Regenerate 8-Bit Art" : "Generate 8-Bit Art"}</span>
+                </button>
+              </div>
+
+              {generatedArt && (
+                <div className="flex flex-col gap-3 rounded-xl border border-emerald-400/35 bg-[#07090e] p-3 sm:flex-row sm:items-center">
+                  <img
+                    src={generatedArt.dataUrl}
+                    alt={generatedArt.altText}
+                    style={{ imageRendering: "pixelated" }}
+                    className="h-28 w-28 shrink-0 rounded-lg border border-slate-700 bg-slate-950 object-contain"
+                  />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <label
+                      htmlFor={`ai-art-alt-${slug}`}
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Accessible Alt Text * (edit before attaching)
+                    </label>
+                    <input
+                      id={`ai-art-alt-${slug}`}
+                      type="text"
+                      value={generatedArt.altText}
+                      onChange={(e) =>
+                        setGeneratedArt((prev) => (prev ? { ...prev, altText: e.target.value } : prev))
+                      }
+                      maxLength={200}
+                      className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-3 py-1.5 text-xs text-slate-100"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={attachingArt || generatingArt}
+                        onClick={handleAttachGeneratedArt}
+                        className="rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 disabled:opacity-50"
+                      >
+                        {attachingArt ? "Attaching..." : "Attach 8-Bit Cover"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={attachingArt}
+                        onClick={() => setGeneratedArt(null)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300"
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {lightboxIndex !== null && images[lightboxIndex] && (

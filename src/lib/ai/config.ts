@@ -29,6 +29,8 @@ export interface AiAssistConfig {
   pixelArtEnabled: boolean;
   allowPrivateProjects: boolean;
   requirePro: boolean;
+  generalAvailability: boolean;
+  zeroTrainingTerms: boolean;
   specMonthlyLimit: number;
   pixelArtMonthlyLimit: number;
   specProvider: AiSpecProvider | null;
@@ -197,9 +199,12 @@ export function loadAiAssistConfig(
 
   const requestedSpec = !allowReadOnlyPreview && parseOptInBoolean(env.AI_SPEC_ASSIST_ENABLED);
   const requestedImage = !allowReadOnlyPreview && parseOptInBoolean(env.AI_PIXEL_ART_ENABLED);
-  const pilot = env.AI_PILOT_EMAIL !== undefined || (env.RENDER === "true" && env.PLATFORM_MODE === "hosted");
+  const hostedRender = env.RENDER === "true" && env.PLATFORM_MODE === "hosted";
+  const generalAvailability = env.AI_PILOT_EMAIL === undefined && parseOptInBoolean(env.AI_GENERAL_AVAILABILITY);
+  const pilot = env.AI_PILOT_EMAIL !== undefined || (hostedRender && !generalAvailability);
   const allowPrivateProjects = !pilot && !allowReadOnlyPreview && parseOptInBoolean(env.AI_ALLOW_PRIVATE_PROJECTS);
   const requirePro = pilot || parseDefaultTrueBoolean(env.AI_REQUIRE_PRO);
+  const zeroTrainingTerms = parseOptInBoolean(env.AI_ZERO_TRAINING_TERMS);
   const specMonthlyLimit = parseMonthlyQuota(env.AI_SPEC_MONTHLY_LIMIT, 12);
   const pixelArtMonthlyLimit = parseMonthlyQuota(env.AI_PIXEL_ART_MONTHLY_LIMIT, 2);
 
@@ -222,6 +227,8 @@ export function loadAiAssistConfig(
     pixelArtEnabled: requestedImage && artDailyAttempts > 0 && (imageProvider === "pixel-grid" ? gridReady : image.ready),
     allowPrivateProjects,
     requirePro,
+    generalAvailability,
+    zeroTrainingTerms,
     specMonthlyLimit,
     pixelArtMonthlyLimit,
     specProvider,

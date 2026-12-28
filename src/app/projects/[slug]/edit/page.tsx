@@ -1,9 +1,10 @@
 import { notFound, redirect } from "next/navigation";
+import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { FeaturedToggle } from "@/components/FeaturedToggle";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
-import { canFeatureProject, canManageOwnedResource } from "@/lib/entitlements";
+import { canFeatureProject, canManageOwnedResource, isProMemberActive } from "@/lib/entitlements";
 import { buildProjectImageUrl } from "@/lib/images-service";
 import { ProjectEditForm } from "@/components/ProjectEditForm";
 import { ProjectImagesManager } from "@/components/ProjectImagesManager";
@@ -49,6 +50,11 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
     redirect(`/projects/${encodeURIComponent(project.slug)}`);
   }
 
+  const showAiPixelArt =
+    config.aiPixelArtEnabled &&
+    canAccessAiPilot(user) &&
+    (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
+
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
@@ -91,6 +97,15 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
           mimeType: img.mimeType,
           byteSize: img.byteSize,
         }))}
+        projectTitle={project.title}
+        projectDescription={project.description}
+        projectVisibility={project.visibility}
+        aiPixelArtEnabled={showAiPixelArt}
+        aiAllowPrivateProjects={config.aiAllowPrivateProjects}
+        aiRequirePro={config.aiRequirePro}
+        isProActive={isProMemberActive(user)}
+        aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
+        aiArtProcessor={config.aiArtProcessor}
       />
 
       {canFeatureProject(user, project, config) && (

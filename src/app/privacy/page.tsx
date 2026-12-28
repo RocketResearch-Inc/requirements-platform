@@ -6,9 +6,24 @@ import { getConfig } from "@/lib/config";
 
 export function generateMetadata(): Metadata {
   const config = getConfig();
+  const title = `Privacy notice — ${config.appName}`;
+  const description = "What sign-in, project visibility, account settings and browser storage mean for your data.";
+  const ogImage = new URL("/og-card.png", config.appUrl).toString();
   return {
-    title: `Privacy notice — ${config.appName}`,
-    description: "What sign-in, project visibility, account settings and browser storage mean for your data.",
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      url: "/privacy",
+      images: [{ url: ogImage, alt: config.appName }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [ogImage],
+    },
     ...(config.allowReadOnlyPreview || config.restrictedBeta ? { robots: { index: false, follow: false } } : {}),
   };
 }
@@ -35,7 +50,12 @@ export default function PrivacyPolicyPage() {
             ? "This also applies to private drafts."
             : "Generation is blocked for drafts marked private."} Keep sensitive information out. Provider retention and training policies may vary. Verify generated claims and usage rights before sharing.</p>
           {config.aiDataUseNotice && (
-            <p>{config.aiDataUseNotice.text} <a className="underline" href={config.aiDataUseNotice.url}>{config.aiDataUseNotice.label}</a></p>
+            <p>
+              {config.aiDataUseNotice.text}
+              {config.aiDataUseNotice.url && config.aiDataUseNotice.label && (
+                <>{" "}<a className="underline" href={config.aiDataUseNotice.url}>{config.aiDataUseNotice.label}</a></>
+              )}
+            </p>
           )}
           <p>Production AI limits use database request times and hashed identifiers. The account allowance covers a rolling 30 days. Expired counters are cleared on the next check for that action.</p>
         </section>
