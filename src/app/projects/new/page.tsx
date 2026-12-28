@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
-import { canBrowsePublic, canOfferBounty } from "@/lib/entitlements";
+import { canBrowsePublic, canOfferBounty, isProMemberActive } from "@/lib/entitlements";
 import { QuickAddComposer } from "@/components/QuickAddComposer";
 
 export function generateMetadata(): Metadata {
@@ -43,13 +43,18 @@ export default async function NewProjectPage() {
       <QuickAddComposer
         draftStorageEnabled={!config.restrictedBeta}
         isAuthenticated={Boolean(user)}
+        isProActive={isProMemberActive(user)}
         canOfferBounty={canOfferBounty(user, config)}
         billingEnabled={billingEnabled}
         uploadsEnabled={config.imageUploadsEnabled}
         isMockBilling={config.billingProvider === "mock"}
+        proAnnualPriceLabel={config.proAnnualPriceLabel}
         aiSpecAssistEnabled={config.aiSpecAssistEnabled}
         aiPixelArtEnabled={config.aiPixelArtEnabled}
         aiAllowPrivateProjects={config.aiAllowPrivateProjects}
+        aiRequirePro={config.aiRequirePro}
+        aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}
+        aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
       />
     </div>
   );

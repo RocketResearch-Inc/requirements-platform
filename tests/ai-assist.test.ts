@@ -13,15 +13,26 @@ import { loadConfig } from "../src/lib/config.ts";
 import type { EntitlementUser } from "../src/lib/entitlements.ts";
 import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES } from "../src/lib/image-storage.ts";
 import { validateCreateProjectInput } from "../src/lib/validation.ts";
+import { enforcePerUserMonthlyQuota } from "../src/lib/write-rate-limit.ts";
 
-const TEST_USER: EntitlementUser = {
-  id: "user_ai_1",
+const FREE_USER: EntitlementUser = {
+  id: "user_ai_free",
   email: "builder@example.com",
   emailVerified: new Date("2026-12-01T00:00:00Z"),
   username: "builder",
   role: "USER",
   accountTier: "FREE",
   hasActiveOfficialSubscription: false,
+  hasActiveProSubscription: false,
+};
+
+const PRO_USER: EntitlementUser = {
+  ...FREE_USER,
+  id: "user_ai_pro",
+  email: "pro@example.com",
+  username: "probuilder",
+  accountTier: "PRO",
+  hasActiveProSubscription: true,
 };
 
 describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () => {
@@ -30,6 +41,19 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     assert.equal(defaultAi.specAssistEnabled, false);
     assert.equal(defaultAi.pixelArtEnabled, false);
     assert.equal(defaultAi.allowPrivateProjects, false);
+    assert.equal(defaultAi.requirePro, true);
+    assert.equal(defaultAi.specMonthlyLimit, 12);
+    assert.equal(defaultAi.pixelArtMonthlyLimit, 2);
+
+    // Monthly quotas clamp safely inside the Postgres 1..60 counter bound
+    const clampedAi = loadAiAssistConfig({
+      AI_SPEC_MONTHLY_LIMIT: "999",
+      AI_PIXEL_ART_MONTHLY_LIMIT: "0",
+      AI_REQUIRE_PRO: "false",
+    });
+    assert.equal(clampedAi.specMonthlyLimit, 60);
+    assert.equal(clampedAi.pixelArtMonthlyLimit, 1);
+    assert.equal(clampedAi.requirePro, false);
 
     const defaultPlatform = loadConfig({ PLATFORM_MODE: "hosted" });
     assert.equal(defaultPlatform.aiSpecAssistEnabled, false);
@@ -106,12 +130,15 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     assert.equal(previewCfg.pixelArtEnabled, false);
     assert.equal(previewCfg.allowPrivateProjects, false);
 
-    // Public capability object only exposes safe booleans
+    // Public capability object only exposes safe booleans and quota numbers
     const pub = getPublicAiAssistCapabilities(anthropicWithGrid);
     assert.deepEqual(Object.keys(pub).sort(), [
       "allowPrivateProjects",
       "pixelArtEnabled",
+      "pixelArtMonthlyLimit",
+      "requirePro",
       "specAssistEnabled",
+      "specMonthlyLimit",
     ]);
   });
 
@@ -258,7 +285,7 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     assert.ok(calls.some((c) => c.url.includes("api.openai.com/v1/images/generations") && c.headers.Authorization === "Bearer oai-secret"));
   });
 
-  it("enforces authentication, opt-in feature gates, and private-project opt-in guardrails in domain services", async () => {
+  it("enforces authentication, Pro gating, opt-in feature gates, monthly quotas, and private-project guardrails", async () => {
     const platformCfg = loadConfig({ PLATFORM_MODE: "hosted", IMAGE_UPLOADS_ENABLED: "true" });
     const mockAiCfg = loadAiAssistConfig({
       NODE_ENV: "development",
@@ -267,6 +294,7 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
       AI_SPEC_PROVIDER: "mock",
       AI_IMAGE_PROVIDER: "mock",
     });
+    assert.equal(mockAiCfg.requirePro, true);
 
     // Unauthenticated -> 401
     const unauthSpec = await expandProjectSpecDraft({
@@ -280,7 +308,7 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
 
     // Disabled -> 503
     const disabledSpec = await expandProjectSpecDraft({
-      user: TEST_USER,
+      user: PRO_USER,
       rawBody: { prompt: "- build a fast diff tool" },
       config: platformCfg,
       aiConfig: loadAiAssistConfig({}),
@@ -288,61 +316,138 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     assert.equal(disabledSpec.ok, false);
     if (!disabledSpec.ok) assert.equal(disabledSpec.statusCode, 503);
 
-    // Private project blocked by default -> 403
+    // Free account blocked by default AI_REQUIRE_PRO=true -> 403 + upgradeRequired, without consuming quota
+    let quotaCalls = 0;
+    const freeBlockedSpec = await expandProjectSpecDraft({
+      user: FREE_USER,
+      rawBody: { prompt: "- build a fast diff tool", visibility: "PUBLIC" },
+      config: platformCfg,
+      aiConfig: mockAiCfg,
+      consumeQuota: async () => {
+        quotaCalls += 1;
+        return { ok: true, quota: { remaining: 11, limit: 12, windowDays: 30 } };
+      },
+    });
+    assert.equal(freeBlockedSpec.ok, false);
+    if (!freeBlockedSpec.ok) {
+      assert.equal(freeBlockedSpec.statusCode, 403);
+      assert.equal(freeBlockedSpec.upgradeRequired, true);
+    }
+    const freeBlockedArt = await generateProjectPixelArt({
+      user: FREE_USER,
+      rawBody: { title: "Fast Diff Tool", description: "CLI diff monitor", visibility: "PUBLIC" },
+      config: platformCfg,
+      aiConfig: mockAiCfg,
+      consumeQuota: async () => {
+        quotaCalls += 1;
+        return { ok: true, quota: { remaining: 1, limit: 2, windowDays: 30 } };
+      },
+    });
+    assert.equal(freeBlockedArt.ok, false);
+    if (!freeBlockedArt.ok) {
+      assert.equal(freeBlockedArt.statusCode, 403);
+      assert.equal(freeBlockedArt.upgradeRequired, true);
+    }
+    assert.equal(quotaCalls, 0, "Blocked non-Pro requests must never consume quota");
+
+    // Private project blocked by default -> 403, without consuming quota
     const privateBlockedSpec = await expandProjectSpecDraft({
-      user: TEST_USER,
+      user: PRO_USER,
       rawBody: { prompt: "- secret internal dashboard", visibility: "PRIVATE" },
       config: platformCfg,
       aiConfig: mockAiCfg,
+      consumeQuota: async () => {
+        quotaCalls += 1;
+        return { ok: true, quota: { remaining: 11, limit: 12, windowDays: 30 } };
+      },
     });
     assert.equal(privateBlockedSpec.ok, false);
     if (!privateBlockedSpec.ok) assert.equal(privateBlockedSpec.statusCode, 403);
 
     const privateBlockedArt = await generateProjectPixelArt({
-      user: TEST_USER,
+      user: PRO_USER,
       rawBody: { title: "Secret Internal Dashboard", description: "Internal ops telemetry", visibility: "PRIVATE" },
       config: platformCfg,
       aiConfig: mockAiCfg,
+      consumeQuota: async () => {
+        quotaCalls += 1;
+        return { ok: true, quota: { remaining: 1, limit: 2, windowDays: 30 } };
+      },
     });
     assert.equal(privateBlockedArt.ok, false);
     if (!privateBlockedArt.ok) assert.equal(privateBlockedArt.statusCode, 403);
+    assert.equal(quotaCalls, 0, "Blocked private-project requests must never consume quota");
 
-    // Public project succeeds and yields a valid CreateProjectInput
+    // Active Pro user on Public project succeeds, consumes quota, and yields a valid CreateProjectInput
     const pubSpec = await expandProjectSpecDraft({
-      user: TEST_USER,
+      user: PRO_USER,
       rawBody: { prompt: "Terminal Pomodoro timer\n- keyboard shortcuts\n- desktop notifications", visibility: "PUBLIC" },
       config: platformCfg,
       aiConfig: mockAiCfg,
+      consumeQuota: async () => {
+        quotaCalls += 1;
+        return { ok: true, quota: { remaining: 11, limit: 12, windowDays: 30 } };
+      },
     });
     assert.equal(pubSpec.ok, true);
+    assert.equal(quotaCalls, 1);
     if (pubSpec.ok) {
+      assert.equal(pubSpec.quota?.remaining, 11);
       assert.equal(
         validateCreateProjectInput({ ...pubSpec.draft, visibility: "PUBLIC", bountyAmountCents: 0 }).ok,
         true,
       );
     }
 
-    // Public pixel art returns valid base64 PNG dataUrl
+    // Active Pro user on Public pixel art returns valid base64 PNG dataUrl
     const pubArt = await generateProjectPixelArt({
-      user: TEST_USER,
+      user: PRO_USER,
       rawBody: { title: "Terminal Pomodoro Timer", description: "Keyboard-first timer with sound alerts", visibility: "PUBLIC" },
       config: platformCfg,
       aiConfig: mockAiCfg,
+      consumeQuota: async () => ({ ok: true, quota: { remaining: 1, limit: 2, windowDays: 30 } }),
     });
     assert.equal(pubArt.ok, true);
     if (pubArt.ok) {
       assert.equal(pubArt.image.mimeType, "image/png");
       assert.ok(pubArt.image.dataUrl.startsWith("data:image/png;base64,"));
       assert.ok(pubArt.image.filename.endsWith("-8bit.png"));
+      assert.equal(pubArt.quota?.remaining, 1);
     }
 
-    // Explicit AI_ALLOW_PRIVATE_PROJECTS=true unlocks PRIVATE projects
-    const privateAllowedCfg = { ...mockAiCfg, allowPrivateProjects: true };
+    // Per-user monthly quota enforces exact 30-day cap keyed strictly by userId (IP-independent)
+    const nowMs = Date.parse("2026-12-27T21:00:00Z");
+    const q1 = await enforcePerUserMonthlyQuota(
+      { bucket: "ai-pixel-art-monthly", userId: "user_quota_test", maxRequests: 2, featureLabel: "8-bit art", nowMs },
+      async () => null,
+    );
+    assert.equal(q1.ok, true);
+    if (q1.ok) assert.equal(q1.remaining, 1);
+    const q2 = await enforcePerUserMonthlyQuota(
+      { bucket: "ai-pixel-art-monthly", userId: "user_quota_test", maxRequests: 2, featureLabel: "8-bit art", nowMs: nowMs + 1000 },
+      async () => null,
+    );
+    assert.equal(q2.ok, true);
+    if (q2.ok) assert.equal(q2.remaining, 0);
+    const q3 = await enforcePerUserMonthlyQuota(
+      { bucket: "ai-pixel-art-monthly", userId: "user_quota_test", maxRequests: 2, featureLabel: "8-bit art", nowMs: nowMs + 2000 },
+      async () => null,
+    );
+    assert.equal(q3.ok, false);
+    if (!q3.ok) {
+      assert.equal(q3.response.status, 429);
+      const body = (await q3.response.json()) as { quota?: { remaining: number; limit: number } };
+      assert.equal(body.quota?.remaining, 0);
+      assert.equal(body.quota?.limit, 2);
+    }
+
+    // Explicit AI_ALLOW_PRIVATE_PROJECTS=true + AI_REQUIRE_PRO=false unlocks PRIVATE for free accounts too
+    const openPrivateCfg = { ...mockAiCfg, allowPrivateProjects: true, requirePro: false };
     const privOk = await expandProjectSpecDraft({
-      user: TEST_USER,
+      user: FREE_USER,
       rawBody: { prompt: "- internal dashboard with audit trail", visibility: "PRIVATE" },
       config: platformCfg,
-      aiConfig: privateAllowedCfg,
+      aiConfig: openPrivateCfg,
     });
     assert.equal(privOk.ok, true);
 
@@ -353,12 +458,13 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     assert.ok(normalized.requirements.length >= 1);
   });
 
-  it("wires CSRF, auth, rate limiting, no-store headers, and opt-in composer controls", () => {
+  it("wires CSRF, auth, rate limiting, monthly quotas, no-store headers, and opt-in Pro composer controls", () => {
     for (const rel of ["../src/app/api/ai/expand-spec/route.ts", "../src/app/api/ai/pixel-art/route.ts"]) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");
       assert.match(src, /validateSameOriginMutation/);
       assert.match(src, /getCurrentEntitlementUser/);
       assert.match(src, /enforceWriteRateLimit/);
+      assert.match(src, /enforcePerUserMonthlyQuota/);
       assert.match(src, /readBoundedJsonBody/);
       assert.match(src, /private, no-store, max-age=0/);
     }
@@ -367,6 +473,8 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     assert.match(composerSrc, /aiSpecAssistEnabled/);
     assert.match(composerSrc, /aiPixelArtEnabled/);
     assert.match(composerSrc, /aiAllowPrivateProjects/);
+    assert.match(composerSrc, /aiRequirePro/);
+    assert.match(composerSrc, /Upgrade to Pro/);
     assert.match(composerSrc, /handleUndoAiExpand/);
     assert.match(composerSrc, /\[image-rendering:pixelated\]/);
     assert.match(composerSrc, /\/api\/ai\/expand-spec/);
@@ -374,5 +482,9 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     // Must decode base64 locally without fetch(dataUrl) so strict CSP connect-src 'self' never blocks it
     assert.match(composerSrc, /atob\(/);
     assert.doesNotMatch(composerSrc, /fetch\(json\.image\.dataUrl\)/);
+
+    const proPanelSrc = readFileSync(new URL("../src/components/ProMembershipPanel.tsx", import.meta.url), "utf8");
+    assert.match(proPanelSrc, /aiSpecAssistEnabled/);
+    assert.match(proPanelSrc, /aiPixelArtEnabled/);
   });
 });

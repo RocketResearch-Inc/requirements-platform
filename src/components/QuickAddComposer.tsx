@@ -31,14 +31,19 @@ import {
 
 interface QuickAddComposerProps {
   isAuthenticated: boolean;
+  isProActive?: boolean;
   canOfferBounty: boolean;
   billingEnabled: boolean;
   uploadsEnabled: boolean;
   draftStorageEnabled: boolean;
   isMockBilling?: boolean;
+  proAnnualPriceLabel?: string;
   aiSpecAssistEnabled?: boolean;
   aiPixelArtEnabled?: boolean;
   aiAllowPrivateProjects?: boolean;
+  aiRequirePro?: boolean;
+  aiSpecMonthlyLimit?: number;
+  aiPixelArtMonthlyLimit?: number;
   inModal?: boolean;
   onPublished?: () => void;
 }
@@ -74,14 +79,19 @@ const MAX_STAGED_IMAGES = 6;
 
 export function QuickAddComposer({
   isAuthenticated,
+  isProActive = false,
   canOfferBounty,
   billingEnabled,
   uploadsEnabled,
   draftStorageEnabled,
   isMockBilling = false,
+  proAnnualPriceLabel = "$10/year",
   aiSpecAssistEnabled = false,
   aiPixelArtEnabled = false,
   aiAllowPrivateProjects = false,
+  aiRequirePro = true,
+  aiSpecMonthlyLimit = 12,
+  aiPixelArtMonthlyLimit = 2,
   inModal = false,
   onPublished,
 }: QuickAddComposerProps) {
@@ -107,8 +117,10 @@ export function QuickAddComposer({
   const [aiExpanding, setAiExpanding] = useState(false);
   const [aiExpandError, setAiExpandError] = useState<string | null>(null);
   const [aiUndoSnapshot, setAiUndoSnapshot] = useState<ComposerUndoSnapshot | null>(null);
+  const [specQuotaRemaining, setSpecQuotaRemaining] = useState<number | null>(null);
   const [pixelArtStyleHint, setPixelArtStyleHint] = useState("");
   const [generatingPixelArt, setGeneratingPixelArt] = useState(false);
+  const [pixelQuotaRemaining, setPixelQuotaRemaining] = useState<number | null>(null);
   const [restoredDraft, setRestoredDraft] = useState(false);
   const [bountyResetNotice, setBountyResetNotice] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
@@ -202,6 +214,7 @@ export function QuickAddComposer({
   }
 
   const aiBlockedForPrivate = visibility === "PRIVATE" && !aiAllowPrivateProjects;
+  const aiLockedBehindPro = aiRequirePro && !isProActive;
 
   async function handleExpandWithAi() {
     setAiExpandError(null);
@@ -243,8 +256,13 @@ export function QuickAddComposer({
           tags: string[];
           requirements: RequirementDraftInput[];
         };
+        quota?: { remaining: number; limit: number };
         error?: string;
       } | null;
+
+      if (typeof json?.quota?.remaining === "number") {
+        setSpecQuotaRemaining(json.quota.remaining);
+      }
 
       if (!res.ok || !json?.draft) {
         setAiExpandError(json?.error ?? "Could not expand spec right now.");
@@ -319,8 +337,13 @@ export function QuickAddComposer({
           filename: string;
           altText: string;
         };
+        quota?: { remaining: number; limit: number };
         error?: string;
       } | null;
+
+      if (typeof json?.quota?.remaining === "number") {
+        setPixelQuotaRemaining(json.quota.remaining);
+      }
 
       if (!res.ok || !json?.image) {
         setStagedImageError(json?.error ?? "Could not generate 8-bit art right now.");
@@ -800,14 +823,44 @@ export function QuickAddComposer({
       )}
 
       {aiSpecAssistEnabled && isAuthenticated && (
+        aiLockedBehindPro ? (
+          <section
+            aria-label="Pro AI Spec Assistant"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/25 bg-sky-400/5 px-3.5 py-3 text-xs"
+          >
+            <div className="space-y-0.5">
+              <div className="inline-flex items-center gap-1.5 font-semibold text-sky-200">
+                <Sparkles size={14} aria-hidden="true" />
+                <span>AI Spec Assistant{aiPixelArtEnabled ? " & 8-Bit Art" : ""} · Pro Perk</span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Turn short bulleted ideas into full Markdown specs ({aiSpecMonthlyLimit}/mo
+                {aiPixelArtEnabled ? ` + ${aiPixelArtMonthlyLimit} retro 8-bit images/mo` : ""}) with Pro ({proAnnualPriceLabel}).
+              </p>
+            </div>
+            <Link
+              href="/account"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/70"
+            >
+              Upgrade to Pro →
+            </Link>
+          </section>
+        ) : (
         <section
           aria-label="AI Spec Assistant"
           className="mb-4 space-y-2.5 rounded-xl border border-sky-400/30 bg-sky-400/5 p-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
-              <Sparkles size={14} aria-hidden="true" />
-              <span>AI Spec Assistant (Optional)</span>
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-sky-200">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles size={14} aria-hidden="true" />
+                <span>AI Spec Assistant (Optional)</span>
+              </span>
+              <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                {specQuotaRemaining !== null
+                  ? `${specQuotaRemaining}/${aiSpecMonthlyLimit} left this month`
+                  : `${aiSpecMonthlyLimit}/mo included`}
+              </span>
             </div>
             {aiUndoSnapshot && (
               <button
@@ -855,6 +908,7 @@ export function QuickAddComposer({
             </p>
           )}
         </section>
+        )
       )}
 
       <div className="space-y-4">
@@ -1106,27 +1160,45 @@ export function QuickAddComposer({
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-200"
               />
               {aiPixelArtEnabled && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <input
-                    id="ai-pixel-art-hint"
-                    type="text"
-                    value={pixelArtStyleHint}
-                    onChange={(e) => setPixelArtStyleHint(e.target.value)}
-                    maxLength={160}
-                    disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
-                    placeholder="Optional 8-bit style hint (e.g. retro terminal, neon cyan)..."
-                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleGeneratePixelArt}
-                    disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400/70 disabled:opacity-50"
-                  >
-                    <Sparkles size={13} aria-hidden="true" />
-                    <span>{generatingPixelArt ? "Drawing 8-bit art..." : "Generate 8-Bit Art"}</span>
-                  </button>
+                aiLockedBehindPro ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-[11px] text-slate-300">
+                    <span>
+                      Retro 8-bit art generation ({aiPixelArtMonthlyLimit}/mo) is included with Pro ({proAnnualPriceLabel}).
+                    </span>
+                    <Link href="/account" className="font-semibold text-emerald-300 hover:underline">
+                      Upgrade to Pro →
+                    </Link>
+                  </div>
+                ) : (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id="ai-pixel-art-hint"
+                      type="text"
+                      value={pixelArtStyleHint}
+                      onChange={(e) => setPixelArtStyleHint(e.target.value)}
+                      maxLength={160}
+                      disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
+                      placeholder="Optional 8-bit style hint (e.g. retro terminal, neon cyan)..."
+                      className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleGeneratePixelArt}
+                      disabled={generatingPixelArt || aiBlockedForPrivate || stagedImages.length >= MAX_STAGED_IMAGES}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400/70 disabled:opacity-50"
+                    >
+                      <Sparkles size={13} aria-hidden="true" />
+                      <span>{generatingPixelArt ? "Drawing 8-bit art..." : "Generate 8-Bit Art"}</span>
+                    </button>
+                  </div>
+                  <p className="font-mono text-[10px] text-slate-500">
+                    {pixelQuotaRemaining !== null
+                      ? `${pixelQuotaRemaining}/${aiPixelArtMonthlyLimit} 8-bit generations left this month`
+                      : `${aiPixelArtMonthlyLimit}/mo included · staged as PNG for upload`}
+                  </p>
                 </div>
+                )
               )}
               {stagedImageError && (
                 <p role="alert" className="text-xs text-rose-300">
