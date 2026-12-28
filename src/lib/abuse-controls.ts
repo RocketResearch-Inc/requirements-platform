@@ -241,7 +241,9 @@ export type WriteRateLimitBucket =
   | "email-register"
   | "email-login"
   | "email-forgot-password"
-  | "email-reset-password";
+  | "email-reset-password"
+  | "ai-spec-assist"
+  | "ai-pixel-art";
 
 export const ABUSE_REPORT_REASONS = [
   "SPAM",

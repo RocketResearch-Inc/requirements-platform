@@ -47,6 +47,9 @@ export default async function NewProjectPage() {
         billingEnabled={billingEnabled}
         uploadsEnabled={config.imageUploadsEnabled}
         isMockBilling={config.billingProvider === "mock"}
+        aiSpecAssistEnabled={config.aiSpecAssistEnabled}
+        aiPixelArtEnabled={config.aiPixelArtEnabled}
+        aiAllowPrivateProjects={config.aiAllowPrivateProjects}
       />
     </div>
   );

@@ -36,6 +36,9 @@ interface ComposerModalHostProps {
   uploadsEnabled: boolean;
   draftStorageEnabled: boolean;
   isMockBilling?: boolean;
+  aiSpecAssistEnabled?: boolean;
+  aiPixelArtEnabled?: boolean;
+  aiAllowPrivateProjects?: boolean;
 }
 
 export function ComposerModalHost({
@@ -45,6 +48,9 @@ export function ComposerModalHost({
   uploadsEnabled,
   draftStorageEnabled,
   isMockBilling = false,
+  aiSpecAssistEnabled = false,
+  aiPixelArtEnabled = false,
+  aiAllowPrivateProjects = false,
 }: ComposerModalHostProps) {
   const [open, setOpen] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -161,6 +167,9 @@ export function ComposerModalHost({
             uploadsEnabled={uploadsEnabled}
             draftStorageEnabled={draftStorageEnabled}
             isMockBilling={isMockBilling}
+            aiSpecAssistEnabled={aiSpecAssistEnabled}
+            aiPixelArtEnabled={aiPixelArtEnabled}
+            aiAllowPrivateProjects={aiAllowPrivateProjects}
             inModal
             onPublished={handleClose}
           />

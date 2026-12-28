@@ -174,6 +174,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           billingEnabled={billingEnabled}
           uploadsEnabled={config.imageUploadsEnabled}
           isMockBilling={config.billingProvider === "mock"}
+          aiSpecAssistEnabled={config.aiSpecAssistEnabled}
+          aiPixelArtEnabled={config.aiPixelArtEnabled}
+          aiAllowPrivateProjects={config.aiAllowPrivateProjects}
         />
       </body>
     </html>

@@ -35,6 +35,8 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "email-login": { maxRequests: 15, windowMinutes: 15 },
   "email-forgot-password": { maxRequests: 6, windowMinutes: 15 },
   "email-reset-password": { maxRequests: 8, windowMinutes: 15 },
+  "ai-spec-assist": { maxRequests: 10, windowMinutes: 60 },
+  "ai-pixel-art": { maxRequests: 6, windowMinutes: 60 },
 };
 const localLimiters = new Map<WriteRateLimitBucket, SlidingWindowRateLimiter>();
 
