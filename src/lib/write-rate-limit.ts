@@ -35,10 +35,13 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "email-login": { maxRequests: 15, windowMinutes: 15 },
   "email-forgot-password": { maxRequests: 6, windowMinutes: 15 },
   "email-reset-password": { maxRequests: 8, windowMinutes: 15 },
-  "ai-spec-assist": { maxRequests: 10, windowMinutes: 60 },
-  "ai-pixel-art": { maxRequests: 6, windowMinutes: 60 },
+  "ai-spec-assist": { maxRequests: 6, windowMinutes: 60 },
+  "ai-pixel-art": { maxRequests: 3, windowMinutes: 60 },
+  "ai-spec-monthly": { maxRequests: 12, windowMinutes: 60 * 24 * 30 },
+  "ai-pixel-art-monthly": { maxRequests: 2, windowMinutes: 60 * 24 * 30 },
 };
 const localLimiters = new Map<WriteRateLimitBucket, SlidingWindowRateLimiter>();
+const customQuotaLimiters = new Map<string, SlidingWindowRateLimiter>();
 
 type SharedWriteRateLimit = (params: {
   bucket: WriteRateLimitBucket;
@@ -99,5 +102,79 @@ export async function enforceWriteRateLimit(
     { error: "Too many requests. Please wait a moment and try again." },
     { status: 429, headers: { ...headers, ...buildRateLimitHeaders(decision) } },
   );
+}
+
+export type MonthlyQuotaOutcome =
+  | { ok: true; remaining: number; limit: number; resetAtMs: number }
+  | { ok: false; response: Response };
+
+/**
+ * Enforces a rolling 30-day per-user quota (keyed strictly by userId, independent of IP)
+ * using the shared Postgres counter in production beta or an in-memory sliding window locally.
+ */
+export async function enforcePerUserMonthlyQuota(
+  params: {
+    bucket: "ai-spec-monthly" | "ai-pixel-art-monthly";
+    userId: string;
+    maxRequests: number;
+    featureLabel: string;
+    nowMs?: number;
+  },
+  checkSharedLimit: SharedWriteRateLimit = checkProductionSharedLimit,
+): Promise<MonthlyQuotaOutcome> {
+  const { bucket, userId, featureLabel } = params;
+  const limit = Math.max(1, Math.min(60, Math.floor(params.maxRequests)));
+  const windowMs = 30 * 24 * 60 * 60 * 1000;
+  const headers = { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" };
+
+  let decision: RateLimitDecision | null;
+  try {
+    decision = await checkSharedLimit({
+      bucket,
+      userId,
+      clientIp: "account",
+      maxRequests: limit,
+      windowMs,
+      maxKeys: MAX_KEYS_PER_BUCKET,
+    });
+  } catch {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: "Monthly quota checks are temporarily unavailable. Please try again shortly." },
+        { status: 503, headers: { ...headers, "Retry-After": "5" } },
+      ),
+    };
+  }
+
+  if (!decision) {
+    const cacheKey = `${bucket}:${limit}`;
+    let limiter = customQuotaLimiters.get(cacheKey);
+    if (!limiter) {
+      limiter = new SlidingWindowRateLimiter({ maxRequests: limit, windowMs, maxKeys: MAX_KEYS_PER_BUCKET });
+      customQuotaLimiters.set(cacheKey, limiter);
+    }
+    decision = limiter.check(`${bucket}:${userId}`, params.nowMs);
+  }
+
+  if (!decision.allowed) {
+    return {
+      ok: false,
+      response: Response.json(
+        {
+          error: `Monthly ${featureLabel} allowance reached (${limit} per rolling 30-day period).`,
+          quota: { remaining: 0, limit, windowDays: 30 },
+        },
+        { status: 429, headers: { ...headers, ...buildRateLimitHeaders(decision) } },
+      ),
+    };
+  }
+
+  return {
+    ok: true,
+    remaining: decision.remaining,
+    limit: decision.limit,
+    resetAtMs: decision.resetAtMs,
+  };
 }
 

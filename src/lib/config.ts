@@ -57,6 +57,12 @@ export interface PlatformConfig {
   aiPixelArtEnabled: boolean;
   /** Explicit opt-in allowing AI assist on PRIVATE projects (defaults to false; only enable on zero-training tiers). */
   aiAllowPrivateProjects: boolean;
+  /** Whether AI assist requires an active Pro or Official membership (defaults to true). */
+  aiRequirePro: boolean;
+  /** Rolling 30-day per-user cap on AI spec expansions (1-60, default 12). */
+  aiSpecMonthlyLimit: number;
+  /** Rolling 30-day per-user cap on AI 8-bit pixel-art generations (1-60, default 2). */
+  aiPixelArtMonthlyLimit: number;
 }
 
 export function validOriginKey(value?: string): value is string {
@@ -580,6 +586,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     aiSpecAssistEnabled: aiAssist.specAssistEnabled,
     aiPixelArtEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled,
     aiAllowPrivateProjects: aiAssist.allowPrivateProjects,
+    aiRequirePro: aiAssist.requirePro,
+    aiSpecMonthlyLimit: aiAssist.specMonthlyLimit,
+    aiPixelArtMonthlyLimit: aiAssist.pixelArtMonthlyLimit,
   };
 }
 

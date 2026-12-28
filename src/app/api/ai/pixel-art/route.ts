@@ -5,7 +5,7 @@ import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { readBoundedJsonBody } from "@/lib/request-body";
-import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
+import { enforcePerUserMonthlyQuota, enforceWriteRateLimit } from "@/lib/write-rate-limit";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
@@ -53,14 +53,45 @@ export async function POST(request: Request) {
     rawBody: parsed.value,
     config,
     aiConfig,
+    consumeQuota: async () => {
+      const monthly = await enforcePerUserMonthlyQuota({
+        bucket: "ai-pixel-art-monthly",
+        userId: user.id,
+        maxRequests: aiConfig.pixelArtMonthlyLimit,
+        featureLabel: "8-bit art",
+      });
+      if (!monthly.ok) {
+        const body = (await monthly.response.json().catch(() => ({}))) as {
+          error?: string;
+          quota?: { remaining: number; limit: number; windowDays: number };
+        };
+        return {
+          ok: false,
+          statusCode: monthly.response.status === 503 ? 503 : 429,
+          error: body.error ?? `Monthly 8-bit art allowance reached (${aiConfig.pixelArtMonthlyLimit} per 30 days).`,
+          quota: body.quota,
+        };
+      }
+      return {
+        ok: true,
+        quota: { remaining: monthly.remaining, limit: monthly.limit, windowDays: 30 },
+      };
+    },
   });
 
   if (!outcome.ok) {
     return NextResponse.json(
-      { error: outcome.error },
+      {
+        error: outcome.error,
+        ...(outcome.upgradeRequired ? { upgradeRequired: true } : {}),
+        ...(outcome.quota ? { quota: outcome.quota } : {}),
+      },
       { status: outcome.statusCode, headers: NO_STORE_HEADERS },
     );
   }
 
-  return NextResponse.json({ image: outcome.image }, { status: 200, headers: NO_STORE_HEADERS });
+  return NextResponse.json(
+    { image: outcome.image, ...(outcome.quota ? { quota: outcome.quota } : {}) },
+    { status: 200, headers: NO_STORE_HEADERS },
+  );
 }

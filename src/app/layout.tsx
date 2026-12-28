@@ -9,7 +9,7 @@ import { buildSiteMetadata } from "@/lib/account-summary";
 import { getCurrentEntitlementUser, signOut } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { defaultLook, previewEnabled } from "@/lib/design-preview";
-import { canOfferBounty } from "@/lib/entitlements";
+import { canOfferBounty, isProMemberActive } from "@/lib/entitlements";
 import { THEME_INIT_SCRIPT } from "@/lib/theme-mode";
 import "./globals.css";
 import "./townsquare.css";
@@ -170,13 +170,18 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <ComposerModalHost
           draftStorageEnabled={!config.restrictedBeta}
           isAuthenticated={Boolean(user)}
+          isProActive={isProMemberActive(user)}
           canOfferBounty={canOfferBounty(user, config)}
           billingEnabled={billingEnabled}
           uploadsEnabled={config.imageUploadsEnabled}
           isMockBilling={config.billingProvider === "mock"}
+          proAnnualPriceLabel={config.proAnnualPriceLabel}
           aiSpecAssistEnabled={config.aiSpecAssistEnabled}
           aiPixelArtEnabled={config.aiPixelArtEnabled}
           aiAllowPrivateProjects={config.aiAllowPrivateProjects}
+          aiRequirePro={config.aiRequirePro}
+          aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}
+          aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
         />
       </body>
     </html>

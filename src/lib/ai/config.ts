@@ -28,6 +28,9 @@ export interface AiAssistConfig {
   specAssistEnabled: boolean;
   pixelArtEnabled: boolean;
   allowPrivateProjects: boolean;
+  requirePro: boolean;
+  specMonthlyLimit: number;
+  pixelArtMonthlyLimit: number;
   specProvider: AiSpecProvider | null;
   specModel: string;
   specApiKey: string | null;
@@ -44,6 +47,9 @@ export interface PublicAiAssistCapabilities {
   specAssistEnabled: boolean;
   pixelArtEnabled: boolean;
   allowPrivateProjects: boolean;
+  requirePro: boolean;
+  specMonthlyLimit: number;
+  pixelArtMonthlyLimit: number;
 }
 
 const VALID_SPEC_PROVIDERS = new Set<AiSpecProvider>([
@@ -86,6 +92,24 @@ function parseOptInBoolean(raw: string | undefined): boolean {
   if (!raw) return false;
   const normalized = raw.trim().toLowerCase();
   return normalized === "true" || normalized === "1" || normalized === "yes";
+}
+
+function parseDefaultTrueBoolean(raw: string | undefined): boolean {
+  if (!raw?.trim()) return true;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no") return false;
+  return true;
+}
+
+/**
+ * Shared Postgres write-rate-limit counter enforces `BETWEEN 1 AND 60` hits per window.
+ * Clamp configurable 30-day per-user AI allowances cleanly within that exact range.
+ */
+function parseMonthlyQuota(raw: string | undefined, defaultLimit: number): number {
+  if (!raw?.trim()) return defaultLimit;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return defaultLimit;
+  return Math.max(1, Math.min(60, parsed));
 }
 
 function firstNonEmpty(...values: Array<string | undefined>): string | null {
@@ -205,6 +229,9 @@ export function loadAiAssistConfig(
   const requestedSpec = !allowReadOnlyPreview && parseOptInBoolean(env.AI_SPEC_ASSIST_ENABLED);
   const requestedImage = !allowReadOnlyPreview && parseOptInBoolean(env.AI_PIXEL_ART_ENABLED);
   const allowPrivateProjects = !allowReadOnlyPreview && parseOptInBoolean(env.AI_ALLOW_PRIVATE_PROJECTS);
+  const requirePro = parseDefaultTrueBoolean(env.AI_REQUIRE_PRO);
+  const specMonthlyLimit = parseMonthlyQuota(env.AI_SPEC_MONTHLY_LIMIT, 12);
+  const pixelArtMonthlyLimit = parseMonthlyQuota(env.AI_PIXEL_ART_MONTHLY_LIMIT, 2);
 
   const specProvider = parseSpecProvider(env.AI_SPEC_PROVIDER ?? env.AI_PROVIDER);
   const rawSpecBaseUrl = firstNonEmpty(env.AI_SPEC_BASE_URL, env.AI_BASE_URL, env.AZURE_OPENAI_ENDPOINT);
@@ -245,6 +272,9 @@ export function loadAiAssistConfig(
     specAssistEnabled: requestedSpec && specConfigured,
     pixelArtEnabled: requestedImage && imageConfigured,
     allowPrivateProjects,
+    requirePro,
+    specMonthlyLimit,
+    pixelArtMonthlyLimit,
     specProvider,
     specModel,
     specApiKey,
@@ -260,11 +290,14 @@ export function loadAiAssistConfig(
 
 export function getPublicAiAssistCapabilities(config: Pick<
   AiAssistConfig,
-  "specAssistEnabled" | "pixelArtEnabled" | "allowPrivateProjects"
+  "specAssistEnabled" | "pixelArtEnabled" | "allowPrivateProjects" | "requirePro" | "specMonthlyLimit" | "pixelArtMonthlyLimit"
 >): PublicAiAssistCapabilities {
   return {
     specAssistEnabled: config.specAssistEnabled,
     pixelArtEnabled: config.pixelArtEnabled,
     allowPrivateProjects: config.allowPrivateProjects,
+    requirePro: config.requirePro,
+    specMonthlyLimit: config.specMonthlyLimit,
+    pixelArtMonthlyLimit: config.pixelArtMonthlyLimit,
   };
 }

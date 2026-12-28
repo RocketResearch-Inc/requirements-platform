@@ -10,7 +10,7 @@
  */
 
 import type { PlatformConfig } from "../config.ts";
-import { isAdmittedAccount, type EntitlementUser, type ProjectVisibility } from "../entitlements.ts";
+import { isAdmittedAccount, isProMemberActive, type EntitlementUser, type ProjectVisibility } from "../entitlements.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import type { AiAssistConfig } from "./config.ts";
 import {
@@ -20,9 +20,26 @@ import {
   type SpecExpansionInput,
 } from "./providers.ts";
 
+export interface AiQuotaSnapshot {
+  remaining: number;
+  limit: number;
+  windowDays: number;
+}
+
+export type ConsumeAiQuota = () => Promise<
+  | { ok: true; quota: AiQuotaSnapshot }
+  | { ok: false; statusCode: 429 | 503; error: string; quota?: AiQuotaSnapshot }
+>;
+
 export type ExpandSpecServiceOutcome =
-  | { ok: true; statusCode: 200; draft: ExpandedSpecDraft }
-  | { ok: false; statusCode: 400 | 401 | 403 | 502 | 503; error: string };
+  | { ok: true; statusCode: 200; draft: ExpandedSpecDraft; quota?: AiQuotaSnapshot }
+  | {
+      ok: false;
+      statusCode: 400 | 401 | 403 | 429 | 502 | 503;
+      error: string;
+      upgradeRequired?: boolean;
+      quota?: AiQuotaSnapshot;
+    };
 
 export type PixelArtServiceOutcome =
   | {
@@ -35,8 +52,15 @@ export type PixelArtServiceOutcome =
         filename: string;
         altText: string;
       };
+      quota?: AiQuotaSnapshot;
     }
-  | { ok: false; statusCode: 400 | 401 | 403 | 502 | 503; error: string };
+  | {
+      ok: false;
+      statusCode: 400 | 401 | 403 | 429 | 502 | 503;
+      error: string;
+      upgradeRequired?: boolean;
+      quota?: AiQuotaSnapshot;
+    };
 
 function parseVisibility(raw: unknown): ProjectVisibility {
   return typeof raw === "string" && raw.trim().toUpperCase() === "PRIVATE" ? "PRIVATE" : "PUBLIC";
@@ -79,8 +103,9 @@ export async function expandProjectSpecDraft(params: {
   config: PlatformConfig;
   aiConfig: AiAssistConfig;
   adapter?: AiProviderAdapter;
+  consumeQuota?: ConsumeAiQuota;
 }): Promise<ExpandSpecServiceOutcome> {
-  const { user, rawBody, config, aiConfig, adapter = createAiProviderAdapter() } = params;
+  const { user, rawBody, config, aiConfig, adapter = createAiProviderAdapter(), consumeQuota } = params;
 
   if (!user) {
     return { ok: false, statusCode: 401, error: "Sign in to use the AI spec assistant." };
@@ -90,6 +115,14 @@ export async function expandProjectSpecDraft(params: {
   }
   if (!aiConfig.specAssistEnabled) {
     return { ok: false, statusCode: 503, error: "AI spec expansion is not enabled on this deployment." };
+  }
+  if (aiConfig.requirePro && !isProMemberActive(user)) {
+    return {
+      ok: false,
+      statusCode: 403,
+      upgradeRequired: true,
+      error: `Pro Membership (${config.proAnnualPriceLabel}) is required to use the AI Spec Assistant. Upgrade in Account Settings.`,
+    };
   }
   if (!rawBody || typeof rawBody !== "object") {
     return { ok: false, statusCode: 400, error: "Request body must be a JSON object." };
@@ -126,6 +159,20 @@ export async function expandProjectSpecDraft(params: {
     };
   }
 
+  let quota: AiQuotaSnapshot | undefined;
+  if (consumeQuota) {
+    const quotaRes = await consumeQuota();
+    if (!quotaRes.ok) {
+      return {
+        ok: false,
+        statusCode: quotaRes.statusCode,
+        error: quotaRes.error,
+        quota: quotaRes.quota,
+      };
+    }
+    quota = quotaRes.quota;
+  }
+
   const specInput: SpecExpansionInput = {
     prompt,
     currentTitle: currentTitle || undefined,
@@ -137,7 +184,7 @@ export async function expandProjectSpecDraft(params: {
 
   try {
     const draft = await adapter.expandSpec(specInput, aiConfig);
-    return { ok: true, statusCode: 200, draft };
+    return { ok: true, statusCode: 200, draft, quota };
   } catch {
     return {
       ok: false,
@@ -153,8 +200,9 @@ export async function generateProjectPixelArt(params: {
   config: PlatformConfig;
   aiConfig: AiAssistConfig;
   adapter?: AiProviderAdapter;
+  consumeQuota?: ConsumeAiQuota;
 }): Promise<PixelArtServiceOutcome> {
-  const { user, rawBody, config, aiConfig, adapter = createAiProviderAdapter() } = params;
+  const { user, rawBody, config, aiConfig, adapter = createAiProviderAdapter(), consumeQuota } = params;
 
   if (!user) {
     return { ok: false, statusCode: 401, error: "Sign in to generate 8-bit project art." };
@@ -167,6 +215,14 @@ export async function generateProjectPixelArt(params: {
   }
   if (!config.imageUploadsEnabled) {
     return { ok: false, statusCode: 503, error: "Project image attachments are disabled on this deployment." };
+  }
+  if (aiConfig.requirePro && !isProMemberActive(user)) {
+    return {
+      ok: false,
+      statusCode: 403,
+      upgradeRequired: true,
+      error: `Pro Membership (${config.proAnnualPriceLabel}) is required to generate 8-bit project art. Upgrade in Account Settings.`,
+    };
   }
   if (!rawBody || typeof rawBody !== "object") {
     return { ok: false, statusCode: 400, error: "Request body must be a JSON object." };
@@ -192,6 +248,20 @@ export async function generateProjectPixelArt(params: {
       statusCode: 400,
       error: "Add a project title (3+ chars) or description (10+ chars) so we know what 8-bit art to draw.",
     };
+  }
+
+  let quota: AiQuotaSnapshot | undefined;
+  if (consumeQuota) {
+    const quotaRes = await consumeQuota();
+    if (!quotaRes.ok) {
+      return {
+        ok: false,
+        statusCode: quotaRes.statusCode,
+        error: quotaRes.error,
+        quota: quotaRes.quota,
+      };
+    }
+    quota = quotaRes.quota;
   }
 
   try {
@@ -220,6 +290,7 @@ export async function generateProjectPixelArt(params: {
         filename: `${slugHint}-8bit.${generated.ext}`,
         altText: generated.altText,
       },
+      quota,
     };
   } catch {
     return {

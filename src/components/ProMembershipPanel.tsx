@@ -35,6 +35,10 @@ interface ProMembershipPanelProps {
   proAnnualPriceLabel?: string;
   hasStripeCustomer?: boolean;
   checkoutStatus?: "returned" | "cancelled" | null;
+  aiSpecAssistEnabled?: boolean;
+  aiPixelArtEnabled?: boolean;
+  aiSpecMonthlyLimit?: number;
+  aiPixelArtMonthlyLimit?: number;
 }
 
 export function ProMembershipPanel({
@@ -49,6 +53,10 @@ export function ProMembershipPanel({
   proAnnualPriceLabel = "$10/year",
   hasStripeCustomer = false,
   checkoutStatus = null,
+  aiSpecAssistEnabled = false,
+  aiPixelArtEnabled = false,
+  aiSpecMonthlyLimit = 12,
+  aiPixelArtMonthlyLimit = 2,
 }: ProMembershipPanelProps) {
   const router = useRouter();
   const [filters, setFilters] = useState<SavedFilterView[]>(initialFilters);
@@ -318,10 +326,43 @@ export function ProMembershipPanel({
               <strong className="block text-slate-100">Labeled Pro Badge &amp; Featured Slot</strong>
               <span className="text-[11px] text-slate-400">Clearly separated from organic 1-account = 1-vote counts.</span>
             </li>
+            {(aiSpecAssistEnabled || aiPixelArtEnabled) && (
+              <li className="rounded-lg border border-sky-400/25 bg-sky-400/5 p-3 sm:col-span-2">
+                <strong className="block text-sky-200">
+                  AI Spec Assistant{aiPixelArtEnabled ? " & Retro 8-Bit Art" : ""}
+                </strong>
+                <span className="text-[11px] text-slate-300">
+                  Includes up to {aiSpecAssistEnabled ? `${aiSpecMonthlyLimit} AI spec expansions` : ""}
+                  {aiSpecAssistEnabled && aiPixelArtEnabled ? " and " : ""}
+                  {aiPixelArtEnabled ? `${aiPixelArtMonthlyLimit} 8-bit project artworks` : ""} per 30 days inside Post Requirements.
+                </span>
+              </li>
+            )}
           </ul>
         </div>
       ) : (
         <div className="space-y-5">
+          {(aiSpecAssistEnabled || aiPixelArtEnabled) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/25 bg-sky-400/5 p-4 text-xs">
+              <div className="space-y-0.5">
+                <div className="inline-flex items-center gap-1.5 font-semibold text-sky-200">
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>AI Spec Assistant{aiPixelArtEnabled ? " & 8-Bit Art" : ""} Active</span>
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  Your Pro membership includes up to {aiSpecAssistEnabled ? `${aiSpecMonthlyLimit} spec expansions` : ""}
+                  {aiSpecAssistEnabled && aiPixelArtEnabled ? " and " : ""}
+                  {aiPixelArtEnabled ? `${aiPixelArtMonthlyLimit} retro 8-bit artworks` : ""} every 30 days inside Post Requirements.
+                </p>
+              </div>
+              <Link
+                href="/projects/new"
+                className="rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 font-semibold text-sky-200 hover:border-sky-400/70"
+              >
+                Open Composer →
+              </Link>
+            </div>
+          )}
           {/* 1. Saved Multi-Tag & Query Filters */}
           <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0d111a] p-4">
             <div className="flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">

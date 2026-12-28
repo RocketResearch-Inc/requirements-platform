@@ -31,26 +31,36 @@ export function ComposerModalButton({ children, className }: ComposerModalButton
 
 interface ComposerModalHostProps {
   isAuthenticated: boolean;
+  isProActive?: boolean;
   canOfferBounty: boolean;
   billingEnabled: boolean;
   uploadsEnabled: boolean;
   draftStorageEnabled: boolean;
   isMockBilling?: boolean;
+  proAnnualPriceLabel?: string;
   aiSpecAssistEnabled?: boolean;
   aiPixelArtEnabled?: boolean;
   aiAllowPrivateProjects?: boolean;
+  aiRequirePro?: boolean;
+  aiSpecMonthlyLimit?: number;
+  aiPixelArtMonthlyLimit?: number;
 }
 
 export function ComposerModalHost({
   isAuthenticated,
+  isProActive = false,
   canOfferBounty,
   billingEnabled,
   uploadsEnabled,
   draftStorageEnabled,
   isMockBilling = false,
+  proAnnualPriceLabel = "$10/year",
   aiSpecAssistEnabled = false,
   aiPixelArtEnabled = false,
   aiAllowPrivateProjects = false,
+  aiRequirePro = true,
+  aiSpecMonthlyLimit = 12,
+  aiPixelArtMonthlyLimit = 2,
 }: ComposerModalHostProps) {
   const [open, setOpen] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -162,14 +172,19 @@ export function ComposerModalHost({
         <div className="composer-modal-body max-h-[calc(100vh-10rem)] overflow-y-auto px-6 pb-6">
           <QuickAddComposer
             isAuthenticated={isAuthenticated}
+            isProActive={isProActive}
             canOfferBounty={canOfferBounty}
             billingEnabled={billingEnabled}
             uploadsEnabled={uploadsEnabled}
             draftStorageEnabled={draftStorageEnabled}
             isMockBilling={isMockBilling}
+            proAnnualPriceLabel={proAnnualPriceLabel}
             aiSpecAssistEnabled={aiSpecAssistEnabled}
             aiPixelArtEnabled={aiPixelArtEnabled}
             aiAllowPrivateProjects={aiAllowPrivateProjects}
+            aiRequirePro={aiRequirePro}
+            aiSpecMonthlyLimit={aiSpecMonthlyLimit}
+            aiPixelArtMonthlyLimit={aiPixelArtMonthlyLimit}
             inModal
             onPublished={handleClose}
           />
