@@ -2,15 +2,73 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Dices, Sparkles } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { UserAvatar } from "@/components/UserAvatar";
-import { AVATAR_PRESET_IDS, parseAvatarPreset } from "@/lib/profile-service";
+import {
+  AVATAR_PRESET_IDS,
+  isSafeAvatarPngDataUrl,
+  parseAvatarPreset,
+} from "@/lib/profile-service";
 
 interface ProfileSettingsPanelProps {
   initialUsername: string | null;
   initialName: string | null;
   initialBio: string | null;
   initialImage?: string | null;
+  aiPixelArtEnabled?: boolean;
+  isProActive?: boolean;
+  aiRequirePro?: boolean;
+  aiPixelArtMonthlyLimit?: number;
+}
+
+const RETRO_AVATAR_PALETTES = [
+  { name: "Arcade Cyan", bg: "#0b1120", frame: "#1e293b", fill: "#0f172a", primary: "#38bdf8", secondary: "#34d399", highlight: "#f8fafc" },
+  { name: "Synth Violet", bg: "#120c24", frame: "#2e1065", fill: "#1e1b4b", primary: "#a78bfa", secondary: "#f472b6", highlight: "#fef08a" },
+  { name: "Emerald CRT", bg: "#0c1914", frame: "#14532d", fill: "#052e16", primary: "#34d399", secondary: "#fbbf24", highlight: "#ecfdf5" },
+  { name: "Sunset Ember", bg: "#1c120c", frame: "#431407", fill: "#29150c", primary: "#fb923c", secondary: "#38bdf8", highlight: "#fff7ed" },
+] as const;
+
+function renderRetroAvatarDataUrl(seedText: string, paletteIdx: number): string | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i++) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  const palette = RETRO_AVATAR_PALETTES[Math.abs(paletteIdx) % RETRO_AVATAR_PALETTES.length]!;
+  const cell = 8; // 16x16 grid scaled 8x = 128x128
+
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 8; x++) {
+      let color: string;
+      if (y === 0 || y === 15 || x === 0) {
+        color = palette.bg;
+      } else if (y === 1 || y === 14 || x === 1) {
+        color = palette.frame;
+      } else if (y === 2 || y === 13 || x === 2) {
+        color = palette.fill;
+      } else {
+        const bitIndex = ((y - 3) * 5 + (x - 3)) % 29;
+        const active = ((hash >>> bitIndex) & 1) === 1 || (x === 7 && (y === 6 || y === 7 || y === 8));
+        if (!active) color = palette.fill;
+        else if (y <= 5) color = palette.highlight;
+        else if ((x + y) % 2 === 0) color = palette.primary;
+        else color = palette.secondary;
+      }
+      ctx.fillStyle = color;
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+      ctx.fillRect((15 - x) * cell, y * cell, cell, cell);
+    }
+  }
+  const dataUrl = canvas.toDataURL("image/png");
+  return isSafeAvatarPngDataUrl(dataUrl) ? dataUrl : null;
 }
 
 export function ProfileSettingsPanel({
@@ -18,6 +76,10 @@ export function ProfileSettingsPanel({
   initialName,
   initialBio,
   initialImage = null,
+  aiPixelArtEnabled = false,
+  isProActive = false,
+  aiRequirePro = true,
+  aiPixelArtMonthlyLimit = 2,
 }: ProfileSettingsPanelProps) {
   const router = useRouter();
   const [username, setUsername] = useState(initialUsername ?? "");
@@ -25,13 +87,76 @@ export function ProfileSettingsPanel({
   const [bio, setBio] = useState(initialBio ?? "");
   const [image, setImage] = useState<string>(initialImage ?? "");
   const [customUrl, setCustomUrl] = useState<string>(
-    initialImage && !parseAvatarPreset(initialImage) ? initialImage : "",
+    initialImage && !parseAvatarPreset(initialImage) && !isSafeAvatarPngDataUrl(initialImage)
+      ? initialImage
+      : "",
   );
+  const [showPixelStudio, setShowPixelStudio] = useState(false);
+  const [pixelPaletteIdx, setPixelPaletteIdx] = useState(0);
+  const [pixelRollCount, setPixelRollCount] = useState(0);
+  const [aiAvatarPrompt, setAiAvatarPrompt] = useState("");
+  const [generatingAvatar, setGeneratingAvatar] = useState(false);
+  const [avatarArtError, setAvatarArtError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const previewLabel = username.trim() || name.trim() || "member";
+  const hasPixelArtAvatar = isSafeAvatarPngDataUrl(image);
+  const canUseAiAvatar = aiPixelArtEnabled && (!aiRequirePro || isProActive);
+
+  function handleRollInstantPixelAvatar(nextPaletteIdx = pixelPaletteIdx) {
+    setAvatarArtError(null);
+    const nextRoll = pixelRollCount + 1;
+    setPixelRollCount(nextRoll);
+    const seed = `${aiAvatarPrompt.trim() || previewLabel}-${nextRoll}-${Date.now()}`;
+    const dataUrl = renderRetroAvatarDataUrl(seed, nextPaletteIdx);
+    if (!dataUrl) {
+      setAvatarArtError("Could not create 8-bit avatar in this browser.");
+      return;
+    }
+    setImage(dataUrl);
+    setCustomUrl("");
+    setNotice("8-bit avatar preview updated. Click Save Profile to keep it.");
+  }
+
+  async function handleGenerateAiAvatar() {
+    setAvatarArtError(null);
+    const subject = aiAvatarPrompt.trim() || previewLabel;
+    if (subject.length < 3) {
+      setAvatarArtError("Enter at least 3 characters describing the 8-bit avatar you want.");
+      return;
+    }
+    setGeneratingAvatar(true);
+    try {
+      const res = await fetch("/api/ai/pixel-art", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "avatar",
+          title: subject.slice(0, 120),
+          description: (aiAvatarPrompt.trim() || bio.trim() || subject).slice(0, 300),
+          styleHint: RETRO_AVATAR_PALETTES[pixelPaletteIdx]?.name,
+          visibility: "PUBLIC",
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        image?: { dataUrl: string };
+        error?: string;
+      } | null;
+      if (!res.ok || !json?.image?.dataUrl || !isSafeAvatarPngDataUrl(json.image.dataUrl)) {
+        setAvatarArtError(json?.error ?? "Could not generate an 8-bit avatar right now.");
+        return;
+      }
+      setImage(json.image.dataUrl);
+      setCustomUrl("");
+      setNotice("AI 8-bit avatar preview ready. Click Save Profile to keep it.");
+    } catch {
+      setAvatarArtError("Network error while generating 8-bit avatar.");
+    } finally {
+      setGeneratingAvatar(false);
+    }
+  }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -154,7 +279,103 @@ export function ProfileSettingsPanel({
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setShowPixelStudio((prev) => !prev)}
+              aria-expanded={showPixelStudio}
+              aria-pressed={hasPixelArtAvatar}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                hasPixelArtAvatar || showPixelStudio
+                  ? "border-emerald-400/60 bg-emerald-400/15 text-emerald-200"
+                  : "border-slate-700 bg-slate-900 text-emerald-300 hover:border-emerald-400/50"
+              }`}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span>8-Bit Art</span>
+            </button>
           </div>
+
+          {showPixelStudio && (
+            <div
+              aria-label="8-bit profile avatar creator"
+              className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#0d111a] p-3.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-emerald-200">Create 8-Bit Profile Art</span>
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="8-bit color palette">
+                  {RETRO_AVATAR_PALETTES.map((pal, idx) => (
+                    <button
+                      key={pal.name}
+                      type="button"
+                      onClick={() => setPixelPaletteIdx(idx)}
+                      aria-pressed={pixelPaletteIdx === idx}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition ${
+                        pixelPaletteIdx === idx
+                          ? "border-emerald-400/60 bg-emerald-400/15 text-emerald-200"
+                          : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: pal.primary }}
+                      />
+                      <span>{pal.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="profile-pixel-art-prompt"
+                  type="text"
+                  value={aiAvatarPrompt}
+                  onChange={(e) => setAiAvatarPrompt(e.target.value)}
+                  maxLength={120}
+                  disabled={generatingAvatar}
+                  placeholder={
+                    canUseAiAvatar
+                      ? "Describe an 8-bit icon (e.g. cyan pixel cat, retro rocket)..."
+                      : "Optional seed word for instant 8-bit emblem..."
+                  }
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
+                />
+                {canUseAiAvatar && (
+                  <button
+                    type="button"
+                    onClick={handleGenerateAiAvatar}
+                    disabled={generatingAvatar}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-400 to-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:brightness-105 disabled:opacity-50"
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{generatingAvatar ? "Drawing..." : "Generate with AI"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleRollInstantPixelAvatar(pixelPaletteIdx)}
+                  disabled={generatingAvatar}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-emerald-400/50 disabled:opacity-50"
+                >
+                  <Dices size={13} aria-hidden="true" />
+                  <span>Roll Instant 8-Bit</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-400">
+                {canUseAiAvatar
+                  ? `Roll an instant retro emblem anytime, or describe custom 8-bit art with AI (shares your ${aiPixelArtMonthlyLimit}/30-day art allowance). Click Save Profile below to apply.`
+                  : "Roll an instant retro 8-bit emblem right here — no upload needed. Click Save Profile below to apply."}
+              </p>
+
+              {avatarArtError && (
+                <p role="alert" className="text-xs text-rose-300">
+                  {avatarArtError}
+                </p>
+              )}
+            </div>
+          )}
           <div className="pt-1">
             <label htmlFor="profile-avatar-url" className="mb-1 block text-[11px] text-slate-400">
               Or paste an HTTPS image URL (optional)

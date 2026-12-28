@@ -13,6 +13,7 @@ import { expandProjectSpecDraft, generateProjectPixelArt } from "../src/lib/ai/s
 import { loadConfig } from "../src/lib/config.ts";
 import type { EntitlementUser } from "../src/lib/entitlements.ts";
 import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES } from "../src/lib/image-storage.ts";
+import { isSafeAvatarPngDataUrl, isValidAvatarImage } from "../src/lib/profile-service.ts";
 import { validateCreateProjectInput } from "../src/lib/validation.ts";
 import { enforcePerUserMonthlyQuota } from "../src/lib/write-rate-limit.ts";
 
@@ -508,5 +509,55 @@ describe("Provider-agnostic opt-in AI spec expansion and 8-bit pixel art", () =>
     );
     assert.match(composerSrc, /includeExpandedDescription/);
     assert.match(composerSrc, /Also replace existing description with expanded Markdown/);
+    // Provider-agnostic composer copy (no Gemini / free-tier specific callout), no literal \n in placeholder, working /privacy link
+    assert.doesNotMatch(composerSrc, /Google Gemini Developer API|free tier/i);
+    assert.doesNotMatch(composerSrc, /placeholder="[^"]*\\n/);
+    assert.match(composerSrc, /href="\/privacy"\s+target="_blank"\s+rel="noopener noreferrer"/);
+    assert.match(composerSrc, /Draft Full Spec with AI/);
+    assert.match(composerSrc, /Expand Draft with AI/);
+
+    const modalSrc = readFileSync(new URL("../src/components/ComposerModal.tsx", import.meta.url), "utf8");
+    assert.match(modalSrc, /popstate/);
+    assert.match(modalSrc, /closest\?\.\("a\[href\]"\)/);
+
+    // 8-bit profile avatar creator wired next to icons + strict PNG data URL validation
+    const profilePanelSrc = readFileSync(new URL("../src/components/ProfileSettingsPanel.tsx", import.meta.url), "utf8");
+    assert.match(profilePanelSrc, /8-Bit Art/);
+    assert.match(profilePanelSrc, /Roll Instant 8-Bit/);
+    assert.match(profilePanelSrc, /Generate with AI/);
+    assert.match(profilePanelSrc, /mode:\s*"avatar"/);
+    const avatarSrc = readFileSync(new URL("../src/components/UserAvatar.tsx", import.meta.url), "utf8");
+    assert.match(avatarSrc, /isSafeAvatarPngDataUrl/);
+    assert.match(avatarSrc, /\[image-rendering:pixelated\]/);
+  });
+
+  it("validates compact 8-bit PNG avatar data URLs and generates avatar-sized PNGs via mode='avatar'", async () => {
+    const avatarPng = encodePixelArtPng(buildMockPixelArtGrid("cyan robot avatar"), { targetSize: 128 });
+    const validDataUrl = `data:image/png;base64,${Buffer.from(avatarPng).toString("base64")}`;
+    assert.equal(isSafeAvatarPngDataUrl(validDataUrl), true);
+    assert.equal(isValidAvatarImage(validDataUrl), true);
+
+    // Reject SVG, non-PNG magic bytes, malformed base64, and oversized payloads
+    assert.equal(isSafeAvatarPngDataUrl("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), false);
+    assert.equal(isSafeAvatarPngDataUrl("data:image/png;base64,AAAA"), false);
+    assert.equal(isValidAvatarImage(`data:image/png;base64,iVBORw0KGgo${"A".repeat(9000)}`), false);
+
+    // mode="avatar" succeeds even if project R2 uploads are disabled and produces a valid avatar PNG
+    const platformNoUploads = loadConfig({ PLATFORM_MODE: "hosted", IMAGE_UPLOADS_ENABLED: "false" });
+    const mockAiCfg = loadAiAssistConfig({
+      NODE_ENV: "development",
+      AI_PIXEL_ART_ENABLED: "true",
+      AI_IMAGE_PROVIDER: "mock",
+    });
+    const avatarRes = await generateProjectPixelArt({
+      user: PRO_USER,
+      rawBody: { mode: "avatar", title: "Cyan pixel robot", description: "Friendly 8-bit robot", visibility: "PUBLIC" },
+      config: platformNoUploads,
+      aiConfig: mockAiCfg,
+    });
+    assert.equal(avatarRes.ok, true);
+    if (avatarRes.ok) {
+      assert.equal(isSafeAvatarPngDataUrl(avatarRes.image.dataUrl), true);
+    }
   });
 });

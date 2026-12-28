@@ -375,6 +375,10 @@ export default async function AccountPage({ searchParams }: {
         initialName={billingAccount?.name ?? null}
         initialBio={billingAccount?.bio ?? null}
         initialImage={billingAccount?.image ?? user.image ?? null}
+        aiPixelArtEnabled={canAccessAiPilot(user) && config.aiPixelArtEnabled}
+        isProActive={isProActive}
+        aiRequirePro={config.aiRequirePro}
+        aiPixelArtMonthlyLimit={config.aiPixelArtMonthlyLimit}
       />
 
       <ProMembershipPanel

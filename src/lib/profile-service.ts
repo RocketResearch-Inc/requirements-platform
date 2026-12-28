@@ -52,8 +52,25 @@ export function parseAvatarPreset(image: string | null | undefined): AvatarPrese
   return AVATAR_PRESET_SET.has(id) ? (id as AvatarPresetId) : null;
 }
 
+export const MAX_AVATAR_DATA_URL_LENGTH = 8192;
+const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
+// Standard 8-byte PNG signature (\x89PNG\r\n\x1a\n) encoded in base64 starts with "iVBORw0KGgo".
+const PNG_BASE64_MAGIC = "iVBORw0KGgo";
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
+
+export function isSafeAvatarPngDataUrl(
+  raw: string | null | undefined,
+): raw is `data:image/png;base64,${string}` {
+  if (!raw || !raw.startsWith(PNG_DATA_URL_PREFIX)) return false;
+  if (raw.length > MAX_AVATAR_DATA_URL_LENGTH) return false;
+  const payload = raw.slice(PNG_DATA_URL_PREFIX.length);
+  if (!payload.startsWith(PNG_BASE64_MAGIC) || payload.length % 4 !== 0) return false;
+  return STRICT_BASE64_RE.test(payload);
+}
+
 export function isValidAvatarImage(raw: string): boolean {
   if (parseAvatarPreset(raw)) return true;
+  if (isSafeAvatarPngDataUrl(raw)) return true;
   if (raw.length > 500 || /[\u0000-\u001f\u007f]/.test(raw)) return false;
   try {
     const parsed = new URL(raw);
@@ -181,7 +198,7 @@ export function validateProfileInput(
       if (!isValidAvatarImage(trimmed)) {
         return {
           ok: false,
-          error: "Avatar must be a built-in icon preset or a valid https:// image URL (max 500 chars).",
+          error: "Avatar must be a built-in icon preset, a compact 8-bit PNG avatar, or a valid https:// image URL (max 500 chars).",
         };
       }
       data.image = trimmed;
