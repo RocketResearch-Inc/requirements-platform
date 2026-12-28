@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { avatarProfilePreview, AVATAR_CONTEXT_LIMIT } from "@/lib/ai/avatar-context";
 import { useRouter } from "next/navigation";
 import { Dices, Sparkles } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -19,6 +20,7 @@ interface ProfileSettingsPanelProps {
   aiPixelArtEnabled?: boolean;
   isProActive?: boolean;
   aiRequirePro?: boolean;
+  contextPolicy?: string;
   aiPixelArtMonthlyLimit?: number;
 }
 
@@ -79,6 +81,7 @@ export function ProfileSettingsPanel({
   aiPixelArtEnabled = false,
   isProActive = false,
   aiRequirePro = true,
+  contextPolicy,
   aiPixelArtMonthlyLimit = 2,
 }: ProfileSettingsPanelProps) {
   const router = useRouter();
@@ -95,6 +98,12 @@ export function ProfileSettingsPanel({
   const [pixelPaletteIdx, setPixelPaletteIdx] = useState(0);
   const [pixelRollCount, setPixelRollCount] = useState(0);
   const [aiAvatarPrompt, setAiAvatarPrompt] = useState("");
+  const [editedContext, setEditedContext] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  function resetContext() {
+    setEditedContext(null);
+    setConfirmed(false);
+  }
   const [generatingAvatar, setGeneratingAvatar] = useState(false);
   const [avatarArtError, setAvatarArtError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -103,11 +112,16 @@ export function ProfileSettingsPanel({
 
   const previewLabel = username.trim() || name.trim() || "member";
   const hasPixelArtAvatar = isSafeAvatarPngDataUrl(image);
+  const preview = contextPolicy ? avatarProfilePreview(username, name, bio) : "";
+  const context = (editedContext ?? preview).trim();
+  const subject = aiAvatarPrompt.trim() || (context && confirmed ? "Retro emblem" : "");
+  const styleHint = RETRO_AVATAR_PALETTES[pixelPaletteIdx]!.name;
   const canUseAiAvatar = aiPixelArtEnabled && (!aiRequirePro || isProActive);
 
   function handleRollInstantPixelAvatar(nextPaletteIdx = pixelPaletteIdx) {
     setAvatarArtError(null);
     const nextRoll = pixelRollCount + 1;
+    resetContext();
     setPixelRollCount(nextRoll);
     const seed = `${aiAvatarPrompt.trim() || previewLabel}-${nextRoll}-${Date.now()}`;
     const dataUrl = renderRetroAvatarDataUrl(seed, nextPaletteIdx);
@@ -122,7 +136,8 @@ export function ProfileSettingsPanel({
 
   async function handleGenerateAiAvatar() {
     setAvatarArtError(null);
-    const subject = aiAvatarPrompt.trim() || previewLabel;
+    if (!canUseAiAvatar || saving || generatingAvatar) return;
+    setConfirmed(false);
     if (subject.length < 3) {
       setAvatarArtError("Enter at least 3 characters describing the 8-bit avatar you want.");
       return;
@@ -135,8 +150,10 @@ export function ProfileSettingsPanel({
         body: JSON.stringify({
           mode: "avatar",
           title: subject.slice(0, 120),
-          description: (aiAvatarPrompt.trim() || bio.trim() || subject).slice(0, 300),
-          styleHint: RETRO_AVATAR_PALETTES[pixelPaletteIdx]?.name,
+          styleHint,
+          ...(context && confirmed
+            ? { profileContext: context, confirmedNonPersonal: true, contextPolicy }
+            : {}),
           visibility: "PUBLIC",
         }),
       });
@@ -160,6 +177,8 @@ export function ProfileSettingsPanel({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (saving || generatingAvatar) return;
+    resetContext();
     setSaving(true);
     setNotice(null);
     setError(null);
@@ -234,7 +253,8 @@ export function ProfileSettingsPanel({
         </p>
       )}
 
-      <form onSubmit={handleSave} className="grid gap-4 sm:grid-cols-2">
+      <form onSubmit={handleSave}>
+        <fieldset disabled={saving || generatingAvatar} className="grid min-w-0 gap-4 sm:grid-cols-2">
         <div className="space-y-2 sm:col-span-2">
           <span className="block text-xs font-semibold text-slate-300">User Icon / Avatar</span>
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Choose a user icon">
@@ -281,7 +301,7 @@ export function ProfileSettingsPanel({
             })}
             <button
               type="button"
-              onClick={() => setShowPixelStudio((prev) => !prev)}
+              onClick={() => { resetContext(); setShowPixelStudio((prev) => !prev); }}
               aria-expanded={showPixelStudio}
               aria-pressed={hasPixelArtAvatar}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
@@ -307,7 +327,7 @@ export function ProfileSettingsPanel({
                     <button
                       key={pal.name}
                       type="button"
-                      onClick={() => setPixelPaletteIdx(idx)}
+                      onClick={() => { setConfirmed(false); setPixelPaletteIdx(idx); }}
                       aria-pressed={pixelPaletteIdx === idx}
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition ${
                         pixelPaletteIdx === idx
@@ -326,12 +346,32 @@ export function ProfileSettingsPanel({
                 </div>
               </div>
 
+              {canUseAiAvatar && preview && (
+                <div className="space-y-1.5 text-slate-300">
+                  <label htmlFor="avatar-context">Optional profile text · edit for this request only</label>
+                  <textarea
+                    id="avatar-context"
+                    rows={3}
+                    maxLength={AVATAR_CONTEXT_LIMIT}
+                    value={editedContext ?? preview}
+                    onChange={(e) => { setEditedContext(e.target.value); setConfirmed(false); }}
+                    className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-slate-100"
+                  />
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={confirmed} disabled={!context}
+                      onChange={(e) => setConfirmed(e.target.checked)} />
+                    <span>I confirm this text is non-personal and agree to share it with AI once.</span>
+                  </label>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   id="profile-pixel-art-prompt"
+                  aria-label={canUseAiAvatar ? "Avatar idea" : "Local emblem seed"}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
                   type="text"
                   value={aiAvatarPrompt}
-                  onChange={(e) => setAiAvatarPrompt(e.target.value)}
+                  onChange={(e) => { setConfirmed(false); setAiAvatarPrompt(e.target.value); }}
                   maxLength={120}
                   disabled={generatingAvatar}
                   placeholder={
@@ -345,7 +385,7 @@ export function ProfileSettingsPanel({
                   <button
                     type="button"
                     onClick={handleGenerateAiAvatar}
-                    disabled={generatingAvatar}
+                    disabled={generatingAvatar || subject.length < 3}
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-400 to-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:brightness-105 disabled:opacity-50"
                   >
                     <Sparkles size={13} aria-hidden="true" />
@@ -364,9 +404,10 @@ export function ProfileSettingsPanel({
               </div>
 
               <p className="text-[11px] text-slate-400">
-                {canUseAiAvatar
-                  ? `Roll an instant retro emblem anytime, or describe custom 8-bit art with AI (shares your ${aiPixelArtMonthlyLimit}/30-day art allowance). Click Save Profile below to apply.`
-                  : "Roll an instant retro 8-bit emblem right here — no upload needed. Click Save Profile below to apply."}
+                Instant is local. {canUseAiAvatar && <>AI shares your {aiPixelArtMonthlyLimit}/30-day art limit. Omit sensitive or confidential details. </>}
+                Saved avatars can appear publicly.{" "}
+                <a href="/terms" target="_blank" rel="noopener noreferrer" className="underline">Terms of Use</a>
+                {" · "}<a href="/privacy" target="_blank" rel="noopener noreferrer" className="underline">Privacy</a>
               </p>
 
               {avatarArtError && (
@@ -403,7 +444,7 @@ export function ProfileSettingsPanel({
           <input
             id="profile-username"
             value={username}
-            onChange={(e) => setUsername(e.target.value)}
+            onChange={(e) => { resetContext(); setUsername(e.target.value); }}
             maxLength={30}
             placeholder="e.g. alex-dev"
             className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-sm text-slate-100"
@@ -418,7 +459,7 @@ export function ProfileSettingsPanel({
           <input
             id="profile-name"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => { resetContext(); setName(e.target.value); }}
             maxLength={80}
             placeholder="Optional display name"
             className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-sm text-slate-100"
@@ -433,7 +474,7 @@ export function ProfileSettingsPanel({
             id="profile-bio"
             rows={2}
             value={bio}
-            onChange={(e) => setBio(e.target.value)}
+            onChange={(e) => { resetContext(); setBio(e.target.value); }}
             maxLength={300}
             placeholder="What kinds of problems or solutions do you focus on?"
             className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-sm text-slate-100"
@@ -449,6 +490,7 @@ export function ProfileSettingsPanel({
             {saving ? "Saving..." : "Save Profile"}
           </button>
         </div>
+        </fieldset>
       </form>
     </section>
   );

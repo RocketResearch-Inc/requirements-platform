@@ -115,3 +115,11 @@ address is missing. Never place the address or model credentials in public clien
 When using free Gemini, restrict use to non-sensitive examples without personal information.
 Prompts and responses may be reviewed and used for training. Check applicable region and age
 restrictions before enabling. The text-based pixel grid uses the same text adapter as specs.
+
+### Profile art
+Instant 8-bit emblems are drawn locally. AI avatars use the pixel-grid adapter and share
+the project art allowance. For each request a user may select a non-personal handle,
+display name or bio, edit the preview and confirm that the content is safe to send.
+The server requires explicit confirmation bound to the active processor policy before
+using the preview text. Changing providers invalidates pending consent. Do not include
+personal, sensitive or confidential data. Saved avatars can appear publicly.

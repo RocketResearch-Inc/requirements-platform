@@ -9,10 +9,12 @@
  * - Bounded prompt sizes and validated outputs.
  */
 
+import { isSafeAvatarPngDataUrl } from "../profile-service.ts";
 import type { PlatformConfig } from "../config.ts";
 import { isAdmittedAccount, isProMemberActive, type EntitlementUser, type ProjectVisibility } from "../entitlements.ts";
 import type { RequirementDraftInput } from "../validation.ts";
-import type { AiAssistConfig } from "./config.ts";
+import { avatarContextPolicy, type AiAssistConfig } from "./config.ts";
+import { parseAvatarContext } from "./avatar-context.ts";
 import {
   createAiProviderAdapter,
   type AiProviderAdapter,
@@ -242,6 +244,9 @@ export async function generateProjectPixelArt(params: {
   }
   const rawMode = rawBody && typeof rawBody === "object" ? (rawBody as Record<string, unknown>).mode : undefined;
   const mode: "project" | "avatar" = rawMode === "avatar" ? "avatar" : "project";
+  if (mode === "avatar" && aiConfig.imageProvider !== "pixel-grid" && aiConfig.imageProvider !== "mock") {
+    return { ok: false, statusCode: 503, error: "AI avatars require a pixel-grid provider." };
+  }
   if (mode === "project" && !config.imageUploadsEnabled) {
     return { ok: false, statusCode: 503, error: "Project image attachments are disabled on this deployment." };
   }
@@ -272,7 +277,17 @@ export async function generateProjectPixelArt(params: {
   const description = parseOptionalString(body.description, 1200);
   const styleHint = parseOptionalString(body.styleHint, 160);
 
-  if (title.length < 3 && description.length < 10) {
+  let context = "";
+  if (body.profileContext !== undefined || body.contextPolicy !== undefined || body.confirmedNonPersonal !== undefined) {
+    const policy = avatarContextPolicy(aiConfig);
+    const selected = parseAvatarContext(body.profileContext);
+    if (mode !== "avatar" || !policy || !selected || body.confirmedNonPersonal !== true ||
+        body.contextPolicy !== policy || config.aiAvatarContextPolicy !== policy) {
+      return { ok: false, statusCode: 400, error: "Review the selected details and confirm this request again." };
+    }
+    context = selected;
+  }
+  if (title.length < 3 && (mode === "avatar" || description.length < 10)) {
     return {
       ok: false,
       statusCode: 400,
@@ -303,13 +318,16 @@ export async function generateProjectPixelArt(params: {
     const generated = await adapter.generatePixelArt(
       {
         title: title || description.slice(0, 80),
-        description: description || title,
+        description: mode === "avatar" ? context : description || title,
         styleHint: styleHint || undefined,
         mode,
       },
       aiConfig,
     );
     const base64 = Buffer.from(generated.bytes).toString("base64");
+    if (mode === "avatar" && !isSafeAvatarPngDataUrl(`data:${generated.mimeType};base64,${base64}`)) {
+      throw new Error("Invalid generated avatar");
+    }
     const slugHint = (title || "project")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")

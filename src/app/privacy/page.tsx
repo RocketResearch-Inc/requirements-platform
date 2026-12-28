@@ -29,12 +29,13 @@ export default function PrivacyPolicyPage() {
         <section className="space-y-2">
           <h2 className="text-lg font-semibold">Optional AI generation</h2>
           {config.aiSpecAssistEnabled && <p>Expanding a draft sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {config.aiSpecProcessor}.</p>}
-          {config.aiPixelArtEnabled && <p>Generating art sends your title, up to 600 context characters and style hint to {config.aiArtProcessor}.</p>}
+          {config.aiPixelArtEnabled && <p>Generating project art sends your title, up to 600 context characters and style hint to {config.aiArtProcessor}.</p>}
+          {config.aiAvatarEnabled && <p>Generating an AI avatar sends your idea and selected palette to {config.aiArtProcessor}. {config.aiAvatarContextPolicy && "You can choose to include a non-personal username, display name or bio. Review the editable text and remove any personal, sensitive or confidential details. Only the preview text you explicitly approve is added for that request."} It uses the same allowance as project art. Instant emblems are generated in your browser. Saving a profile stores the chosen avatar with your account and it can appear publicly.</p>}
           <p>These requests happen only when you choose generation, even before publication. {config.aiAllowPrivateProjects
             ? "This also applies to private drafts."
             : "Generation is blocked for drafts marked private."} Keep sensitive information out. Provider retention and training policies may vary. Verify generated claims and usage rights before sharing.</p>
-          {(config.aiSpecProcessor === "Google Gemini Developer API" || config.aiArtProcessor === "Google Gemini Developer API") && (
-            <p>Google may have human reviewers inspect prompts and responses and use them for model training on its free tier. Do not include personal, confidential or sensitive information. <a className="underline" href="https://ai.google.dev/gemini-api/docs/terms#data-use-unpaid">Google’s data use terms</a></p>
+          {config.aiDataUseNotice && (
+            <p>{config.aiDataUseNotice.text} <a className="underline" href={config.aiDataUseNotice.url}>{config.aiDataUseNotice.label}</a></p>
           )}
           <p>Production AI limits use database request times and hashed identifiers. The account allowance covers a rolling 30 days. Expired counters are cleared on the next check for that action.</p>
         </section>

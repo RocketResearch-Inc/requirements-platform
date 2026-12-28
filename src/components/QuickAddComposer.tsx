@@ -902,7 +902,7 @@ export function QuickAddComposer({
             )}
           </div>
           <p className="text-[11px] leading-relaxed text-slate-400">
-            Sends your prompt and draft fields to our configured AI provider. Omit personal, sensitive, or confidential
+            Sends your prompt and draft fields to our configured AI provider. Inputs and outputs may be reviewed or used for training. Omit personal, sensitive, or confidential
             data. AI can invent or miss requirements — review for accuracy before publishing. Successful requests count
             toward your rolling allowance even if discarded.{" "}
             <a
@@ -1376,7 +1376,7 @@ export function QuickAddComposer({
                   )}
                   <p className="text-[11px] leading-relaxed text-slate-400">
                     Sends your title, first 600 context characters, and style hint to our configured AI provider. Omit
-                    personal, sensitive, or confidential data, and review artwork before publishing. Successful
+                    personal, sensitive, or confidential data. Inputs and outputs may be reviewed or used for training. Check artwork and rights before publishing. Successful
                     requests count toward your rolling allowance even if discarded.{" "}
                     <a
                       href="/privacy"

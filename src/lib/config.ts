@@ -6,7 +6,7 @@ import { isBetaTermsApproved } from "./beta-terms.ts";
  */
 
 import { parseTrustedProxyMode, type TrustedProxyMode } from "./abuse-controls.ts";
-import { loadAiAssistConfig, processorName } from "./ai/config.ts";
+import { avatarContextPolicy, loadAiAssistConfig, processorName } from "./ai/config.ts";
 
 export type PlatformMode = "hosted" | "self-hosted";
 export type BillingMode = "disabled" | "mock" | "stripe";
@@ -55,6 +55,9 @@ export interface PlatformConfig {
   aiSpecAssistEnabled: boolean;
   /** Opt-in deploy-configurable AI 8-bit pixel-art generation (defaults to false). */
   aiPixelArtEnabled: boolean;
+  aiAvatarEnabled?: boolean;
+  aiAvatarContextPolicy?: string;
+  aiDataUseNotice?: { text: string; url: string; label: string };
   /** Explicit opt-in allowing AI assist on PRIVATE projects (defaults to false; only enable on zero-training tiers). */
   aiSpecProcessor?: string;
   aiArtProcessor?: string;
@@ -587,6 +590,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     trustedProxyMode,
     aiSpecAssistEnabled: aiAssist.specAssistEnabled,
     aiPixelArtEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled,
+    aiAvatarEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled &&
+      (aiAssist.imageProvider === "pixel-grid" || aiAssist.imageProvider === "mock"),
+    aiAvatarContextPolicy: imageUploadsEnabled ? avatarContextPolicy(aiAssist) : undefined,
+    aiDataUseNotice: ((aiAssist.specAssistEnabled && aiAssist.specProvider === "gemini") ||
+      (aiAssist.pixelArtEnabled && imageUploadsEnabled &&
+        (aiAssist.imageProvider === "pixel-grid" ? aiAssist.specProvider : aiAssist.imageProvider) === "gemini")) ? {
+          text: "Google may have human reviewers inspect prompts and responses and use them for model training on its free tier. Do not include personal, confidential or sensitive information.",
+          url: "https://ai.google.dev/gemini-api/docs/terms#data-use-unpaid",
+          label: "Google’s data use terms",
+        } : undefined,
     aiSpecProcessor: aiAssist.specAssistEnabled ? processorName(aiAssist.specProvider) : undefined,
     aiArtProcessor: aiAssist.pixelArtEnabled && imageUploadsEnabled
       ? processorName(aiAssist.imageProvider === "pixel-grid" ? aiAssist.specProvider : aiAssist.imageProvider) : undefined,

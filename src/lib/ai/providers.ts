@@ -185,7 +185,7 @@ export function buildPixelArtPrompt(input: PixelArtInput): string {
       `Avatar subject: ${input.title.trim()}`,
     ];
     if (input.description.trim() && input.description.trim() !== input.title.trim()) {
-      parts.push(`Details: ${input.description.trim().slice(0, 300)}`);
+      parts.push(`Details: ${input.description.trim().slice(0, 460)}`);
     }
     if (input.styleHint?.trim()) {
       parts.push(`Color / style hint: ${input.styleHint.trim().slice(0, 120)}`);
@@ -497,7 +497,8 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
         return validateGeneratedImageBytes(pngBytes, grid.altText);
       }
 
-      if (config.imageProvider === "pixel-grid" || (isAvatar && config.specAssistEnabled && config.specProvider && config.specProvider !== "mock")) {
+      if (isAvatar && config.imageProvider !== "pixel-grid") throw new Error("Avatar generation requires pixel-grid");
+      if (config.imageProvider === "pixel-grid") {
         const rawText = await invokeTextModel({
           systemPrompt: PIXEL_GRID_SYSTEM_PROMPT,
           userPrompt: buildPixelArtPrompt(input),

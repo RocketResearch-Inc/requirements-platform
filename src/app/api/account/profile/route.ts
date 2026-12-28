@@ -1,3 +1,4 @@
+import { normalizeAvatarPng } from "@/lib/avatar-png";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
@@ -30,6 +31,16 @@ export async function PATCH(request: Request) {
   const parsed = await readBoundedJsonBody(request, { maxBytes: 16 * 1024 });
   if (!parsed.ok) {
     return Response.json({ error: parsed.error }, { status: parsed.status, headers: NO_STORE_HEADERS });
+  }
+
+  const input = parsed.value;
+  if (input && typeof input === "object" && "image" in input &&
+      typeof input.image === "string" && input.image.trim().startsWith("data:")) {
+    const canonical = normalizeAvatarPng(input.image.trim());
+    if (!canonical) {
+      return Response.json({ error: "Invalid or oversized PNG avatar." }, { status: 400, headers: NO_STORE_HEADERS });
+    }
+    input.image = canonical;
   }
 
   const outcome = await updateMemberProfile({

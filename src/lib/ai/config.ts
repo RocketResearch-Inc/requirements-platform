@@ -262,3 +262,10 @@ export function processorName(provider: Provider | null) {
     default: return "the configured AI service";
   }
 }
+
+// A non-secret revision for one-request consent. A provider change invalidates
+// a stale form, even if both integrations have the same disclosure today.
+export function avatarContextPolicy(ai: AiAssistConfig): string | undefined {
+  if (!ai.pixelArtEnabled || ai.imageProvider !== "pixel-grid" || !ai.specProvider) return undefined;
+  return `avatar-v1-nonpersonal-${ai.specProvider}`;
+}

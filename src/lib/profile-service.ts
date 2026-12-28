@@ -56,7 +56,7 @@ export const MAX_AVATAR_DATA_URL_LENGTH = 8192;
 const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
 // Standard 8-byte PNG signature (\x89PNG\r\n\x1a\n) encoded in base64 starts with "iVBORw0KGgo".
 const PNG_BASE64_MAGIC = "iVBORw0KGgo";
-const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export function isSafeAvatarPngDataUrl(
   raw: string | null | undefined,
@@ -65,7 +65,21 @@ export function isSafeAvatarPngDataUrl(
   if (raw.length > MAX_AVATAR_DATA_URL_LENGTH) return false;
   const payload = raw.slice(PNG_DATA_URL_PREFIX.length);
   if (!payload.startsWith(PNG_BASE64_MAGIC) || payload.length % 4 !== 0) return false;
-  return STRICT_BASE64_RE.test(payload);
+  if (!STRICT_BASE64_RE.test(payload) || payload.length < 80) return false;
+  // Cheap browser preview check. The profile endpoint also checks chunks, CRCs
+  // and bounded decompression before storing a metadata-free image.
+  try {
+    const binary = atob(payload);
+    if (btoa(binary) !== payload || binary.slice(8, 16) !== "\x00\x00\x00\x0dIHDR") return false;
+    const head = new DataView(Uint8Array.from(binary.slice(16, 29), c => c.charCodeAt(0)).buffer);
+    const side = head.getUint32(0);
+    return side > 0 && side <= 128 && head.getUint32(4) === side &&
+      head.getUint8(8) === 8 && [2, 6].includes(head.getUint8(9)) &&
+      binary.slice(26, 29) === "\x00\x00\x00" &&
+      binary.endsWith("\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+  } catch {
+    return false;
+  }
 }
 
 export function isValidAvatarImage(raw: string): boolean {
