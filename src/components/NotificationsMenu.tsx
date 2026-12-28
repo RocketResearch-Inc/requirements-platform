@@ -1,36 +1,66 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { Bell, CheckCheck, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bell, CheckCheck, RefreshCw, X } from "lucide-react";
 import type { NotificationItem } from "@/lib/notifications-service";
+import { formatRelativeTime } from "@/lib/time-format";
 
 interface NotificationsMenuProps {
   userId: string;
 }
 
+const FOCUS_REFRESH_COOLDOWN_MS = 15_000;
+const OPEN_REFRESH_COOLDOWN_MS = 3_000;
+
 function seenStorageKey(userId: string) {
   return `reqcore-notif-seen-${userId}`;
-}
-
-function formatRelativeTime(iso: string): string {
-  const deltaSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-  if (deltaSec < 60) return "just now";
-  if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m ago`;
-  if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h ago`;
-  return `${Math.floor(deltaSec / 86400)}d ago`;
 }
 
 export function NotificationsMenu({ userId }: NotificationsMenuProps) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [lastSeenMs, setLastSeenMs] = useState<number>(0);
   const [mobileTopPx, setMobileTopPx] = useState<number>(72);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const inFlightRef = useRef(false);
+  const lastFetchMsRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  const fetchNotifications = useCallback((minCooldownMs: number) => {
+    const nowMs = Date.now();
+    if (inFlightRef.current) return;
+    if (minCooldownMs > 0 && lastFetchMsRef.current > 0 && nowMs - lastFetchMsRef.current < minCooldownMs) {
+      return;
+    }
+
+    inFlightRef.current = true;
+    setRefreshing(true);
+    fetch("/api/account/notifications", { credentials: "same-origin", cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { notifications?: NotificationItem[] } | null) => {
+        if (!mountedRef.current) return;
+        lastFetchMsRef.current = Date.now();
+        if (json?.notifications) {
+          setItems(json.notifications);
+        }
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (!mountedRef.current) return;
+        setLoaded(true);
+      })
+      .finally(() => {
+        inFlightRef.current = false;
+        if (mountedRef.current) setRefreshing(false);
+      });
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     try {
       const saved = Number(localStorage.getItem(seenStorageKey(userId)) ?? "0");
       if (Number.isFinite(saved) && saved > 0) setLastSeenMs(saved);
@@ -38,25 +68,30 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
       // Ignore storage failures
     }
 
-    let cancelled = false;
-    fetch("/api/account/notifications", { credentials: "same-origin" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: { notifications?: NotificationItem[] } | null) => {
-        if (!cancelled && json?.notifications) {
-          setItems(json.notifications);
-          setLoaded(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoaded(true);
-      });
+    lastFetchMsRef.current = 0;
+    fetchNotifications(0);
+
+    function onWindowFocus() {
+      fetchNotifications(FOCUS_REFRESH_COOLDOWN_MS);
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        fetchNotifications(FOCUS_REFRESH_COOLDOWN_MS);
+      }
+    }
+
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      cancelled = true;
+      mountedRef.current = false;
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [userId]);
+  }, [userId, fetchNotifications]);
 
   useEffect(() => {
     if (!open) return;
+    fetchNotifications(OPEN_REFRESH_COOLDOWN_MS);
     function syncAnchor() {
       const rect = buttonRef.current?.getBoundingClientRect();
       if (!rect) return;
@@ -82,7 +117,7 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [open]);
+  }, [open, fetchNotifications]);
 
   const unreadCount = items.filter((item) => Date.parse(item.createdAt) > lastSeenMs).length;
 
@@ -129,7 +164,17 @@ export function NotificationsMenu({ userId }: NotificationsMenuProps) {
             <span className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
               Notifications
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => fetchNotifications(0)}
+                disabled={refreshing}
+                aria-label="Refresh notifications"
+                title="Refresh notifications"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition hover:text-sky-300 disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
+              </button>
               {unreadCount > 0 && (
                 <button
                   type="button"

@@ -78,11 +78,23 @@ describe("Vibrant posts & living spec sheet: safe Markdown, relative timestamps,
     assert.match(cssSrc, /header > div:not\(\.brand-header-ribbon\)/);
     assert.match(cssSrc, /\.brand-header-ribbon\s*\{[\s\S]*?min-height:\s*0;/);
 
-    // Mobile notifications popover uses viewport-safe fixed left/right insets + pointerdown + close button
+    // Mobile notifications popover uses viewport-safe fixed left/right insets + pointerdown + close button + focus/open refresh
     const notifSrc = readFileSync(new URL("../src/components/NotificationsMenu.tsx", import.meta.url), "utf8");
     assert.match(notifSrc, /fixed left-3 right-3/);
     assert.match(notifSrc, /pointerdown/);
     assert.match(notifSrc, /Close notifications/);
+    assert.match(notifSrc, /Refresh notifications/);
+    assert.match(notifSrc, /visibilitychange/);
+    assert.match(notifSrc, /addEventListener\("focus"/);
+    assert.match(notifSrc, /inFlightRef/);
+    assert.match(notifSrc, /cache:\s*"no-store"/);
+
+    // Public /u/[username] profile shares RichText, relative timestamps, and deliverable/repo pill parity
+    const profileSrc = readFileSync(new URL("../src/app/u/[username]/page.tsx", import.meta.url), "utf8");
+    assert.match(profileSrc, /<RichText\b/);
+    assert.match(profileSrc, /formatRelativeTime/);
+    assert.match(profileSrc, /Live Deliverable/);
+    assert.match(profileSrc, /Source Repository/);
 
     // Homepage, /explore, and /u/[username] explicitly declare /og-card.png
     for (const rel of ["../src/app/page.tsx", "../src/app/explore/page.tsx", "../src/app/u/[username]/page.tsx"]) {

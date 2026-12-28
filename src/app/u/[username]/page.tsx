@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { CheckCircle2, ExternalLink, GitBranch } from "lucide-react";
+import { RichText } from "@/components/RichText";
 import { UserAvatar } from "@/components/UserAvatar";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
@@ -9,6 +11,7 @@ import { db } from "@/lib/db";
 import { canBrowsePublic } from "@/lib/entitlements";
 import { publicFeedWhere, publicPortfolioWhere } from "@/lib/feed-selection";
 import { publicAuthor, publicPin } from "@/lib/member-display";
+import { formatRelativeTime } from "@/lib/time-format";
 
 interface MemberProfilePageProps {
   params: Promise<{ username: string }>;
@@ -236,17 +239,49 @@ export default async function MemberProfilePage({ params }: MemberProfilePagePro
       </section>
 
       {pinnedShowcase && pinnedRaw && (
-        <section className="rounded-2xl border border-emerald-400/35 bg-emerald-400/5 p-5">
-          <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-            Pinned Accepted Solution
+        <section className="space-y-2.5 rounded-2xl border border-emerald-400/35 bg-emerald-400/5 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+              <CheckCircle2 size={13} aria-hidden="true" />
+              <span>Pinned Accepted Solution</span>
+            </div>
+            <span className="font-mono text-[11px] text-slate-400">
+              Accepted {formatRelativeTime(pinnedRaw.updatedAt, now)}
+            </span>
           </div>
           <Link
             href={pinnedShowcase.href}
-            className="mt-1.5 block text-base font-bold text-slate-100 hover:text-sky-300"
+            className="block text-base font-bold text-slate-100 hover:text-sky-300"
           >
             {pinnedShowcase.title}
           </Link>
-          <p className="mt-1 text-sm text-slate-300">{pinnedRaw.summary}</p>
+          <RichText text={pinnedRaw.summary} compact />
+          {(pinnedRaw.deliverableUrl || pinnedRaw.repositoryUrl) && (
+            <div className="flex flex-wrap gap-2 pt-0.5 font-mono text-xs">
+              {pinnedRaw.deliverableUrl && (
+                <a
+                  href={pinnedRaw.deliverableUrl}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 font-semibold text-emerald-300 transition hover:border-emerald-400/70"
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <span>Live Deliverable</span>
+                </a>
+              )}
+              {pinnedRaw.repositoryUrl && (
+                <a
+                  href={pinnedRaw.repositoryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-1.5 font-semibold text-sky-300 transition hover:border-sky-400/65"
+                >
+                  <GitBranch size={13} aria-hidden="true" />
+                  <span>Source Repository</span>
+                </a>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -261,7 +296,7 @@ export default async function MemberProfilePage({ params }: MemberProfilePagePro
         ) : (
           <ul className="space-y-3">
             {member.solutions.map((sol) => (
-              <li key={sol.id} className="rounded-xl border border-slate-800 bg-[#111725] p-4 space-y-2">
+              <li key={sol.id} className="space-y-2.5 rounded-xl border border-slate-800 bg-[#111725] p-4 transition hover:border-emerald-400/35">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Link
                     href={`/projects/${encodeURIComponent(sol.project.slug)}#proposal-${encodeURIComponent(sol.id)}`}
@@ -269,21 +304,28 @@ export default async function MemberProfilePage({ params }: MemberProfilePagePro
                   >
                     {sol.project.title}
                   </Link>
-                  <span className="rounded-full border border-emerald-400/35 bg-emerald-400/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                    ACCEPTED
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {formatRelativeTime(sol.updatedAt, now)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-400/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <CheckCircle2 size={11} aria-hidden="true" />
+                      <span>ACCEPTED</span>
+                    </span>
+                  </div>
                 </div>
-                <p className="text-sm text-slate-300">{sol.summary}</p>
+                <RichText text={sol.summary} compact />
                 {(sol.deliverableUrl || sol.repositoryUrl) && (
-                  <div className="flex flex-wrap gap-3 text-xs">
+                  <div className="flex flex-wrap gap-2 pt-0.5 font-mono text-xs">
                     {sol.deliverableUrl && (
                       <a
                         href={sol.deliverableUrl}
                         target="_blank"
                         rel="noopener noreferrer nofollow"
-                        className="text-sky-300 underline hover:text-sky-200"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/10 px-3 py-1.5 font-semibold text-emerald-300 transition hover:border-emerald-400/70"
                       >
-                        Deliverable ↗
+                        <ExternalLink size={13} aria-hidden="true" />
+                        <span>Live Deliverable</span>
                       </a>
                     )}
                     {sol.repositoryUrl && (
@@ -291,9 +333,10 @@ export default async function MemberProfilePage({ params }: MemberProfilePagePro
                         href={sol.repositoryUrl}
                         target="_blank"
                         rel="noopener noreferrer nofollow"
-                        className="text-sky-300 underline hover:text-sky-200"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-1.5 font-semibold text-sky-300 transition hover:border-sky-400/65"
                       >
-                        Repository ↗
+                        <GitBranch size={13} aria-hidden="true" />
+                        <span>Source Repository</span>
                       </a>
                     )}
                   </div>
@@ -314,22 +357,55 @@ export default async function MemberProfilePage({ params }: MemberProfilePagePro
           </p>
         ) : (
           <ul className="space-y-3">
-            {member.projects.map((proj) => (
-              <li key={proj.id} className="rounded-xl border border-slate-800 bg-[#111725] p-4 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Link
-                    href={`/projects/${encodeURIComponent(proj.slug)}`}
-                    className="text-sm font-bold text-slate-100 hover:text-sky-300"
-                  >
-                    {proj.title}
-                  </Link>
-                  <span className="font-mono text-xs text-slate-400">
-                    ▲ {proj.voteCount} · {proj._count.requirements} reqs · {proj._count.solutions} solutions · {proj.status}
-                  </span>
-                </div>
-                <p className="line-clamp-2 text-xs text-slate-400">{proj.description}</p>
-              </li>
-            ))}
+            {member.projects.map((proj) => {
+              const statusPill =
+                proj.status === "ACCEPTED"
+                  ? "border-emerald-400/35 bg-emerald-400/10 text-emerald-300"
+                  : proj.status === "OPEN"
+                    ? "border-sky-400/35 bg-sky-400/10 text-sky-300"
+                    : "border-slate-700 bg-slate-800/70 text-slate-400";
+              return (
+                <li key={proj.id} className="space-y-2 rounded-xl border border-slate-800 bg-[#111725] p-4 transition hover:border-sky-400/35">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Link
+                      href={`/projects/${encodeURIComponent(proj.slug)}`}
+                      className="text-sm font-bold text-slate-100 hover:text-sky-300"
+                    >
+                      {proj.title}
+                    </Link>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+                      <span>▲ {proj.voteCount}</span>
+                      <span>·</span>
+                      <span>{proj._count.requirements} reqs</span>
+                      <span>·</span>
+                      <span>{proj._count.solutions} solutions</span>
+                      <span>·</span>
+                      <span className="text-slate-500">{formatRelativeTime(proj.createdAt, now)}</span>
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusPill}`}>
+                        {proj.status === "OPEN" && <span className="status-live-dot" aria-hidden="true" />}
+                        {proj.status === "ACCEPTED" && <CheckCircle2 size={10} aria-hidden="true" />}
+                        <span>{proj.status}</span>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="max-h-24 overflow-hidden">
+                    <RichText text={proj.description} compact />
+                  </div>
+                  {proj.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {proj.tags.slice(0, 4).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-full border border-slate-700/80 bg-slate-900/70 px-2 py-0.5 font-mono text-[10px] text-slate-400"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
