@@ -1,5 +1,7 @@
 # Requirements Platform
 
+[![View the GetReqs specification and accepted solution](https://getreqs.io/projects/structured-requirements-board-with-equal-1-account-voting-and-sp-678354/badge.svg)](https://getreqs.io/projects/structured-requirements-board-with-equal-1-account-voting-and-sp-678354)
+
 A self-contained Next.js application for publishing project requirements, voting, proposing solutions against individual criteria and recording acceptance. The same code supports private projects, account preferences, saved filters, watchlist export, moderation and optional membership features. This repository includes all source needed by the application.
 
 ## License and release status
