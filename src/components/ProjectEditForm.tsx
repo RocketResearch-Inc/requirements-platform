@@ -19,6 +19,7 @@ interface ProjectEditFormProps {
     title: string;
     description: string;
     deliverable: string;
+    acceptanceChecks?: string;
     tags: string[];
     visibility: ProjectVisibility;
     requirements: RequirementDraftInput[];
@@ -38,6 +39,7 @@ export function ProjectEditForm({
   const [title, setTitle] = useState(initial.title);
   const [description, setDescription] = useState(initial.description);
   const [deliverable, setDeliverable] = useState(initial.deliverable);
+  const [acceptanceChecks, setAcceptanceChecks] = useState(initial.acceptanceChecks ?? "");
   const [tagsText, setTagsText] = useState(initial.tags.join(", "));
   const [visibility, setVisibility] = useState<ProjectVisibility>(initial.visibility);
   const [requirements, setRequirements] = useState<RequirementDraftInput[]>(initial.requirements);
@@ -126,16 +128,19 @@ export function ProjectEditForm({
     e.preventDefault();
     setError(null);
 
-    const payload = buildProjectEditPayload({
-      title,
-      description,
-      deliverable,
-      tagsText,
-      visibility,
-      requirements,
-      newReqTitle,
-      hasSubmittedSolutions,
-    });
+    const payload = {
+      ...buildProjectEditPayload({
+        title,
+        description,
+        deliverable,
+        tagsText,
+        visibility,
+        requirements,
+        newReqTitle,
+        hasSubmittedSolutions,
+      }),
+      acceptanceChecks: acceptanceChecks.trim() || null,
+    };
 
     const validation = validateUpdateProjectInput(payload);
     if (!validation.ok) {
@@ -342,6 +347,24 @@ export function ProjectEditForm({
           required
           className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100"
         />
+      </div>
+
+      <div>
+        <label htmlFor="edit-acceptance-checks" className="mb-1 block text-xs font-semibold text-slate-300">
+          Executable Acceptance Checks (Optional)
+        </label>
+        <textarea
+          id="edit-acceptance-checks"
+          rows={3}
+          maxLength={4000}
+          value={acceptanceChecks}
+          onChange={(e) => setAcceptanceChecks(e.target.value)}
+          placeholder={"REQ-1: npm test -- --grep offline\nREQ-2: node ./cli.js --help"}
+          className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 font-mono text-xs text-slate-100"
+        />
+        <p className="mt-1 text-[11px] text-slate-500">
+          One command per line (e.g. <code>REQ-1: command</code>). Exported into the downloadable local/CI runner for builders.
+        </p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

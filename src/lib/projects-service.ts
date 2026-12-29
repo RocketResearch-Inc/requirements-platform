@@ -38,6 +38,7 @@ export interface CreatedProjectRecord {
   title: string;
   description: string;
   deliverable: string;
+  acceptanceChecks?: string | null;
   tags: string[];
   visibility: ProjectVisibility;
   status: ProjectStatus;
@@ -68,6 +69,7 @@ export interface ProjectCreateRepository {
     title: string;
     description: string;
     deliverable: string;
+    acceptanceChecks?: string | null;
     tags: string[];
     visibility: ProjectVisibility;
     status: ProjectStatus;
@@ -164,6 +166,7 @@ export async function createProjectWithRequirements(params: {
     title: input.title,
     description: input.description,
     deliverable: input.deliverable,
+    ...(input.acceptanceChecks !== undefined ? { acceptanceChecks: input.acceptanceChecks } : {}),
     tags: input.tags,
     visibility: input.visibility,
     status: initialStatus,

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { CheckCircle2, Sparkles } from "lucide-react";
+import { CheckCircle2, GitFork, Sparkles } from "lucide-react";
+import { parseAcceptanceChecks } from "@/lib/acceptance-harness";
 import { displayAuthorSelect, publicAuthor, publicPin } from "@/lib/member-display";
 import { ProjectPrint } from "@/components/ProjectPrint";
 import { RichText } from "@/components/RichText";
@@ -21,6 +22,8 @@ import { buildInviteSharePath } from "@/lib/invites-service";
 import { resolveProjectDetailAccess } from "@/lib/projects-service";
 import { resolveEffectivePledgeStatus } from "@/lib/service-pledges-service";
 import { filterVisibleSolutionsForViewer } from "@/lib/solutions-service";
+import { AcceptanceHarnessPanel } from "@/components/AcceptanceHarnessPanel";
+import { BuildingNowPanel } from "@/components/BuildingNowPanel";
 import { PrivateInviteManager } from "@/components/PrivateInviteManager";
 import { CopySpecButton } from "@/components/CopySpecButton";
 import { ProjectDiscussionPanel } from "@/components/ProjectDiscussionPanel";
@@ -199,6 +202,13 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
           author: { select: displayAuthorSelect },
         },
       },
+      builderClaims: {
+        orderBy: { updatedAt: "desc" },
+        take: 25,
+        include: {
+          user: { select: displayAuthorSelect },
+        },
+      },
       votes: user
         ? {
             where: { userId: user.id },
@@ -368,6 +378,25 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         };
       })
     : [];
+
+  const visibleBuilderClaims = project
+    ? (project.builderClaims ?? []).map((c) => {
+        const display = publicAuthor(c.user, now);
+        return {
+          userId: c.userId,
+          authorLabel: c.user.username ?? c.user.name ?? "member",
+          authorUsername: c.user.username ?? null,
+          authorImage: display.image,
+          note: c.note,
+          updatedAt: c.updatedAt.toISOString(),
+        };
+      })
+    : [];
+
+  const parsedAcceptanceChecks = parseAcceptanceChecks(project?.acceptanceChecks);
+  const remixHref = inviteToken
+    ? `/projects/new?remix=${encodeURIComponent(record.slug)}&invite=${encodeURIComponent(inviteToken)}`
+    : `/projects/new?remix=${encodeURIComponent(record.slug)}`;
 
   const readOnly = config.allowReadOnlyPreview && !config.enabledSsoProviders.length;
   const preview = previewEnabled(config.appUrl);
@@ -627,6 +656,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
                 title: record.title,
                 description: record.description,
                 deliverable: record.deliverable,
+                acceptanceChecks: project?.acceptanceChecks ?? null,
                 status: record.status,
                 visibility: record.visibility,
                 tags: record.tags,
@@ -645,6 +675,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
               title: record.title,
               description: record.description,
               deliverable: record.deliverable,
+              acceptanceChecks: project?.acceptanceChecks ?? null,
               status: record.status,
               visibility: record.visibility,
               tags: record.tags,
@@ -659,6 +690,16 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
                   : null,
             })}
           />
+          {!readOnly && (
+            <Link
+              href={remixHref}
+              title="Fork / Remix this spec into a new editable requirements draft"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-sky-400/50 hover:text-sky-200"
+            >
+              <GitFork size={13} aria-hidden="true" />
+              <span>Remix Spec</span>
+            </Link>
+          )}
           {!readOnly && <StarButton
             slug={record.slug}
             inviteToken={inviteToken}
@@ -791,6 +832,22 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
           <RichText text={record.deliverable} />
         </div>
       </section>
+
+      <AcceptanceHarnessPanel
+        slug={record.slug}
+        inviteToken={inviteToken}
+        checks={parsedAcceptanceChecks}
+      />
+
+      <BuildingNowPanel
+        slug={record.slug}
+        inviteToken={inviteToken}
+        projectStatus={record.status}
+        currentUserId={user?.id ?? null}
+        isRequester={isRequester}
+        readOnly={readOnly}
+        claims={visibleBuilderClaims}
+      />
 
       <ProjectDiscussionPanel
         slug={record.slug}

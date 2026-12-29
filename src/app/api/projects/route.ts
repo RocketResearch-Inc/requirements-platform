@@ -21,6 +21,7 @@ const prismaProjectRepo: ProjectCreateRepository = {
         title: data.title,
         description: data.description,
         deliverable: data.deliverable,
+        ...(data.acceptanceChecks !== undefined ? { acceptanceChecks: data.acceptanceChecks } : {}),
         tags: data.tags,
         visibility: data.visibility,
         status: data.status,

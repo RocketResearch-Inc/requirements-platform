@@ -76,6 +76,7 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
           title: project.title,
           description: project.description,
           deliverable: project.deliverable,
+          acceptanceChecks: project.acceptanceChecks ?? "",
           tags: project.tags,
           visibility: project.visibility,
           requirements: project.requirements.map((r) => ({
