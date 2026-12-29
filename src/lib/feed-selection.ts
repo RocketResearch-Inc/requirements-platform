@@ -14,6 +14,18 @@ export const publicFeedWhere = {
   status: { in: ["OPEN" as const, "EVALUATING" as const, "ACCEPTED" as const] },
 };
 
+// The dynamic OG route reads through publicFeedWhere. Cancelled pages remain
+// readable, but must use the generic card without exposing an attachment.
+export function projectSocialImageUrl(
+  origin: string,
+  project: { visibility: string; status: string; slug: string },
+): string | null {
+  if (project.visibility !== publicFeedWhere.visibility) return null;
+  if (project.status === "CANCELLED") return origin + "/og-card.png";
+  if (!publicFeedWhere.status.in.some(status => status === project.status)) return null;
+  return origin + "/projects/" + encodeURIComponent(project.slug) + "/og";
+}
+
 // Identical eligibility for direct reads, metadata, discovery and sitemap.
 // A username alone never makes a profile public.
 export const publicPortfolioWhere = {

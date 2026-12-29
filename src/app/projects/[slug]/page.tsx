@@ -10,6 +10,7 @@ import { formatRelativeTime } from "@/lib/time-format";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
+import { projectSocialImageUrl } from "@/lib/feed-selection";
 import { getConfig } from "@/lib/config";
 import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { buildPublicProjectJsonLd, serializeJsonLd } from "@/lib/json-ld";
@@ -94,10 +95,8 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
   const isIndexablePublic = outcome.project.visibility === "PUBLIC" && outcome.project.status !== "DRAFT";
   const canonicalPath = `/projects/${encodeURIComponent(outcome.project.slug)}`;
   const appOrigin = config.appUrl.replace(/\/+$/, "");
-  // Always use the crawlable, indexable 1200x630 /projects/<slug>/og card for social
-  // previews instead of /api/projects/.../images/... (which is Disallow: /api/ in robots.txt).
-  const socialImageUrl = isIndexablePublic ? `${appOrigin}${canonicalPath}/og` : null;
-  const socialImageAlt = `${outcome.project.title} — ${config.appName}`;
+  const socialImageUrl = projectSocialImageUrl(appOrigin, outcome.project);
+  const socialImageAlt = outcome.project.status === "CANCELLED" ? config.appName : title;
   return {
     title,
     description: summary,
@@ -430,10 +429,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     canAccessAiPilot(user) &&
     (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
   const appOrigin = config.appUrl.replace(/\/+$/, "");
-  const publicSocialImageUrl =
-    record.visibility === "PUBLIC" && record.status !== "DRAFT"
-      ? `${appOrigin}/projects/${encodeURIComponent(record.slug)}/og`
-      : null;
+  const publicSocialImageUrl = projectSocialImageUrl(appOrigin, record);
   const acceptedSolutionAuthor = acceptedSolution
     ? filteredSolutions.find((s) => s.id === acceptedSolution.id)?.author
     : null;

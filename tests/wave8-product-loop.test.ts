@@ -3,13 +3,28 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { formatProjectSpecMarkdown } from "../src/lib/spec-markdown.ts";
 import { buildFeedHref, parseFeedQuery, parseFeedStatus } from "../src/lib/feed-query.ts";
-import { selectFeedIds } from "../src/lib/feed-selection.ts";
+import { projectSocialImageUrl, selectFeedIds } from "../src/lib/feed-selection.ts";
 import {
   buildActivityNotificationEmail,
   dispatchActivityNotification,
 } from "../src/lib/activity-email-notifications.ts";
 
 describe("Wave 8 product loop: Copy Spec, feed status filters, activity notifications, and public profiles", () => {
+  it("uses dynamic cards only for listed projects and a generic card for cancelled ones", () => {
+    const origin = "https://example.org";
+    const image = (status: string, visibility = "PUBLIC") =>
+      projectSocialImageUrl(origin, { slug: "test spec", status, visibility });
+    for (const status of ["OPEN", "EVALUATING", "ACCEPTED"]) {
+      assert.equal(image(status), origin + "/projects/test%20spec/og");
+    }
+    assert.equal(image("CANCELLED"), origin + "/og-card.png");
+    assert.equal(image("DRAFT"), null);
+    assert.equal(image("UNKNOWN"), null);
+    for (const status of ["OPEN", "EVALUATING", "ACCEPTED", "CANCELLED", "DRAFT"]) {
+      assert.equal(image(status, "PRIVATE"), null);
+    }
+  });
+
   it("formats structured Markdown spec for AI agents and omits URLs for private specs", () => {
     const publicMd = formatProjectSpecMarkdown({
       appName: "GetReqs",
@@ -180,10 +195,8 @@ describe("Wave 8 product loop: Copy Spec, feed status filters, activity notifica
 
     const projectPageSrc = readFileSync(new URL("../src/app/projects/[slug]/page.tsx", import.meta.url), "utf8");
     assert.match(projectPageSrc, /CopySpecButton/);
-    // Social previews and JSON-LD must use the crawlable, indexable /projects/<slug>/og card
-    // rather than /api/projects/.../images/... (which is Disallow: /api/ in robots.txt).
-    assert.match(projectPageSrc, /const socialImageUrl = isIndexablePublic \? `\$\{appOrigin\}\$\{canonicalPath\}\/og` : null/);
-    assert.match(projectPageSrc, /const publicSocialImageUrl =[\s\S]*\/projects\/\$\{encodeURIComponent\(record\.slug\)\}\/og/);
+    assert.ok(projectPageSrc.includes("const socialImageUrl = projectSocialImageUrl(appOrigin, outcome.project)"));
+    assert.ok(projectPageSrc.includes("const publicSocialImageUrl = projectSocialImageUrl(appOrigin, record)"));
     assert.doesNotMatch(projectPageSrc, /buildProjectImageUrl\(outcome\.project\.slug/);
     // ServicePledgesPanel receives configured appName rather than hardcoding "Requirements"
     assert.match(projectPageSrc, /<ServicePledgesPanel[\s\S]*appName=\{config\.appName\}/);
