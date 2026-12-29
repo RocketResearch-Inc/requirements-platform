@@ -18,6 +18,7 @@ export interface SpecMarkdownInput {
   title: string;
   description: string;
   deliverable: string;
+  acceptanceChecks?: string | null;
   status: string;
   visibility: "PUBLIC" | "PRIVATE";
   tags: readonly string[];
@@ -46,6 +47,7 @@ export interface PortableSpecDocument {
   tags: string[];
   description: string;
   deliverable: string;
+  acceptanceChecks?: string | null;
   requirements: PortableSpecRequirement[];
   coverageImportSchema: {
     schemaVersion: "getreqs.coverage.v1";
@@ -86,6 +88,7 @@ export function buildPortableSpecDocument(
     tags: [...input.tags],
     description: input.description.trim(),
     deliverable: input.deliverable.trim(),
+    ...(input.acceptanceChecks?.trim() ? { acceptanceChecks: input.acceptanceChecks.trim() } : {}),
     requirements,
     coverageImportSchema: {
       schemaVersion: "getreqs.coverage.v1",
@@ -159,6 +162,9 @@ export function formatProjectSpecMarkdown(input: SpecMarkdownInput): string {
   }
 
   lines.push("## Desired Deliverable", "", input.deliverable.trim(), "");
+  if (input.acceptanceChecks?.trim()) {
+    lines.push("## Acceptance Verification Checks (Run Locally / CI)", "", "```text", input.acceptanceChecks.trim(), "```", "");
+  }
   lines.push(
     "---",
     `Exported from ${input.appName}. Implement all Must-Have requirements cleanly and verify each criterion against the spec (referencing \`REQ-1\`, \`REQ-2\`, etc.) before proposing a solution.`,

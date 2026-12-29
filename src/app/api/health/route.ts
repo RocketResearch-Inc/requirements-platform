@@ -10,7 +10,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
       SELECT 1 FROM unnest(ARRAY[
         'User', 'Account', 'Session', 'VerificationToken', 'Subscription', 'Project',
         'RequirementItem', 'ProjectVote', 'ProjectInvite', 'PendingProjectInvite', 'PendingInviteRecipient', 'Solution', 'SolutionRequirementResponse',
-        'SolutionComment', 'ProjectComment', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
+        'SolutionComment', 'ProjectComment', 'ProjectBuilderClaim', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
         'StripeWebhookEvent', 'AbuseReport', 'ModerationAuditLog', 'SavedFilter', 'WriteRateLimitCounter',
         'BetaRemoval', 'BetaEnrollment', 'BetaRemovalDeletionDue', 'ModerationNotice'
       ]) AS required(name)
@@ -22,7 +22,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     ) AND NOT EXISTS (
       SELECT 1 FROM (VALUES
         ('User', 'feedInstructionsDismissedAt'), ('User', 'showProBadge'), ('User', 'pinnedSolutionId'),
-        ('Project', 'featuredUntil'), ('Subscription', 'lastStripeEventCreatedAt'),
+        ('Project', 'featuredUntil'), ('Project', 'acceptanceChecks'), ('Subscription', 'lastStripeEventCreatedAt'),
         ('Subscription', 'lastStripeEventId')
       ) AS required(relation, field)
       WHERE NOT EXISTS (
@@ -54,6 +54,10 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     AND has_table_privilege('"ProjectComment"', 'INSERT')
     AND has_table_privilege('"ProjectComment"', 'UPDATE')
     AND has_table_privilege('"ProjectComment"', 'DELETE')
+    AND has_table_privilege('"ProjectBuilderClaim"', 'SELECT')
+    AND has_table_privilege('"ProjectBuilderClaim"', 'INSERT')
+    AND has_table_privilege('"ProjectBuilderClaim"', 'UPDATE')
+    AND has_table_privilege('"ProjectBuilderClaim"', 'DELETE')
     AND has_column_privilege('"PendingInviteRecipient"', 'userId', 'UPDATE')
     AND has_table_privilege('"PendingProjectInvite"', 'DELETE')
     AND has_any_column_privilege('"PendingProjectInvite"', 'UPDATE')

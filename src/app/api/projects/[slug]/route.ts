@@ -47,6 +47,7 @@ const prismaUpdateRepo: ProjectUpdateRepository = {
           ...(data.title !== undefined ? { title: data.title } : {}),
           ...(data.description !== undefined ? { description: data.description } : {}),
           ...(data.deliverable !== undefined ? { deliverable: data.deliverable } : {}),
+          ...(data.acceptanceChecks !== undefined ? { acceptanceChecks: data.acceptanceChecks } : {}),
           ...(data.tags !== undefined ? { tags: data.tags } : {}),
           ...(data.visibility !== undefined ? { visibility: data.visibility } : {}),
           ...(clearFeaturedPlacement ? { featuredUntil: null } : {}),

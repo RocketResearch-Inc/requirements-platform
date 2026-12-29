@@ -17,6 +17,7 @@ export interface CreateProjectInput {
   title: string;
   description: string;
   deliverable: string;
+  acceptanceChecks?: string | null;
   tags: string[];
   visibility: ProjectVisibility;
   bountyAmountCents: number;
@@ -30,6 +31,7 @@ export type ValidationResult<T> =
 const MAX_TITLE_LEN = 140;
 const MAX_DESC_LEN = 10_000;
 const MAX_DELIVERABLE_LEN = 2_000;
+const MAX_ACCEPTANCE_CHECKS_LEN = 4_000;
 const MAX_REQUIREMENTS = 50;
 const MAX_BOUNTY_CENTS = 10_000_000; // $100,000 safety cap for v1
 
@@ -60,6 +62,20 @@ export function validateCreateProjectInput(raw: unknown): ValidationResult<Creat
     errors.push("Desired deliverable must be at least 4 characters.");
   } else if (deliverable.length > MAX_DELIVERABLE_LEN) {
     errors.push(`Desired deliverable must be at most ${MAX_DELIVERABLE_LEN} characters.`);
+  }
+
+  let acceptanceChecks: string | null = null;
+  if (input.acceptanceChecks !== undefined && input.acceptanceChecks !== null && input.acceptanceChecks !== "") {
+    if (typeof input.acceptanceChecks !== "string") {
+      errors.push("Acceptance checks must be text.");
+    } else {
+      const cleaned = input.acceptanceChecks.replace(/\0/g, "").trim();
+      if (cleaned.length > MAX_ACCEPTANCE_CHECKS_LEN) {
+        errors.push(`Acceptance checks must be at most ${MAX_ACCEPTANCE_CHECKS_LEN} characters.`);
+      } else {
+        acceptanceChecks = cleaned || null;
+      }
+    }
   }
 
   // Visibility defaults to PUBLIC; both PUBLIC and PRIVATE are valid for any account holder.
@@ -138,6 +154,7 @@ export function validateCreateProjectInput(raw: unknown): ValidationResult<Creat
       title,
       description,
       deliverable,
+      ...(acceptanceChecks !== null ? { acceptanceChecks } : {}),
       tags,
       visibility,
       bountyAmountCents,
@@ -150,6 +167,7 @@ export interface UpdateProjectInput {
   title?: string;
   description?: string;
   deliverable?: string;
+  acceptanceChecks?: string | null;
   tags?: string[];
   visibility?: ProjectVisibility;
   requirements?: RequirementDraftInput[];
@@ -204,6 +222,21 @@ export function validateUpdateProjectInput(raw: unknown): ValidationResult<Updat
       errors.push(`Desired deliverable must be at most ${MAX_DELIVERABLE_LEN} characters.`);
     } else {
       data.deliverable = deliverable;
+    }
+  }
+
+  if (input.acceptanceChecks !== undefined) {
+    if (input.acceptanceChecks === null || input.acceptanceChecks === "") {
+      data.acceptanceChecks = null;
+    } else if (typeof input.acceptanceChecks !== "string") {
+      errors.push("Acceptance checks must be text.");
+    } else {
+      const cleaned = input.acceptanceChecks.replace(/\0/g, "").trim();
+      if (cleaned.length > MAX_ACCEPTANCE_CHECKS_LEN) {
+        errors.push(`Acceptance checks must be at most ${MAX_ACCEPTANCE_CHECKS_LEN} characters.`);
+      } else {
+        data.acceptanceChecks = cleaned || null;
+      }
     }
   }
 

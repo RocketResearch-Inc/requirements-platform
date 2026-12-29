@@ -1,6 +1,7 @@
 "use client";
 
 import { mergeSuggestion, type DraftFields } from "@/lib/ai/proposal";
+import type { RemixProjectDraft } from "@/lib/acceptance-harness";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -47,6 +48,7 @@ interface QuickAddComposerProps {
   aiRequirePro?: boolean;
   aiSpecMonthlyLimit?: number;
   aiPixelArtMonthlyLimit?: number;
+  initialRemix?: RemixProjectDraft | null;
   inModal?: boolean;
   onPublished?: () => void;
 }
@@ -93,6 +95,7 @@ export function QuickAddComposer({
   aiRequirePro = true,
   aiSpecMonthlyLimit = 12,
   aiPixelArtMonthlyLimit = 2,
+  initialRemix = null,
   inModal = false,
   onPublished,
 }: QuickAddComposerProps) {
@@ -104,13 +107,15 @@ export function QuickAddComposer({
   const pendingFocusRef = useRef<RequirementFocusTarget | null>(null);
   const stagedImagesRef = useRef<StagedImageDraft[]>([]);
   const submittingRef = useRef(false);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [deliverable, setDeliverable] = useState("");
-  const [tagsText, setTagsText] = useState("");
-  const [visibility, setVisibility] = useState<ProjectVisibility>("PUBLIC");
+  const [title, setTitle] = useState(initialRemix?.title ?? "");
+  const [description, setDescription] = useState(initialRemix?.description ?? "");
+  const [deliverable, setDeliverable] = useState(initialRemix?.deliverable ?? "");
+  const [acceptanceChecks, setAcceptanceChecks] = useState(initialRemix?.acceptanceChecks ?? "");
+  const [showAcceptanceChecks, setShowAcceptanceChecks] = useState(Boolean(initialRemix?.acceptanceChecks));
+  const [tagsText, setTagsText] = useState(initialRemix ? initialRemix.tags.join(", ") : "");
+  const [visibility, setVisibility] = useState<ProjectVisibility>(initialRemix?.visibility ?? "PUBLIC");
   const [bountyDollars, setBountyDollars] = useState<number>(0);
-  const [requirements, setRequirements] = useState<RequirementDraftInput[]>([]);
+  const [requirements, setRequirements] = useState<RequirementDraftInput[]>(initialRemix?.requirements ?? []);
   const [newReqTitle, setNewReqTitle] = useState("");
   const [stagedImages, setStagedImages] = useState<StagedImageDraft[]>([]);
   const [stagedImageError, setStagedImageError] = useState<string | null>(null);
@@ -140,6 +145,7 @@ export function QuickAddComposer({
 
   useEffect(() => {
     if (!draftStorageEnabled) return;
+    if (initialRemix) return;
     let saved;
     try {
       saved = loadRequirementDraft();
@@ -544,6 +550,7 @@ export function QuickAddComposer({
       title,
       description,
       deliverable,
+      ...(acceptanceChecks.trim() ? { acceptanceChecks: acceptanceChecks.trim() } : {}),
       tags: parseTagsInput(tagsText),
       visibility,
       bountyAmountCents: effectiveBountyCents,
@@ -1228,6 +1235,38 @@ export function QuickAddComposer({
               className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
             />
           </div>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0d111a] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="req-acceptance-checks" className="text-xs font-semibold text-slate-300">
+              Executable Acceptance Checks (Optional)
+            </label>
+            <button
+              type="button"
+              aria-expanded={showAcceptanceChecks}
+              onClick={() => setShowAcceptanceChecks((open) => !open)}
+              className="font-mono text-[11px] font-semibold text-sky-300 hover:underline"
+            >
+              {showAcceptanceChecks ? "Hide" : "Add local/CI check commands"}
+            </button>
+          </div>
+          {showAcceptanceChecks && (
+            <div className="space-y-1.5">
+              <textarea
+                id="req-acceptance-checks"
+                rows={3}
+                maxLength={4000}
+                value={acceptanceChecks}
+                onChange={(e) => setAcceptanceChecks(e.target.value)}
+                placeholder={"REQ-1: npm test -- --grep offline\nREQ-2: node ./cli.js --help"}
+                className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-500">
+                One check per line (e.g. <code>REQ-1: command</code>). Never executed on GetReqs—exported into a downloadable local/CI runner for builders.
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
