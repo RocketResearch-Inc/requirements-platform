@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, ExternalLink, GitBranch } from "lucide-react";
+import { CopyBadgeButton } from "@/components/CopyBadgeButton";
 import { ReportButton } from "@/components/ReportButton";
 import { RichText } from "@/components/RichText";
 import { UserAvatar } from "@/components/UserAvatar";
@@ -69,6 +70,7 @@ interface SolutionsPanelProps {
   currentUserId: string | null;
   isRequester: boolean;
   requirements?: SolutionsPanelRequirement[];
+  acceptedReadmeBadgeMarkdown?: string | null;
   solutions: SolutionPanelItem[];
 }
 
@@ -90,6 +92,7 @@ export function SolutionsPanel({
   currentUserId,
   isRequester,
   requirements = [],
+  acceptedReadmeBadgeMarkdown = null,
   solutions,
 }: SolutionsPanelProps) {
   const router = useRouter();
@@ -536,8 +539,8 @@ export function SolutionsPanel({
                 )}
                 {sol.deliverableNotes && <RichText text={sol.deliverableNotes} compact />}
 
-                {(sol.repositoryUrl || sol.deliverableUrl) && (
-                  <div className="flex flex-wrap gap-2 pt-0.5 font-mono text-xs">
+                {(sol.repositoryUrl || sol.deliverableUrl || (sol.status === "ACCEPTED" && acceptedReadmeBadgeMarkdown)) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 font-mono text-xs">
                     {sol.deliverableUrl && (
                       <a
                         href={sol.deliverableUrl}
@@ -559,6 +562,9 @@ export function SolutionsPanel({
                         <GitBranch size={13} aria-hidden="true" />
                         <span>Source Repository</span>
                       </a>
+                    )}
+                    {sol.status === "ACCEPTED" && acceptedReadmeBadgeMarkdown && (
+                      <CopyBadgeButton markdown={acceptedReadmeBadgeMarkdown} />
                     )}
                   </div>
                 )}

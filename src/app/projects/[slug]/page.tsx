@@ -26,6 +26,7 @@ import { CopySpecButton } from "@/components/CopySpecButton";
 import { ProjectDiscussionPanel } from "@/components/ProjectDiscussionPanel";
 import { ProjectImagesManager } from "@/components/ProjectImagesManager";
 import { buildPortableSpecDocument, formatProjectSpecMarkdown } from "@/lib/spec-markdown";
+import { buildReadmeBadgeMarkdown, resolveProjectBadgeContent } from "@/lib/readme-badge";
 import { ReportButton } from "@/components/ReportButton";
 import { ServicePledgesPanel } from "@/components/ServicePledgesPanel";
 import { SolutionProposalForm } from "@/components/SolutionProposalForm";
@@ -380,6 +381,28 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     (acceptedSolution?.responses ?? []).map((r) => [r.requirementItemId, r]),
   );
   const acceptedAnchor = acceptedSolution ? `#${buildProposalAnchorId(acceptedSolution.id)}` : null;
+  const acceptedMustIds = new Set(record.requirements.filter((r) => r.priority === "MUST_HAVE").map((r) => r.id));
+  const acceptedReadmeBadgeMarkdown =
+    record.visibility === "PUBLIC" && record.status === "ACCEPTED" && acceptedSolution
+      ? buildReadmeBadgeMarkdown({
+          appUrl: config.appUrl,
+          appName: config.appName,
+          slug: record.slug,
+          proposalAnchorId: buildProposalAnchorId(acceptedSolution.id),
+          label: `${config.appName} · ${
+            resolveProjectBadgeContent({
+              appName: config.appName,
+              status: record.status,
+              requirementCount: record.requirements.length,
+              mustHaveCount: acceptedMustIds.size,
+              acceptedMetMustCount: acceptedSolution.responses.filter(
+                (r) => r.status === "MET" && acceptedMustIds.has(r.requirementItemId),
+              ).length,
+              acceptedMetTotalCount: acceptedSolution.responses.filter((r) => r.status === "MET").length,
+            }).rightText
+          }`,
+        })
+      : null;
   const publishedAgo = project?.createdAt ? formatRelativeTime(project.createdAt, now) : "";
   const showAiPixelArt =
     config.aiPixelArtEnabled &&
@@ -797,6 +820,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         bountyProvider={record.bounty?.provider ?? null}
         currentUserId={user?.id ?? null}
         isRequester={isRequester}
+        acceptedReadmeBadgeMarkdown={acceptedReadmeBadgeMarkdown}
         requirements={record.requirements.map((r) => ({
           id: r.id,
           title: r.title,
