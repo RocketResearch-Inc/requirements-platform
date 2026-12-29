@@ -180,7 +180,22 @@ describe("Wave 8 product loop: Copy Spec, feed status filters, activity notifica
 
     const projectPageSrc = readFileSync(new URL("../src/app/projects/[slug]/page.tsx", import.meta.url), "utf8");
     assert.match(projectPageSrc, /CopySpecButton/);
-    assert.match(projectPageSrc, /buildProjectImageUrl\(outcome\.project\.slug, coverImage\.id\)/);
+    // Social previews and JSON-LD must use the crawlable, indexable /projects/<slug>/og card
+    // rather than /api/projects/.../images/... (which is Disallow: /api/ in robots.txt).
+    assert.match(projectPageSrc, /const socialImageUrl = isIndexablePublic \? `\$\{appOrigin\}\$\{canonicalPath\}\/og` : null/);
+    assert.match(projectPageSrc, /const publicSocialImageUrl =[\s\S]*\/projects\/\$\{encodeURIComponent\(record\.slug\)\}\/og/);
+    assert.doesNotMatch(projectPageSrc, /buildProjectImageUrl\(outcome\.project\.slug/);
+    // ServicePledgesPanel receives configured appName rather than hardcoding "Requirements"
+    assert.match(projectPageSrc, /<ServicePledgesPanel[\s\S]*appName=\{config\.appName\}/);
+    const pledgesPanelSrc = readFileSync(new URL("../src/components/ServicePledgesPanel.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(pledgesPanelSrc, /Requirements never/);
+    assert.match(pledgesPanelSrc, /\{appName\} never/);
+    // Singular/plural count labels on project detail, public portfolio, and account pages
+    assert.match(projectPageSrc, /record\._count\.solutions === 1 \? "solution" : "solutions"/);
+    assert.match(profileSrc, /proj\._count\.solutions === 1 \? "solution" : "solutions"/);
+    assert.match(profileSrc, /proj\._count\.requirements === 1 \? "req" : "reqs"/);
+    const accountPageSrc = readFileSync(new URL("../src/app/account/page.tsx", import.meta.url), "utf8");
+    assert.match(accountPageSrc, /project\._count\.solutions === 1 \? "solution" : "solutions"/);
 
     const sitemapSrc = readFileSync(new URL("../src/app/sitemap.ts", import.meta.url), "utf8");
     assert.match(sitemapSrc, /\.\.\.publicPortfolioWhere/);

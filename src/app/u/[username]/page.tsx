@@ -376,9 +376,13 @@ export default async function MemberProfilePage({ params }: MemberProfilePagePro
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
                       <span>▲ {proj.voteCount}</span>
                       <span>·</span>
-                      <span>{proj._count.requirements} reqs</span>
+                      <span>
+                        {proj._count.requirements} {proj._count.requirements === 1 ? "req" : "reqs"}
+                      </span>
                       <span>·</span>
-                      <span>{proj._count.solutions} solutions</span>
+                      <span>
+                        {proj._count.solutions} {proj._count.solutions === 1 ? "solution" : "solutions"}
+                      </span>
                       <span>·</span>
                       <span className="text-slate-500">{formatRelativeTime(proj.createdAt, now)}</span>
                       <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusPill}`}>

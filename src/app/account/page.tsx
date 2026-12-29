@@ -467,9 +467,19 @@ export default async function AccountPage({ searchParams }: {
                       {project.title}
                     </Link>
                     <div className="flex flex-wrap gap-3 font-mono text-xs text-slate-500">
-                      <span>{project._count.requirements} requirements</span>
-                      <span>{project._count.solutions} proposed solutions</span>
-                      {project.visibility === "PUBLIC" && <span>{project.voteCount} votes</span>}
+                      <span>
+                        {project._count.requirements}{" "}
+                        {project._count.requirements === 1 ? "requirement" : "requirements"}
+                      </span>
+                      <span>
+                        {project._count.solutions} proposed{" "}
+                        {project._count.solutions === 1 ? "solution" : "solutions"}
+                      </span>
+                      {project.visibility === "PUBLIC" && (
+                        <span>
+                          {project.voteCount} {project.voteCount === 1 ? "vote" : "votes"}
+                        </span>
+                      )}
                     </div>
                   </div>
 

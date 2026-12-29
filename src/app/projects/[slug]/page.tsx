@@ -69,12 +69,6 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
         voteCount: true,
         requirements: { select: { order: true, title: true, details: true, priority: true } },
         acceptedSolution: { select: { authorId: true } },
-        images: {
-          where: { hiddenAt: null },
-          orderBy: { order: "asc" },
-          take: 1,
-          select: { id: true, altText: true },
-        },
         invites: {
           select: { invitedUserId: true, email: true, token: true, expiresAt: true, revokedAt: true },
         },
@@ -100,13 +94,10 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
   const isIndexablePublic = outcome.project.visibility === "PUBLIC" && outcome.project.status !== "DRAFT";
   const canonicalPath = `/projects/${encodeURIComponent(outcome.project.slug)}`;
   const appOrigin = config.appUrl.replace(/\/+$/, "");
-  const coverImage = isIndexablePublic ? project?.images?.[0] ?? null : null;
-  const coverImageUrl = coverImage
-    ? `${appOrigin}${buildProjectImageUrl(outcome.project.slug, coverImage.id)}`
-    : null;
-  const dynamicOgUrl = isIndexablePublic ? `${appOrigin}${canonicalPath}/og` : null;
-  const socialImageUrl = coverImageUrl ?? dynamicOgUrl;
-  const socialImageAlt = coverImage ? coverImage.altText : outcome.project.title;
+  // Always use the crawlable, indexable 1200x630 /projects/<slug>/og card for social
+  // previews instead of /api/projects/.../images/... (which is Disallow: /api/ in robots.txt).
+  const socialImageUrl = isIndexablePublic ? `${appOrigin}${canonicalPath}/og` : null;
+  const socialImageAlt = `${outcome.project.title} — ${config.appName}`;
   return {
     title,
     description: summary,
@@ -124,7 +115,8 @@ export async function generateMetadata({ params, searchParams }: ProjectDetailPa
                     {
                       url: socialImageUrl,
                       alt: socialImageAlt,
-                      ...(!coverImageUrl ? { width: 1200, height: 630 } : {}),
+                      width: 1200,
+                      height: 630,
                     },
                   ],
                 }
@@ -438,11 +430,9 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     canAccessAiPilot(user) &&
     (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
   const appOrigin = config.appUrl.replace(/\/+$/, "");
-  const publicCoverImageUrl =
+  const publicSocialImageUrl =
     record.visibility === "PUBLIC" && record.status !== "DRAFT"
-      ? visibleImages[0]
-        ? `${appOrigin}${visibleImages[0].url}`
-        : `${appOrigin}/projects/${encodeURIComponent(record.slug)}/og`
+      ? `${appOrigin}/projects/${encodeURIComponent(record.slug)}/og`
       : null;
   const acceptedSolutionAuthor = acceptedSolution
     ? filteredSolutions.find((s) => s.id === acceptedSolution.id)?.author
@@ -462,7 +452,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     updatedAt: project?.updatedAt,
     authorName: record.author.name ?? record.author.username ?? "member",
     authorUsername: record.author.username,
-    imageUrl: publicCoverImageUrl,
+    imageUrl: publicSocialImageUrl,
     acceptedSolution: acceptedSolution
       ? {
           authorName: acceptedSolutionAuthor?.name ?? acceptedSolution.authorLabel,
@@ -630,7 +620,9 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
                   </span>
                 )}
               </span>
-              <span>{record._count.solutions} proposed solutions</span>
+              <span>
+                {record._count.solutions} proposed {record._count.solutions === 1 ? "solution" : "solutions"}
+              </span>
               {record.tags.map((t) => (
                 <Link
                   key={t}
@@ -863,6 +855,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
       <ServicePledgesPanel
         slug={record.slug}
         inviteToken={inviteToken}
+        appName={config.appName}
         projectStatus={record.status}
         currentUserId={user?.id ?? null}
         isAuthenticated={Boolean(user)}

@@ -21,6 +21,7 @@ export interface ServicePledgePanelItem {
 interface ServicePledgesPanelProps {
   slug: string;
   inviteToken?: string | null;
+  appName?: string;
   projectStatus: string;
   currentUserId: string | null;
   isAuthenticated: boolean;
@@ -49,6 +50,7 @@ const PLEDGE_BADGE: Record<ServicePledgeStatus, { label: string; className: stri
 export function ServicePledgesPanel({
   slug,
   inviteToken,
+  appName = "This platform",
   projectStatus,
   currentUserId,
   isAuthenticated,
@@ -128,7 +130,7 @@ export function ServicePledgesPanel({
       }
       setNotice(
         action === "MARK_DELEGATED"
-          ? "Marked as directly delegated off-platform (no credentials stored on Requirements)."
+          ? `Marked as directly delegated off-platform (no credentials stored on ${appName}).`
           : "Service pledge withdrawn.",
       );
       router.refresh();
@@ -156,7 +158,7 @@ export function ServicePledgesPanel({
           </div>
           <p className="max-w-2xl text-xs leading-relaxed text-slate-400">
             Donors can pledge arbitrary services (hosting, databases, APIs, compute, or AI quotas) to help implement
-            this spec. <strong className="text-slate-300">Pledges do not guarantee access.</strong> Requirements never
+            this spec. <strong className="text-slate-300">Pledges do not guarantee access.</strong> {appName} never
             receives, stores, proxies, or displays real keys—donors and implementers arrange scoped delegation directly
             off-platform.
           </p>

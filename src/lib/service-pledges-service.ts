@@ -160,7 +160,7 @@ export async function createServicePledge(params: {
     (delegationNotes !== null && looksLikeRealCredential(delegationNotes))
   ) {
     errors.push(
-      "Do not enter real API keys, tokens, or secrets. Requirements never stores or proxies credentials; post only non-secret pledge metadata for direct off-platform delegation.",
+      "Do not enter real API keys, tokens, or secrets. This platform never stores or proxies credentials; post only non-secret pledge metadata for direct off-platform delegation.",
     );
   }
 
