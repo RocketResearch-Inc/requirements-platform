@@ -35,6 +35,9 @@ importers:
       react-dom:
         specifier: ^19.2.0
         version: 19.3.1(react@19.3.1)
+      sharp:
+        specifier: 0.35.6
+        version: 0.35.6(@types/node@24.19.5)
       stripe:
         specifier: ^20.0.0
         version: 20.4.1(@types/node@24.19.5)

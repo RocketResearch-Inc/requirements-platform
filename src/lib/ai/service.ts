@@ -14,8 +14,10 @@ import type { PlatformConfig } from "../config.ts";
 import { isAdmittedAccount, isProMemberActive, type EntitlementUser, type ProjectVisibility } from "../entitlements.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import { avatarContextPolicy, type AiAssistConfig } from "./config.ts";
+import { avatarTheme } from "./retro-themes.ts";
 import { parseAvatarContext } from "./avatar-context.ts";
 import {
+  AVATAR_MODEL,
   createAiProviderAdapter,
   type AiProviderAdapter,
   type ExpandedSpecDraft,
@@ -369,6 +371,14 @@ export async function generateProjectPixelArt(params: {
   const description = parseOptionalString(body.description, 1200);
   const styleHint = parseOptionalString(body.styleHint, 160);
 
+  const nativeAvatar = mode === "avatar" && aiConfig.avatarApiKey !== undefined;
+  if (nativeAvatar && (!aiConfig.avatarApiKey || !config.aiAvatarEnabled || !isProMemberActive(user))) {
+    return { ok: false, statusCode: 403, error: "Avatar generation is unavailable." };
+  }
+  if (mode === "avatar" && ((nativeAvatar && (!avatarTheme(styleHint) || !body.avatarRevision)) ||
+      (body.avatarRevision !== undefined && body.avatarRevision !== avatarContextPolicy(aiConfig)))) {
+    return { ok: false, statusCode: 400, error: "Reload the page and select your avatar theme again." };
+  }
   let context = "";
   if (body.profileContext !== undefined || body.contextPolicy !== undefined || body.confirmedNonPersonal !== undefined) {
     const policy = avatarContextPolicy(aiConfig);
@@ -393,11 +403,11 @@ export async function generateProjectPixelArt(params: {
   let quota: AiQuotaSnapshot | undefined;
   let release: (() => Promise<void>) | undefined;
   const startedAt = Date.now();
-  const effectiveProvider =
+  const effectiveProvider = nativeAvatar ? "openrouter" :
     aiConfig.imageProvider === "pixel-grid"
       ? `pixel-grid:${aiConfig.specProvider ?? "none"}`
       : (aiConfig.imageProvider ?? "none");
-  const effectiveModel =
+  const effectiveModel = nativeAvatar ? AVATAR_MODEL :
     aiConfig.imageProvider === "pixel-grid" ? aiConfig.specModel : aiConfig.imageModel;
 
   if (consumeQuota) {

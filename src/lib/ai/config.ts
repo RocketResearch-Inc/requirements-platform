@@ -38,6 +38,8 @@ export interface AiAssistConfig {
   specApiKey: string | null;
   specBaseUrl: string | null;
   imageProvider: AiImageProvider | null;
+  // Undefined keeps the original renderer. Null means explicitly configured but unsafe.
+  avatarApiKey?: string | null;
   imageModel: string;
   imageApiKey: string | null;
   imageBaseUrl: string | null;
@@ -236,6 +238,10 @@ export function loadAiAssistConfig(
     specApiKey: spec.apiKey,
     specBaseUrl: spec.baseUrl,
     imageProvider,
+    avatarApiKey: env.AI_AVATAR_API_KEY === undefined ? undefined :
+      imageProvider === "pixel-grid" && !zeroTrainingTerms && !allowReadOnlyPreview &&
+      /^[^\s,;@]+@[^\s,;@]+\.[^\s,;@]+$/.test(env.AI_PILOT_EMAIL?.trim() ?? "")
+        ? firstNonEmpty(env.AI_AVATAR_API_KEY) : null,
     imageModel,
     imageApiKey: image.apiKey,
     imageBaseUrl: image.baseUrl,
@@ -274,5 +280,7 @@ export function processorName(provider: Provider | null) {
 // a stale form, even if both integrations have the same disclosure today.
 export function avatarContextPolicy(ai: AiAssistConfig): string | undefined {
   if (!ai.pixelArtEnabled || ai.imageProvider !== "pixel-grid" || !ai.specProvider) return undefined;
+  if (ai.avatarApiKey === null) return undefined;
+  if (ai.avatarApiKey) return "avatar-v2-nonpersonal-fixed16";
   return `avatar-v1-nonpersonal-${ai.specProvider}`;
 }

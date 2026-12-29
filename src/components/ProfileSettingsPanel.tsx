@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { avatarProfilePreview, AVATAR_CONTEXT_LIMIT } from "@/lib/ai/avatar-context";
+import { RETRO_THEMES } from "@/lib/ai/retro-themes";
 import { RETRO_AVATAR_PALETTES } from "@/lib/ai/palettes";
 import { useRouter } from "next/navigation";
 import { Dices, Sparkles } from "lucide-react";
@@ -22,6 +23,7 @@ interface ProfileSettingsPanelProps {
   isProActive?: boolean;
   aiRequirePro?: boolean;
   contextPolicy?: string;
+  fixedAvatarThemes?: boolean;
   aiPixelArtMonthlyLimit?: number;
 }
 
@@ -44,7 +46,7 @@ function formatResetLabel(iso: string | null): string | null {
   });
 }
 
-function renderRetroAvatarDataUrl(seedText: string, paletteIdx: number): string | null {
+function renderRetroAvatarDataUrl(seedText: string, palette: typeof RETRO_AVATAR_PALETTES[number]): string | null {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
   canvas.width = 128;
@@ -57,7 +59,7 @@ function renderRetroAvatarDataUrl(seedText: string, paletteIdx: number): string 
     hash ^= seedText.charCodeAt(i);
     hash = Math.imul(hash, 16777619) >>> 0;
   }
-  const palette = RETRO_AVATAR_PALETTES[Math.abs(paletteIdx) % RETRO_AVATAR_PALETTES.length]!;
+
   const cell = 4; // 32x32 grid scaled 4x = 128x128
 
   for (let y = 0; y < 32; y++) {
@@ -93,6 +95,7 @@ export function ProfileSettingsPanel({
   initialName,
   initialBio,
   initialImage = null,
+  fixedAvatarThemes = false,
   aiPixelArtEnabled = false,
   isProActive = false,
   aiRequirePro = true,
@@ -134,7 +137,11 @@ export function ProfileSettingsPanel({
   const preview = contextPolicy ? avatarProfilePreview(username, name, bio) : "";
   const context = (editedContext ?? preview).trim();
   const subject = aiAvatarPrompt.trim() || (context && confirmed ? "Retro emblem" : "");
-  const styleHint = RETRO_AVATAR_PALETTES[pixelPaletteIdx]!.name;
+  const themes = fixedAvatarThemes ? RETRO_THEMES.map(({ name, colors }) => ({
+    name, bg: colors[0], frame: colors[1], fill: colors[2], primary: colors[7],
+    secondary: colors[11], highlight: colors[4], shadow: colors[6],
+  })) : RETRO_AVATAR_PALETTES;
+  const styleHint = themes[pixelPaletteIdx]!.name;
   const canUseAiAvatar = aiPixelArtEnabled && (!aiRequirePro || isProActive);
 
   function pushPreviewCandidate(dataUrl: string, source: "AI" | "Instant", paletteName: string) {
@@ -155,12 +162,12 @@ export function ProfileSettingsPanel({
     resetContext();
     setPixelRollCount(nextRoll);
     const seed = `${aiAvatarPrompt.trim() || previewLabel}-${nextRoll}-${Date.now()}`;
-    const dataUrl = renderRetroAvatarDataUrl(seed, nextPaletteIdx);
+    const dataUrl = renderRetroAvatarDataUrl(seed, themes[nextPaletteIdx]!);
     if (!dataUrl) {
       setAvatarArtError("Could not create 8-bit avatar in this browser.");
       return;
     }
-    const paletteName = RETRO_AVATAR_PALETTES[Math.abs(nextPaletteIdx) % RETRO_AVATAR_PALETTES.length]!.name;
+    const paletteName = themes[nextPaletteIdx]!.name;
     pushPreviewCandidate(dataUrl, "Instant", paletteName);
     setImage(dataUrl);
     setCustomUrl("");
@@ -182,6 +189,7 @@ export function ProfileSettingsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "avatar",
+          avatarRevision: contextPolicy,
           title: subject.slice(0, 120),
           styleHint,
           ...(context && confirmed
@@ -386,11 +394,12 @@ export function ProfileSettingsPanel({
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="8-bit color palette">
-                  {RETRO_AVATAR_PALETTES.map((pal, idx) => (
+                  {themes.map((pal, idx) => (
                     <button
                       key={pal.name}
                       type="button"
                       onClick={() => { setConfirmed(false); setPixelPaletteIdx(idx); }}
+                      disabled={generatingAvatar}
                       aria-pressed={pixelPaletteIdx === idx}
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition ${
                         pixelPaletteIdx === idx
@@ -398,11 +407,10 @@ export function ProfileSettingsPanel({
                           : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
                       }`}
                     >
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-2.5 w-2.5 rounded-full"
-                        style={{ backgroundColor: pal.primary }}
-                      />
+                      <span aria-hidden="true" className="inline-flex overflow-hidden rounded-sm">
+                        {[pal.primary, pal.secondary, pal.highlight].map(color =>
+                          <span key={color} className="h-3 w-1.5" style={{ backgroundColor: color }} />)}
+                      </span>
                       <span>{pal.name}</span>
                     </button>
                   ))}
@@ -506,7 +514,7 @@ export function ProfileSettingsPanel({
               )}
 
               <p className="text-[11px] text-slate-400">
-                Instant is local and unlimited. {canUseAiAvatar && <>AI shares your {avatarQuotaLimit}/30-day art limit. Omit sensitive or confidential details. </>}
+                {fixedAvatarThemes && "32×32 pixels · 16 fixed colors. Choose a theme before generating. "}Instant is local and unlimited. {canUseAiAvatar && <>AI shares your {avatarQuotaLimit}/30-day art limit. Omit sensitive or confidential details. </>}
                 Saved avatars can appear publicly.{" "}
                 <a href="/terms" target="_blank" rel="noopener noreferrer" className="underline">Terms of Use</a>
                 {" · "}<a href="/privacy" target="_blank" rel="noopener noreferrer" className="underline">Privacy</a>

@@ -11,9 +11,12 @@ import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES, type AllowedImageMim
 import { sanitizeImageAltText } from "../images-service.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import type { AiAssistConfig } from "./config.ts";
+import { avatarTheme } from "./retro-themes.ts";
 import { AVATAR_SCENE_PROMPT, AVATAR_SCENE_SCHEMA, renderAvatarScene } from "./avatar-scene.ts";
 import { RETRO_AVATAR_PALETTES, buildPaletteKeyMap, getPaletteHexSet, resolveRequestedPalette } from "./palettes.ts";
 import { buildMockPixelArtGrid, encodePixelArtPng, validatePixelArtGridSpec } from "./pixel-art-png.ts";
+
+export const AVATAR_MODEL = "black-forest-labs/flux-3-image-klein";
 
 export interface SpecExpansionInput {
   prompt: string;
@@ -511,6 +514,33 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
       }
 
       if (isAvatar && config.imageProvider !== "pixel-grid") throw new Error("Avatar generation requires pixel-grid");
+      if (isAvatar && config.avatarApiKey !== undefined) {
+        const theme = avatarTheme(input.styleHint);
+        if (!config.avatarApiKey || !theme || !config.requirePro || config.generalAvailability ||
+            config.allowPrivateProjects || config.zeroTrainingTerms) throw new Error("Avatar generation unavailable");
+        const { renderRetroAvatar } = await import("./retro-render.ts");
+        const prompt = [
+          "Draw ONE retro game pixel art profile icon. Large, clean silhouette, centered in a circular safe area.",
+          "Simple hand-placed pixel clusters, strong contrast, dark outline, flat colors. No text, grid, swatches, border, gradients or watermark.",
+          "Single subject fills the central 78% of a square. Solid background " + theme.colors[0] + ".",
+          "Palette " + theme.name + " " + theme.colors.join(", "),
+          "Subject " + input.title,
+          input.description ? "Optional visual inspiration " + input.description : "",
+        ].join("\n");
+        const reply = await fetchJsonWithTimeout("https://openrouter.ai/api/v1/images", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.avatarApiKey },
+          body: JSON.stringify({
+            model: AVATAR_MODEL, prompt, resolution: "768", aspect_ratio: "1:1", n: 1,
+            output_format: "png", response_format: "b64_json",
+            provider: { only: ["black-forest-labs"], allow_fallbacks: false, max_price: { image: 0.008 } },
+          }),
+        }, config.timeoutMs, fetchImpl, 6 * 1024 * 1024);
+        if (!Array.isArray(reply.data) || reply.data.length !== 1) throw new Error("Invalid generated avatar");
+        const image = decodeImage(reply.data[0]?.b64_json);
+        const bytes = await renderRetroAvatar(Buffer.from(image), theme.name);
+        return validateGeneratedImageBytes(bytes, "Retro pixel art avatar");
+      }
       if (config.imageProvider === "pixel-grid") {
         const requestedPalette = resolveRequestedPalette(input.styleHint);
         const rawText = await invokeTextModel({
