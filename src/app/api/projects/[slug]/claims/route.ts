@@ -6,6 +6,7 @@ import {
   setBuilderClaim,
   type BuilderClaimRepository,
 } from "@/lib/builder-claims-service";
+import { canAccessProject } from "@/lib/entitlements";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { displayAuthorSelect, publicAuthor } from "@/lib/member-display";
@@ -107,6 +108,17 @@ export async function GET(request: Request, context: RouteContext) {
   );
 }
 
+async function anonymousWrite(slug: string, config: ReturnType<typeof getConfig>) {
+  const visible = await db.project.findUnique({
+    where: { slug },
+    select: { id: true, authorId: true, visibility: true, status: true },
+  });
+  if (!visible || !canAccessProject(null, visible, config)) {
+    return NextResponse.json({ error: "Project not found." }, { status: 404, headers: NO_STORE_HEADERS });
+  }
+  return NextResponse.json({ error: "Sign in to update your building status." }, { status: 401, headers: NO_STORE_HEADERS });
+}
+
 export async function POST(request: Request, context: RouteContext) {
   const { slug } = await context.params;
   const { searchParams } = new URL(request.url);
@@ -114,12 +126,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: "Sign in to mark that you are building this spec." },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
+  if (!user) return anonymousWrite(slug, config);
   const limited = await enforceWriteRateLimit({
     bucket: "project-claim",
     request,
@@ -178,12 +185,7 @@ export async function DELETE(request: Request, context: RouteContext) {
 
   const config = getConfig();
   const user = await getCurrentEntitlementUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: "Sign in to update your building status." },
-      { status: 401, headers: NO_STORE_HEADERS },
-    );
-  }
+  if (!user) return anonymousWrite(slug, config);
   const limited = await enforceWriteRateLimit({
     bucket: "project-claim",
     request,

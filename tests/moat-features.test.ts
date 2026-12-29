@@ -85,6 +85,10 @@ describe("Building Now signals, Spec Remix, and Executable Acceptance Harness", 
       deleteClaim: async (projectId: string, userId: string) => store.delete(`${projectId}:${userId}`),
     };
 
+    for (const project of [privateOpen, null]) {
+      assert.equal((await setBuilderClaim({ user: null, project, rawBody: {}, config, repo })).statusCode, 404);
+      assert.equal((await clearBuilderClaim({ user: null, project, config, repo })).statusCode, 404);
+    }
     assert.equal((await setBuilderClaim({ user: null, project: publicOpen, rawBody: {}, config, repo })).statusCode, 401);
     assert.equal((await setBuilderClaim({ user: unverified, project: publicOpen, rawBody: {}, config, repo })).statusCode, 403);
     assert.equal((await setBuilderClaim({ user: requester, project: publicOpen, rawBody: {}, config, repo })).statusCode, 403);
@@ -151,6 +155,10 @@ describe("Building Now signals, Spec Remix, and Executable Acceptance Harness", 
   it("parses acceptance checks, defaults generated runner to --dry-run, and emits importable coverage JSON on --run", (t) => {
     const parsed = parseAcceptanceChecks("# comment\nREQ-1: node -e \"process.exit(0)\"\n[req-2] - node -e \"process.exit(1)\"\nnode --version\n");
     assert.equal(parsed.length, 3);
+    const longCommand = "echo " + "a".repeat(420);
+    assert.equal(parseAcceptanceChecks(longCommand)[0].command, longCommand);
+    assert.equal(validateUpdateProjectInput({acceptanceChecks:"echo \u001b[2J"}).ok, false);
+    assert.equal(validateUpdateProjectInput({acceptanceChecks:Array(51).fill("echo ok").join("\n")}).ok, false);
     assert.equal(parsed[0].requirementKey, "REQ-1");
     assert.equal(parsed[1].requirementKey, "REQ-2");
     assert.equal(parsed[2].requirementKey, null);
@@ -176,6 +184,11 @@ describe("Building Now signals, Spec Remix, and Executable Acceptance Harness", 
     const dry = spawnSync(process.execPath, [scriptPath, "--out", outPath], { encoding: "utf8" });
     assert.equal(dry.status, 0);
     assert.match(dry.stdout, /Dry run for "Demo CLI"/);
+
+    const both = spawnSync(process.execPath, [scriptPath, "--run", "--dry-run", "--out", outPath], { encoding: "utf8" });
+    assert.equal(both.status, 0);
+    assert.match(both.stdout, /Dry run/);
+    assert.throws(() => readFileSync(outPath), { code: "ENOENT" });
 
     // Explicit --run executes local check and emits valid getreqs.coverage.v1 JSON
     const run = spawnSync(process.execPath, [scriptPath, "--run", "--out", outPath], { encoding: "utf8" });

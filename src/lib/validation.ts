@@ -70,7 +70,10 @@ export function validateCreateProjectInput(raw: unknown): ValidationResult<Creat
       errors.push("Acceptance checks must be text.");
     } else {
       const cleaned = input.acceptanceChecks.replace(/\0/g, "").trim();
-      if (cleaned.length > MAX_ACCEPTANCE_CHECKS_LEN) {
+      if (/[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(input.acceptanceChecks) ||
+          cleaned.split(/\r?\n/).length > 50) {
+        errors.push("Use up to 50 lines of acceptance checks without control characters.");
+      } else if (cleaned.length > MAX_ACCEPTANCE_CHECKS_LEN) {
         errors.push(`Acceptance checks must be at most ${MAX_ACCEPTANCE_CHECKS_LEN} characters.`);
       } else {
         acceptanceChecks = cleaned || null;
@@ -232,7 +235,10 @@ export function validateUpdateProjectInput(raw: unknown): ValidationResult<Updat
       errors.push("Acceptance checks must be text.");
     } else {
       const cleaned = input.acceptanceChecks.replace(/\0/g, "").trim();
-      if (cleaned.length > MAX_ACCEPTANCE_CHECKS_LEN) {
+      if (/[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(input.acceptanceChecks) ||
+          cleaned.split(/\r?\n/).length > 50) {
+        errors.push("Use up to 50 lines of acceptance checks without control characters.");
+      } else if (cleaned.length > MAX_ACCEPTANCE_CHECKS_LEN) {
         errors.push(`Acceptance checks must be at most ${MAX_ACCEPTANCE_CHECKS_LEN} characters.`);
       } else {
         data.acceptanceChecks = cleaned || null;

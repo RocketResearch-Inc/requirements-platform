@@ -17,6 +17,7 @@ Versions come from the root importer in the pnpm lockfile and match the installe
 | `prisma` | 6.19.3 | Apache-2.0 | [LICENSE](notices/prisma/LICENSE) |
 | `react` | 19.3.1 | MIT | [LICENSE](notices/react/LICENSE) |
 | `react-dom` | 19.3.1 | MIT | [LICENSE](notices/react-dom/LICENSE) |
+| `sharp` | 0.35.6 | Apache-2.0 | [LICENSE](notices/sharp/LICENSE) |
 | `stripe` | 20.4.1 | MIT | [LICENSE](notices/stripe/LICENSE) |
 | `zod` | 4.6.7 | MIT | [LICENSE](notices/zod/LICENSE) |
 
