@@ -20,7 +20,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const config = getConfig();
 
   if (!canBrowsePublic(null, config)) {
-    return new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+    return new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" } });
   }
 
   const project = await db.project
@@ -39,7 +39,7 @@ export async function GET(_request: Request, context: RouteContext) {
     .catch(() => null);
 
   if (!project) {
-    return new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+    return new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" } });
   }
 
   const mustIds = new Set(

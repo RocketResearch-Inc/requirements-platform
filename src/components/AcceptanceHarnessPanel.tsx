@@ -46,7 +46,7 @@ export function AcceptanceHarnessPanel({
             <span>Executable Acceptance Checks & Local/CI Harness</span>
           </h2>
           <p className="mt-1 text-xs text-slate-400">
-            Download a zero-dependency Node verification runner for your local machine or CI. Defaults to{" "}
+            Requester commands can read files and credentials. Review them first and run only in a disposable environment without secrets. Defaults to{" "}
             <code className="text-slate-200">--dry-run</code> so you can review every command before passing{" "}
             <code className="text-slate-200">--run</code> to emit{" "}
             <code className="text-sky-300">getreqs-coverage.json</code> for 1-click import below.

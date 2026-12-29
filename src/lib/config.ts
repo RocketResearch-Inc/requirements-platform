@@ -62,6 +62,8 @@ export interface PlatformConfig {
   /** Explicit opt-in allowing AI assist on PRIVATE projects (defaults to false; only enable on zero-training tiers). */
   aiSpecProcessor?: string;
   aiArtProcessor?: string;
+  aiAvatarProcessor?: string;
+  aiFixedAvatarThemes?: boolean;
   aiAllowPrivateProjects: boolean;
   /** Whether AI assist requires an active Pro or Official membership (defaults to true). */
   aiRequirePro: boolean;
@@ -616,7 +618,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     trustedProxyMode,
     aiSpecAssistEnabled: aiAssist.specAssistEnabled,
     aiPixelArtEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled,
-    aiAvatarEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled &&
+    aiAvatarProcessor: aiAssist.avatarApiKey ? "OpenRouter and Black Forest Labs" : undefined,
+    aiFixedAvatarThemes: Boolean(aiAssist.avatarApiKey),
+    aiAvatarEnabled: aiAssist.pixelArtEnabled && imageUploadsEnabled && aiAssist.avatarApiKey !== null &&
       (aiAssist.imageProvider === "pixel-grid" || aiAssist.imageProvider === "mock"),
     aiAvatarContextPolicy: imageUploadsEnabled ? avatarContextPolicy(aiAssist) : undefined,
     aiZeroTrainingTerms: aiAssist.zeroTrainingTerms,

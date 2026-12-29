@@ -376,6 +376,7 @@ export default async function AccountPage({ searchParams }: {
         initialBio={billingAccount?.bio ?? null}
         initialImage={billingAccount?.image ?? user.image ?? null}
         aiPixelArtEnabled={canAccessAiPilot(user) && config.aiAvatarEnabled}
+        fixedAvatarThemes={canAccessAiPilot(user) && config.aiFixedAvatarThemes}
         contextPolicy={config.aiAvatarContextPolicy}
         isProActive={isProActive}
         aiRequirePro={config.aiRequirePro}

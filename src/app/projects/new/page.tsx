@@ -21,7 +21,7 @@ interface NewProjectPageProps {
   searchParams?: Promise<{ remix?: string | string[]; invite?: string | string[] }>;
 }
 
-export default async function NewProjectPage({ searchParams }: NewProjectPageProps = {}) {
+export default async function NewProjectPage({ searchParams }: NewProjectPageProps) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
 

@@ -14,8 +14,10 @@ import type { PlatformConfig } from "../config.ts";
 import { isAdmittedAccount, isProMemberActive, type EntitlementUser, type ProjectVisibility } from "../entitlements.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import { avatarContextPolicy, type AiAssistConfig } from "./config.ts";
+import { avatarTheme } from "./retro-themes.ts";
 import { parseAvatarContext } from "./avatar-context.ts";
 import {
+  AVATAR_MODEL,
   createAiProviderAdapter,
   type AiProviderAdapter,
   type ExpandedSpecDraft,
@@ -48,6 +50,8 @@ function classifyAiErrorCode(err: unknown): string {
   const msg = err instanceof Error ? err.message : "";
   if (/HTTP (\d{3})/.test(msg)) return `provider_http_${msg.match(/HTTP (\d{3})/)![1]}`;
   if (/timeout|abort/i.test(msg)) return "provider_timeout";
+  if (msg === "Malformed pixel art grid: invalid avatar scene.") return "invalid_avatar_scene";
+  if (msg === "Malformed pixel art grid: invalid avatar layer.") return "invalid_avatar_layer";
   if (/Malformed pixel art grid/i.test(msg)) return "invalid_pixel_grid";
   if (/blank|insufficient visual detail/i.test(msg)) return "blank_pixel_grid";
   if (/does not match the selected palette/i.test(msg)) return "palette_mismatch";
@@ -367,6 +371,14 @@ export async function generateProjectPixelArt(params: {
   const description = parseOptionalString(body.description, 1200);
   const styleHint = parseOptionalString(body.styleHint, 160);
 
+  const nativeAvatar = mode === "avatar" && aiConfig.avatarApiKey !== undefined;
+  if (nativeAvatar && (!aiConfig.avatarApiKey || !config.aiAvatarEnabled || !isProMemberActive(user))) {
+    return { ok: false, statusCode: 403, error: "Avatar generation is unavailable." };
+  }
+  if (mode === "avatar" && ((nativeAvatar && (!avatarTheme(styleHint) || !body.avatarRevision)) ||
+      (body.avatarRevision !== undefined && body.avatarRevision !== avatarContextPolicy(aiConfig)))) {
+    return { ok: false, statusCode: 400, error: "Reload the page and select your avatar theme again." };
+  }
   let context = "";
   if (body.profileContext !== undefined || body.contextPolicy !== undefined || body.confirmedNonPersonal !== undefined) {
     const policy = avatarContextPolicy(aiConfig);
@@ -391,11 +403,11 @@ export async function generateProjectPixelArt(params: {
   let quota: AiQuotaSnapshot | undefined;
   let release: (() => Promise<void>) | undefined;
   const startedAt = Date.now();
-  const effectiveProvider =
+  const effectiveProvider = nativeAvatar ? "openrouter" :
     aiConfig.imageProvider === "pixel-grid"
       ? `pixel-grid:${aiConfig.specProvider ?? "none"}`
       : (aiConfig.imageProvider ?? "none");
-  const effectiveModel =
+  const effectiveModel = nativeAvatar ? AVATAR_MODEL :
     aiConfig.imageProvider === "pixel-grid" ? aiConfig.specModel : aiConfig.imageModel;
 
   if (consumeQuota) {
@@ -489,13 +501,20 @@ export async function generateProjectPixelArt(params: {
       });
       return { ok: false, statusCode: 503, error: "Generation failed and the allowance could not be restored. Contact support." };
     }
+    const unavailable = errorCode === "provider_http_503" || errorCode === "provider_timeout";
+    const statusCode = unavailable ? 503 : 502;
+    const message = unavailable
+      ? "The art service is temporarily unavailable. Please try again in a few minutes."
+      : ["invalid_pixel_grid", "invalid_avatar_scene", "invalid_avatar_layer", "blank_pixel_grid", "palette_mismatch", "invalid_avatar_png"].includes(errorCode)
+        ? "The generated art failed the image checks. Try generating a new design."
+        : "Could not generate 8-bit art right now. Please try again later.";
     emitAiDiagnostic({
       event: "ai.generation",
       action: "pixel-art",
       mode,
       provider: effectiveProvider,
       model: effectiveModel,
-      statusCode: 502,
+      statusCode,
       outcome: errorCode.startsWith("provider_") ? "provider_error" : "validation_failed",
       latencyMs: Date.now() - startedAt,
       errorCode,
@@ -505,8 +524,8 @@ export async function generateProjectPixelArt(params: {
     });
     return {
       ok: false,
-      statusCode: 502,
-      error: "Could not generate 8-bit art right now. Please try again or upload an image manually.",
+      statusCode,
+      error: message + (release ? " Your monthly credit was restored." : ""),
     };
   }
 }

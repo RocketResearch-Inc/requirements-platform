@@ -100,6 +100,13 @@ Successful generations count even when discarded.
   For openai-compatible endpoints explicitly pair AI_SPEC_BASE_URL with AI_SPEC_API_KEY or
   AI_IMAGE_BASE_URL with AI_IMAGE_API_KEY. Use a vetted HTTPS gateway and identify its operator
   in your notice. Remove legacy AI_BASE_URL. Shared AI_API_KEY and GOOGLE_API_KEY are ignored.
+- For a single verified Pro pilot, keep the pixel-grid configuration for covers, set
+  `AI_PILOT_EMAIL` and supply a dedicated spending-capped OpenRouter key in
+  `AI_AVATAR_API_KEY` on the server. This opts avatar generation into FLUX 3 Klein
+  via Black Forest Labs only, one 768px PNG per request with an $0.008 image price ceiling.
+  Keep private generation and zero-training claims off. Review provider terms and disclosures
+  first. A failed conversion can still cost money. Removing the key restores the existing
+  drawing renderer. The fixed 16-color themes share the existing art allowance.
 - Pro gating defaults on. AI_SPEC_MONTHLY_LIMIT and AI_PIXEL_ART_MONTHLY_LIMIT default to 12 and 2
   per account per rolling 30 days. AI_SPEC_DAILY_ATTEMPTS and AI_ART_DAILY_ATTEMPTS default to 24
   and 6 per database per rolling 24 hours (1–60, invalid daily caps disable the feature).

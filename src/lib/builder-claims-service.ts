@@ -93,11 +93,11 @@ export async function setBuilderClaim(params: {
   | { ok: false; statusCode: 400 | 401 | 403 | 404 | 409; error: string }
 > {
   const { user, project, rawBody, config, repo, inviteToken, now } = params;
-  if (!user) {
-    return { ok: false, statusCode: 401, error: "Sign in to mark that you are building this spec." };
-  }
   if (!project || !canAccessProject(user, project, config, { invites: project.invites ?? [], inviteToken, now })) {
     return { ok: false, statusCode: 404, error: "Project not found." };
+  }
+  if (!user) {
+    return { ok: false, statusCode: 401, error: "Sign in to mark that you are building this spec." };
   }
   if (!user.emailVerified) {
     return { ok: false, statusCode: 403, error: "A verified account email is required to signal building intent." };
@@ -136,11 +136,11 @@ export async function clearBuilderClaim(params: {
   | { ok: false; statusCode: 401 | 404; error: string }
 > {
   const { user, project, config, repo, inviteToken, now } = params;
-  if (!user) {
-    return { ok: false, statusCode: 401, error: "Sign in to update your building status." };
-  }
   if (!project || !canAccessProject(user, project, config, { invites: project.invites ?? [], inviteToken, now })) {
     return { ok: false, statusCode: 404, error: "Project not found." };
+  }
+  if (!user) {
+    return { ok: false, statusCode: 401, error: "Sign in to update your building status." };
   }
   await repo.deleteClaim(project.id, user.id);
   return { ok: true, statusCode: 200 };

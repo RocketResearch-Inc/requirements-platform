@@ -11,8 +11,12 @@ import { detectAllowedImageFormat, MAX_PROJECT_IMAGE_BYTES, type AllowedImageMim
 import { sanitizeImageAltText } from "../images-service.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import type { AiAssistConfig } from "./config.ts";
-import { buildPaletteKeyMap, getPaletteHexSet, resolveRequestedPalette } from "./palettes.ts";
+import { avatarTheme } from "./retro-themes.ts";
+import { AVATAR_SCENE_PROMPT, AVATAR_SCENE_SCHEMA, renderAvatarScene } from "./avatar-scene.ts";
+import { RETRO_AVATAR_PALETTES, buildPaletteKeyMap, getPaletteHexSet, resolveRequestedPalette } from "./palettes.ts";
 import { buildMockPixelArtGrid, encodePixelArtPng, validatePixelArtGridSpec } from "./pixel-art-png.ts";
+
+export const AVATAR_MODEL = "black-forest-labs/flux-3-image-klein";
 
 export interface SpecExpansionInput {
   prompt: string;
@@ -74,17 +78,6 @@ const PROJECT_PIXEL_GRID_SYSTEM_PROMPT = [
   '  "altText": "Accessible 1-sentence description of the 8-bit pixel art (20-140 chars)"',
   "}",
   "Rules: Every row MUST have length 32 and use ONLY keys declared in palette. Fill 35-70% of the canvas with a bold, centered subject with clear dark outlines, shading, and crisp highlights. Zero text or letters inside the art.",
-].join("\n");
-
-const AVATAR_PIXEL_GRID_SYSTEM_PROMPT = [
-  "You are a retro 8-bit pixel artist designing an expressive, charming 32x32 square profile avatar (mascot, character, creature, or iconic emblem) that reads clearly inside a circular user avatar crop.",
-  "Return ONLY valid JSON (no markdown fences, no commentary) with this exact shape:",
-  "{",
-  '  "palette": { ".": "#0b1120", "d": "#0f172a", "f": "#1e293b", "s": "#0284c7", "a": "#38bdf8", "b": "#34d399", "h": "#f8fafc" },',
-  '  "rows": [32 strings, each EXACTLY 32 single-character palette keys],',
-  '  "altText": "Accessible 1-sentence description of the 8-bit profile avatar (20-140 chars)"',
-  "}",
-  "Rules: Every row MUST have length 32 and use ONLY keys declared in palette. Keep the subject well-centered inside the middle 26x26 safe zone so circular avatar crops never clip faces or edges. Use clear silhouette, distinct eyes/features or emblem geometry, shading, and specular highlights. Zero text or letters inside the art.",
 ].join("\n");
 
 export function extractJsonObjectFromText(rawText: string): unknown {
@@ -191,9 +184,9 @@ export function buildSpecUserPrompt(input: SpecExpansionInput): string {
 }
 
 export function buildPixelArtPrompt(input: PixelArtInput): string {
-  const requestedPalette = resolveRequestedPalette(input.styleHint);
+  const requestedPalette = resolveRequestedPalette(input.styleHint) ?? (input.mode === "avatar" ? RETRO_AVATAR_PALETTES[0]! : null);
   const paletteInstruction = requestedPalette
-    ? `Use ONLY this exact palette object verbatim (${requestedPalette.name}): ${JSON.stringify(buildPaletteKeyMap(requestedPalette))}`
+    ? `${input.mode === "avatar" ? "Use this ink map. Return layers only with altText" : "Use ONLY this exact palette object verbatim"} (${requestedPalette.name}): ${JSON.stringify(buildPaletteKeyMap(requestedPalette))}`
     : null;
 
   if (input.mode === "avatar") {
@@ -255,6 +248,7 @@ async function fetchJsonWithTimeout(
 }
 
 async function invokeTextModel(params: {
+  avatarScene?: boolean;
   systemPrompt: string;
   userPrompt: string;
   config: AiAssistConfig;
@@ -351,6 +345,7 @@ async function invokeTextModel(params: {
           generationConfig: {
             maxOutputTokens: 1800,
             responseMimeType: "application/json",
+            ...(params.avatarScene ? { responseJsonSchema: AVATAR_SCENE_SCHEMA } : {}),
           },
         }),
       },
@@ -519,16 +514,45 @@ export function createAiProviderAdapter(fetchImpl: typeof fetch = fetch): AiProv
       }
 
       if (isAvatar && config.imageProvider !== "pixel-grid") throw new Error("Avatar generation requires pixel-grid");
+      if (isAvatar && config.avatarApiKey !== undefined) {
+        const theme = avatarTheme(input.styleHint);
+        if (!config.avatarApiKey || !theme || !config.requirePro || config.generalAvailability ||
+            config.allowPrivateProjects || config.zeroTrainingTerms) throw new Error("Avatar generation unavailable");
+        const { renderRetroAvatar } = await import("./retro-render.ts");
+        const prompt = [
+          "Draw ONE retro game pixel art profile icon. Large, clean silhouette, centered in a circular safe area.",
+          "Simple hand-placed pixel clusters, strong contrast, dark outline, flat colors. No text, grid, swatches, border, gradients or watermark.",
+          "Single subject fills the central 78% of a square. Solid background " + theme.colors[0] + ".",
+          "Palette " + theme.name + " " + theme.colors.join(", "),
+          "Subject " + input.title,
+          input.description ? "Optional visual inspiration " + input.description : "",
+        ].join("\n");
+        const reply = await fetchJsonWithTimeout("https://openrouter.ai/api/v1/images", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.avatarApiKey },
+          body: JSON.stringify({
+            model: AVATAR_MODEL, prompt, resolution: "768", aspect_ratio: "1:1", n: 1,
+            output_format: "png", response_format: "b64_json",
+            provider: { only: ["black-forest-labs"], allow_fallbacks: false, max_price: { image: 0.008 } },
+          }),
+        }, config.timeoutMs, fetchImpl, 6 * 1024 * 1024);
+        if (!Array.isArray(reply.data) || reply.data.length !== 1) throw new Error("Invalid generated avatar");
+        const image = decodeImage(reply.data[0]?.b64_json);
+        const bytes = await renderRetroAvatar(Buffer.from(image), theme.name);
+        return validateGeneratedImageBytes(bytes, "Retro pixel art avatar");
+      }
       if (config.imageProvider === "pixel-grid") {
         const requestedPalette = resolveRequestedPalette(input.styleHint);
         const rawText = await invokeTextModel({
-          systemPrompt: isAvatar ? AVATAR_PIXEL_GRID_SYSTEM_PROMPT : PROJECT_PIXEL_GRID_SYSTEM_PROMPT,
+          avatarScene: isAvatar,
+          systemPrompt: isAvatar ? AVATAR_SCENE_PROMPT : PROJECT_PIXEL_GRID_SYSTEM_PROMPT,
           userPrompt: buildPixelArtPrompt(input),
           config,
           fetchImpl,
         });
         const parsed = extractJsonObjectFromText(rawText);
-        const validated = validatePixelArtGridSpec(parsed, {
+        const grid = isAvatar ? renderAvatarScene(parsed, requestedPalette ?? RETRO_AVATAR_PALETTES[0]!) : parsed;
+        const validated = validatePixelArtGridSpec(grid, {
           fallbackAltText: fallbackAlt,
           allowedPaletteColors: requestedPalette ? getPaletteHexSet(requestedPalette) : undefined,
         });
