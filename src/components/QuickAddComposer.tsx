@@ -161,6 +161,8 @@ export function QuickAddComposer({
       setTitle(reconciled.draft.title);
       setDescription(reconciled.draft.description);
       setDeliverable(reconciled.draft.deliverable);
+      setAcceptanceChecks(reconciled.draft.acceptanceChecks ?? "");
+      setShowAcceptanceChecks(Boolean(reconciled.draft.acceptanceChecks));
       setTagsText(reconciled.draft.tags.join(", "));
       setVisibility(reconciled.draft.visibility);
       setBountyDollars(Math.round(reconciled.draft.bountyAmountCents / 100));

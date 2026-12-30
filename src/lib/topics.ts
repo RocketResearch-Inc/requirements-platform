@@ -95,7 +95,7 @@ export function normalizeTopicSlug(raw: string): string | null {
 }
 
 export function formatTopicLabel(slug: string): string {
-  const curated = CURATED_TOPICS[slug];
+  const curated = Object.hasOwn(CURATED_TOPICS, slug) ? CURATED_TOPICS[slug] : undefined;
   if (curated) return curated.label;
   return slug
     .split("-")
@@ -105,7 +105,7 @@ export function formatTopicLabel(slug: string): string {
 }
 
 export function describeTopic(slug: string, appName: string): TopicMetadata {
-  const curated = CURATED_TOPICS[slug];
+  const curated = Object.hasOwn(CURATED_TOPICS, slug) ? CURATED_TOPICS[slug] : undefined;
   if (curated) return curated;
   const label = formatTopicLabel(slug);
   return {

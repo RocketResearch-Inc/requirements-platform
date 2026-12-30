@@ -21,7 +21,6 @@ import {
   evaluateSpecCompleteness,
   type SpecBuilderDraft,
 } from "@/lib/spec-builder";
-import type { RequirementDraftInput } from "@/lib/validation";
 
 interface SpecBuilderWorkbenchProps {
   appName: string;
@@ -107,40 +106,27 @@ export function SpecBuilderWorkbench({
     URL.revokeObjectURL(url);
   }
 
-  async function handlePublishHandoff() {
-    const validReqs: RequirementDraftInput[] = draft.requirements
-      .filter((r) => r.title.trim().length >= 3)
-      .map((r) => ({ title: r.title.trim(), priority: r.priority }));
-
+  function handlePublishHandoff() {
     if (draftStorageEnabled) {
       try {
+        if (!window.sessionStorage) throw new Error("Unavailable");
         saveRequirementDraft({
           title: draft.title.trim(),
           description: draft.description.trim(),
           deliverable: draft.deliverable.trim(),
+          acceptanceChecks: draft.acceptanceChecks.trim(),
           tags: exports.tags,
           visibility: "PUBLIC",
           bountyAmountCents: 0,
-          requirements: validReqs,
+          requirements: draft.requirements,
         });
         router.push("/projects/new");
         return;
       } catch {
-        // Fall through to copy + navigate guidance.
+        // Leave the draft in the current tab if storage is unavailable.
       }
     }
-
-    try {
-      await navigator.clipboard.writeText(exports.markdown);
-      setHandoffNotice(
-        `Copied your Markdown spec to the clipboard. Paste it into Post Requirements on ${appName} to publish.`,
-      );
-    } catch {
-      setHandoffNotice(
-        `Download your .spec.md file first, then open Post Requirements on ${appName} to publish.`,
-      );
-    }
-    router.push("/projects/new");
+    setHandoffNotice("Copy or save your draft above, then transfer the fields to the posting form. This tab will stay open.");
   }
 
   return (
@@ -181,15 +167,6 @@ export function SpecBuilderWorkbench({
           </button>
         </div>
       </div>
-
-      {handoffNotice && (
-        <div
-          role="status"
-          className="rounded-xl border border-sky-400/35 bg-sky-400/10 px-4 py-3 text-xs text-sky-200"
-        >
-          {handoffNotice}
-        </div>
-      )}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-4 rounded-2xl border border-slate-800 bg-[#111725] p-5 lg:col-span-7">
@@ -462,7 +439,7 @@ export function SpecBuilderWorkbench({
                   onClick={handlePublishHandoff}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-2 text-xs font-bold text-slate-950"
                 >
-                  Publish on {appName}
+                  {draftStorageEnabled ? "Review before publishing" : "How to publish this draft"}
                   <ArrowRight size={13} aria-hidden="true" />
                 </button>
                 <Link
@@ -472,6 +449,14 @@ export function SpecBuilderWorkbench({
                   Browse live specs
                 </Link>
               </div>
+              {handoffNotice && (
+                <div role="status" className="space-y-2 text-xs text-slate-200">
+                  <p>{handoffNotice}</p>
+                  <a href="/projects/new" target="_blank" rel="noopener noreferrer" className="inline-block underline">
+                    Open posting form in a new tab
+                  </a>
+                </div>
+              )}
             </div>
           </section>
         </div>

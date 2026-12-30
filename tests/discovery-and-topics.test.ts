@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { saveRequirementDraft, loadRequirementDraft } from "../src/lib/draft-storage.ts";
 import { describe, it } from "node:test";
 import { buildLlmsTxt, isPublicDiscoveryEnabled } from "../src/lib/discovery.ts";
 import {
@@ -248,5 +249,41 @@ describe("Discovery helpers, llms.txt, JSON-LD, and route safety wiring", () => 
     assert.match(sitemapSrc, /\/ai-coding-specs/);
     assert.match(sitemapSrc, /\/spec-builder/);
     assert.match(sitemapSrc, /selectQualifiedTopics/);
+  });
+});
+
+describe("Discovery release regressions", () => {
+  const read = (name: string) => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
+
+  it("preserves acceptance checks and details without leaving the builder on failure", () => {
+    const draft = SPEC_BUILDER_PRESETS[0].draft;
+    assert.ok(draft.acceptanceChecks);
+    let data = "";
+    const storage = { setItem: (_: string, v: string) => { data = v; }, getItem: () => data };
+    saveRequirementDraft({ ...draft, tags: [], visibility: "PUBLIC", bountyAmountCents: 0,
+      requirements: [{ title: "CLI check", details: "Run offline", priority: "MUST_HAVE" }] }, storage);
+    const restored = loadRequirementDraft(storage);
+    assert.equal(restored?.acceptanceChecks, draft.acceptanceChecks);
+    assert.equal(restored?.requirements[0].details, "Run offline");
+    const handoff = read("components/SpecBuilderWorkbench.tsx").split("function handlePublishHandoff()")[1].split("return (")[0];
+    assert.match(handoff, /acceptanceChecks: draft.acceptanceChecks/);
+    assert.match(handoff, /if \(draftStorageEnabled\)[\s\S]*saveRequirementDraft[\s\S]*router.push/);
+    assert.doesNotMatch(handoff.split("catch")[1], /router.push|clipboard/);
+    assert.match(read("components/QuickAddComposer.tsx"), /setAcceptanceChecks\(reconciled.draft.acceptanceChecks/);
+  });
+
+  it("keeps topic eligibility independent of project windows and protects list markup", () => {
+    const projects = Array.from({ length: 503 }, (_, n) => ({
+      slug: "sample-" + n, tags: [n < 500 ? "general" : "constructor"], updatedAt: new Date(),
+      voteCount: 0, status: "OPEN",
+    }));
+    const topics = selectQualifiedTopics(projects, "Example");
+    assert.equal(topics.find(t => t.slug === "constructor")?.label, "Constructor");
+    assert.doesNotMatch(read("app/sitemap.ts").split("const qualifiedTopics")[0], /take:\s*500/);
+    assert.doesNotMatch(read("app/llms.txt/route.ts").split("const topicProjects")[1].split("const qualifiedTopics")[0], /take:/);
+    const body = buildLlmsTxt({ appName: "Example", appUrl: "https://example.org", description: "test",
+      qualifiedTopics: topics, recentProjects: [{ ...projects[0], title: "draft](bad)\n## injected", requirementCount: 1 }] });
+    assert.ok(body.includes("/topics/constructor"));
+    assert.ok(!body.includes("\n## injected") && !body.includes("draft](bad)"));
   });
 });

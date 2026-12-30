@@ -25,30 +25,26 @@ export async function GET() {
     .findMany({
       where: publicFeedWhere,
       orderBy: [{ voteCount: "desc" }, { updatedAt: "desc" }],
-      take: 200,
+      take: 12,
       select: {
         slug: true,
         title: true,
         status: true,
-        tags: true,
         voteCount: true,
         updatedAt: true,
-        _count: { select: { requirements: true, solutions: true } },
+        _count: { select: { requirements: true } },
       },
     })
     .catch(() => []);
 
-  const qualifiedTopics = selectQualifiedTopics(
-    projects.map((p) => ({
-      slug: p.slug,
-      status: p.status,
-      tags: p.tags,
-      voteCount: p.voteCount,
-      updatedAt: p.updatedAt,
-      solutionCount: p._count.solutions,
-    })),
-    config.appName,
-  );
+  // The recent-project window must never decide whether a topic qualifies.
+  const topicProjects = await db.project
+    .findMany({
+      where: publicFeedWhere,
+      select: { slug: true, status: true, tags: true, voteCount: true, updatedAt: true },
+    })
+    .catch(() => []);
+  const qualifiedTopics = selectQualifiedTopics(topicProjects, config.appName);
 
   const body = buildLlmsTxt({
     appName: config.appName,

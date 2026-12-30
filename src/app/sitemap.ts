@@ -30,7 +30,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     .findMany({
       where: publicFeedWhere,
       orderBy: { updatedAt: "desc" },
-      take: 500,
       select: { slug: true, status: true, tags: true, voteCount: true, updatedAt: true },
     })
     .catch(() => []);
@@ -57,7 +56,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     })
     .catch(() => []);
 
-  for (const project of projects) {
+  for (const project of projects.slice(0, 500)) {
     entries.push({
       url: `${base}/projects/${encodeURIComponent(project.slug)}`,
       lastModified: project.updatedAt,

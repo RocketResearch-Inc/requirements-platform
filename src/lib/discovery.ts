@@ -65,7 +65,7 @@ export function buildLlmsTxt(input: {
 
   if (input.qualifiedTopics.length > 0) {
     lines.push("", "## Active Topic Hubs");
-    for (const topic of input.qualifiedTopics.slice(0, 20)) {
+    for (const topic of input.qualifiedTopics) {
       lines.push(
         `- [${topic.label}](${origin}/topics/${encodeURIComponent(topic.slug)}): ${topic.totalSpecs} public specs`,
       );
@@ -75,8 +75,10 @@ export function buildLlmsTxt(input: {
   if (input.recentProjects.length > 0) {
     lines.push("", "## Public Specifications");
     for (const proj of input.recentProjects.slice(0, 12)) {
+      // Public titles are untrusted Markdown, including newlines and link delimiters.
+      const label = proj.title.replace(/\s+/g, " ").replace(/[\\[\]<>]/g, "\\$&");
       lines.push(
-        `- [${proj.title}](${origin}/projects/${encodeURIComponent(proj.slug)}) (${proj.status}, ${proj.requirementCount} requirements, ${proj.voteCount} votes)`,
+        `- [${label}](${origin}/projects/${encodeURIComponent(proj.slug)}) (${proj.status}, ${proj.requirementCount} requirements, ${proj.voteCount} votes)`,
       );
     }
   }

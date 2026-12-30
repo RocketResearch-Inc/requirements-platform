@@ -11,6 +11,7 @@ export interface StoredRequirementDraft {
   title: string;
   description: string;
   deliverable: string;
+  acceptanceChecks?: string | null;
   tags: string[];
   visibility: ProjectVisibility;
   bountyAmountCents: number;
@@ -47,6 +48,7 @@ export function loadRequirementDraft(
       title: parsed.title,
       description: typeof parsed.description === "string" ? parsed.description : "",
       deliverable: typeof parsed.deliverable === "string" ? parsed.deliverable : "",
+      ...(typeof parsed.acceptanceChecks === "string" ? { acceptanceChecks: parsed.acceptanceChecks } : {}),
       tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === "string") : [],
       visibility: parsed.visibility === "PRIVATE" ? "PRIVATE" : "PUBLIC",
       bountyAmountCents: typeof parsed.bountyAmountCents === "number" ? parsed.bountyAmountCents : 0,
