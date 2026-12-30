@@ -152,6 +152,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6">
             <span>{config.appName} — {site.tagline}</span>
             <nav aria-label="Legal and privacy" className="flex flex-wrap items-center gap-4">
+              <Link href="/post-an-idea" className="hover:text-slate-200 hover:underline">Post an Idea</Link>
+              <Link href="/ai-coding-specs" className="hover:text-slate-200 hover:underline">AI Coding Specs</Link>
+              <Link href="/spec-builder" className="hover:text-slate-200 hover:underline">Spec Builder</Link>
               {user?.role === "ADMIN" && (
                 <Link href="/admin/moderation" className="hover:text-slate-200 hover:underline">Review flags</Link>
               )}

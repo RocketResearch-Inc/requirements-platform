@@ -1,17 +1,15 @@
 import type { MetadataRoute } from "next";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
+import { isPublicDiscoveryEnabled } from "@/lib/discovery";
 import { publicFeedWhere, publicPortfolioWhere } from "@/lib/feed-selection";
+import { selectQualifiedTopics } from "@/lib/topics";
 
 export const dynamic = "force-dynamic";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const config = getConfig();
-  if (
-    config.allowReadOnlyPreview ||
-    config.requireAuthToBrowse ||
-    (config.restrictedBeta && !config.selfEnrollBeta)
-  ) {
+  if (!isPublicDiscoveryEnabled(config)) {
     return [];
   }
 
@@ -19,6 +17,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const entries: MetadataRoute.Sitemap = [
     { url: `${base}/`, changeFrequency: "daily", priority: 1 },
     { url: `${base}/explore`, changeFrequency: "daily", priority: 0.9 },
+    { url: `${base}/post-an-idea`, changeFrequency: "weekly", priority: 0.8 },
+    { url: `${base}/ai-coding-specs`, changeFrequency: "weekly", priority: 0.8 },
+    { url: `${base}/spec-builder`, changeFrequency: "weekly", priority: 0.8 },
     { url: `${base}/about`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${base}/privacy`, changeFrequency: "monthly", priority: 0.4 },
     { url: `${base}/terms`, changeFrequency: "monthly", priority: 0.4 },
@@ -30,9 +31,19 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       where: publicFeedWhere,
       orderBy: { updatedAt: "desc" },
       take: 500,
-      select: { slug: true, updatedAt: true },
+      select: { slug: true, status: true, tags: true, voteCount: true, updatedAt: true },
     })
     .catch(() => []);
+
+  const qualifiedTopics = selectQualifiedTopics(projects, config.appName);
+  for (const topic of qualifiedTopics) {
+    entries.push({
+      url: `${base}/topics/${encodeURIComponent(topic.slug)}`,
+      lastModified: topic.latestUpdatedAt,
+      changeFrequency: "weekly",
+      priority: 0.65,
+    });
+  }
 
   const members = await db.user
     .findMany({

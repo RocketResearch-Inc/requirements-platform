@@ -112,6 +112,95 @@ export function buildPublicProjectJsonLd(input: ProjectJsonLdInput): Record<stri
 }
 
 /**
+ * Builds a structured `@graph` describing the site, publisher, and web
+ * application for the public homepage and `/about` page.
+ */
+export function buildSiteGraphJsonLd(input: {
+  appUrl: string;
+  appName: string;
+  description: string;
+  featureList?: readonly string[];
+}): Record<string, unknown> {
+  const origin = input.appUrl.replace(/\/+$/, "");
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": `${origin}/#website`,
+        name: input.appName,
+        url: origin,
+        description: input.description,
+        potentialAction: {
+          "@type": "SearchAction",
+          target: `${origin}/explore?q={search_term_string}`,
+          "query-input": "required name=search_term_string",
+        },
+      },
+      {
+        "@type": "Organization",
+        "@id": `${origin}/#organization`,
+        name: input.appName,
+        url: origin,
+        logo: `${origin}/og-card.png`,
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": `${origin}/#app`,
+        name: input.appName,
+        applicationCategory: "DeveloperApplication",
+        operatingSystem: "Web",
+        url: origin,
+        description: input.description,
+        isAccessibleForFree: true,
+        offers: {
+          "@type": "Offer",
+          price: "0",
+          priceCurrency: "USD",
+        },
+        ...(input.featureList && input.featureList.length > 0
+          ? { featureList: [...input.featureList] }
+          : {}),
+      },
+    ],
+  };
+}
+
+/**
+ * Builds CollectionPage + ItemList JSON-LD for criteria-qualified public
+ * `/topics/[tag]` hubs.
+ */
+export function buildTopicCollectionJsonLd(input: {
+  appUrl: string;
+  appName: string;
+  slug: string;
+  label: string;
+  description: string;
+  items: readonly { slug: string; title: string }[];
+}): Record<string, unknown> {
+  const origin = input.appUrl.replace(/\/+$/, "");
+  const pageUrl = `${origin}/topics/${encodeURIComponent(input.slug)}`;
+  return {
+    "@context": "https://schema.org",
+    "@type": "CollectionPage",
+    name: `${input.label} Software Requirements — ${input.appName}`,
+    description: input.description,
+    url: pageUrl,
+    isPartOf: { "@id": `${origin}/#website` },
+    mainEntity: {
+      "@type": "ItemList",
+      numberOfItems: input.items.length,
+      itemListElement: input.items.map((item, idx) => ({
+        "@type": "ListItem",
+        position: idx + 1,
+        name: item.title,
+        url: `${origin}/projects/${encodeURIComponent(item.slug)}`,
+      })),
+    },
+  };
+}
+
+/**
  * Escapes characters that could break out of a `<script type="application/ld+json">` tag.
  */
 export function serializeJsonLd(data: Record<string, unknown>): string {

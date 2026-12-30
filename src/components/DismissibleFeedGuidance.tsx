@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState } from "react";
 import { HelpCircle, X } from "lucide-react";
 
@@ -7,12 +8,14 @@ interface DismissibleFeedGuidanceProps {
   appName: string;
   initialDismissed: boolean;
   canPersist: boolean;
+  renderPrimaryHeading?: boolean;
 }
 
 export function DismissibleFeedGuidance({
   appName,
   initialDismissed,
   canPersist,
+  renderPrimaryHeading = false,
 }: DismissibleFeedGuidanceProps) {
   const [dismissed, setDismissed] = useState(initialDismissed);
   const [saving, setSaving] = useState(false);
@@ -75,6 +78,7 @@ export function DismissibleFeedGuidance({
 
       {dismissed ? (
         <div className="flex items-center justify-between gap-2">
+          {renderPrimaryHeading && <h1 className="sr-only">{appName} Feed</h1>}
           <span className="community-rail-kicker">{appName} Feed</span>
           <button
             ref={showButtonRef}
@@ -95,14 +99,24 @@ export function DismissibleFeedGuidance({
         >
           <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="community-rail-kicker">{appName} Feed</div>
-              <h2
-                ref={headingRef}
-                tabIndex={-1}
-                className="focus:outline-none"
-              >
-                Requirements Index
-              </h2>
+              <div className="community-rail-kicker">{appName} · Requirements Index</div>
+              {renderPrimaryHeading ? (
+                <h1
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="focus:outline-none"
+                >
+                  What do you wish existed?
+                </h1>
+              ) : (
+                <h2
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="focus:outline-none"
+                >
+                  What do you wish existed?
+                </h2>
+              )}
             </div>
             <button
               type="button"
@@ -116,9 +130,20 @@ export function DismissibleFeedGuidance({
             </button>
           </div>
           <p>
-            Equal 1-account = 1-vote ranking lifts shared needs to builders. Post public or private specs, star
-            items to watch, or propose solutions directly.
+            Describe a software need as clear requirements, vote on what should be built, and compare working
+            solutions—or discover something worth building.
           </p>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-[11px] font-medium text-sky-300">
+            <Link href="/post-an-idea" className="hover:underline">
+              Post an idea →
+            </Link>
+            <Link href="/ai-coding-specs" className="hover:underline">
+              AI coding specs →
+            </Link>
+            <Link href="/spec-builder" className="hover:underline">
+              Free spec builder →
+            </Link>
+          </div>
         </section>
       )}
     </div>

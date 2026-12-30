@@ -23,6 +23,7 @@ import { buildFeedHref, buildSavedFilterHref, parseFeedQuery, type FeedSearchPar
 import { DEFAULT_FEED_PAGE_SIZE, paginateFeedItems, publicFeedWhere, selectFeedIds } from "@/lib/feed-selection";
 import { displayAuthorSelect, featuredWhere, publicAuthor } from "@/lib/member-display";
 import { hasActiveFundedBounty, rankPublicFeed, type FeedSort } from "@/lib/ranking";
+import { buildSiteGraphJsonLd, serializeJsonLd } from "@/lib/json-ld";
 import { site } from "@/lib/site";
 import { formatRelativeTime } from "@/lib/time-format";
 import { sanitizeReturnPath } from "@/lib/validation";
@@ -227,18 +228,21 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
     !config.requireAuthToBrowse &&
     (!config.restrictedBeta || config.selfEnrollBeta) &&
     /^https?:\/\//.test(baseUrl)
-      ? JSON.stringify({
-          "@context": "https://schema.org",
-          "@type": "WebSite",
-          name: config.appName,
-          url: baseUrl,
-          description: site.description,
-          potentialAction: {
-            "@type": "SearchAction",
-            target: `${baseUrl}/explore?q={search_term_string}`,
-            "query-input": "required name=search_term_string",
-          },
-        }).replace(/</g, "\\u003c")
+      ? serializeJsonLd(
+          buildSiteGraphJsonLd({
+            appUrl: baseUrl,
+            appName: config.appName,
+            description: site.description,
+            featureList: [
+              "Structured Must-Have and Nice-to-Have software requirements",
+              "Community voting and public spec discovery",
+              "1-click AI coding agent Markdown and portable JSON spec export",
+              "Requirement-by-requirement solution coverage matrix",
+              "Safe --dry-run local/CI acceptance harness export",
+              "Private invite-only project specifications",
+            ],
+          }),
+        )
       : null;
 
   return (
@@ -249,7 +253,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
           dangerouslySetInnerHTML={{ __html: websiteJsonLd }}
         />
       )}
-      <h1 className="sr-only">{config.appName} Feed</h1>
+      {basePath !== "/" && <h1 className="sr-only">{config.appName} Feed</h1>}
 
       <div className="feed-tools flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#111725] p-3">
         <div className="feed-sorts-bar flex flex-wrap items-center gap-2">
@@ -386,6 +390,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             appName={config.appName}
             initialDismissed={Boolean(user?.feedInstructionsDismissedAt)}
             canPersist={Boolean(user)}
+            renderPrimaryHeading={basePath === "/"}
           />
           {userSavedFilters.length > 0 && (
             <nav className="saved-views flex flex-wrap items-center gap-1.5 border-t border-slate-800/70 pt-2 text-[11px]" aria-label="Saved Pro filters">
@@ -478,8 +483,8 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                 </h2>
                 <p className="text-sm leading-relaxed text-slate-400">
                   No public requirements have been posted yet. Define what should be built with itemized
-                  Must-Have and Nice-to-Have criteria, let members prioritize shared needs with equal
-                  1-account = 1-vote ranking, and evaluate deliverables side by side.
+                  Must-Have and Nice-to-Have criteria, let members vote on shared needs, and evaluate deliverables
+                  side by side.
                 </p>
               </div>
               <div className="grid gap-3 text-left text-xs sm:grid-cols-3">
@@ -492,7 +497,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                 <div className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
                   <div className="font-semibold text-slate-100">2. Prioritize together</div>
                   <p className="mt-1 text-slate-400">
-                    Every verified member gets one equal vote per public project so builders spot real demand.
+                    Members upvote public projects so builders can spot real shared demand.
                   </p>
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
