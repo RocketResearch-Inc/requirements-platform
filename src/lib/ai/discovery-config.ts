@@ -1,0 +1,183 @@
+/**
+ * Provider-agnostic, deploy-configurable, strictly opt-in configuration for
+ * external existing-solution discovery (`gemini-grounding` | `tavily` | `brave`
+ * | `serper` | `mock`).
+ *
+ * Defaults completely OFF unless `AI_DISCOVERY_ENABLED=true`.
+ * When enabled with `AI_DISCOVERY_PROVIDER=gemini-grounding` (or omitted while
+ * `AI_SPEC_PROVIDER=gemini`), reuses the configured Gemini API key with zero
+ * additional subprocessor or key required.
+ */
+
+import {
+  loadAiAssistConfig,
+  processorName,
+  type AiAssistConfig,
+} from "./config.ts";
+
+export type AiDiscoveryProvider =
+  | "gemini-grounding"
+  | "tavily"
+  | "brave"
+  | "serper"
+  | "mock";
+
+export interface AiDiscoveryConfig {
+  enabled: boolean;
+  provider: AiDiscoveryProvider | null;
+  apiKey: string | null;
+  model: string;
+  requirePro: boolean;
+  allowPrivateProjects: boolean;
+  monthlyLimit: number;
+  dailyAttempts: number;
+  timeoutMs: number;
+  transientOnly: boolean;
+}
+
+const VALID_DISCOVERY_PROVIDERS = new Set<AiDiscoveryProvider>([
+  "gemini-grounding",
+  "tavily",
+  "brave",
+  "serper",
+  "mock",
+]);
+
+function parseOptInBoolean(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const n = raw.trim().toLowerCase();
+  return n === "true" || n === "1" || n === "yes";
+}
+
+function firstNonEmpty(...values: Array<string | undefined>): string | null {
+  for (const val of values) {
+    const trimmed = val?.trim();
+    if (trimmed) return trimmed;
+  }
+  return null;
+}
+
+function parseMonthlyQuota(raw: string | undefined, defaultLimit: number): number {
+  if (!raw?.trim()) return defaultLimit;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return defaultLimit;
+  return Math.max(1, Math.min(60, parsed));
+}
+
+function attemptCap(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  return /^(?:[1-9]|[1-5]\d|60)$/.test(raw.trim()) ? Number(raw) : 0;
+}
+
+function parseProvider(raw: string | undefined): AiDiscoveryProvider | null {
+  const normalized = raw?.trim().toLowerCase() as AiDiscoveryProvider | undefined;
+  if (!normalized || !VALID_DISCOVERY_PROVIDERS.has(normalized)) return null;
+  return normalized;
+}
+
+export function loadAiDiscoveryConfig(
+  env: Record<string, string | undefined> = process.env,
+  options?: { allowReadOnlyPreview?: boolean; aiConfig?: AiAssistConfig },
+): AiDiscoveryConfig {
+  const isProd = env.NODE_ENV === "production";
+  const allowReadOnlyPreview =
+    options?.allowReadOnlyPreview ?? parseOptInBoolean(env.ALLOW_READ_ONLY_PREVIEW);
+  const aiConfig =
+    options?.aiConfig ?? loadAiAssistConfig(env, { allowReadOnlyPreview });
+
+  const requested = !allowReadOnlyPreview && parseOptInBoolean(env.AI_DISCOVERY_ENABLED);
+  const explicitProvider = env.AI_DISCOVERY_PROVIDER;
+  // If AI_DISCOVERY_PROVIDER is omitted and Gemini spec assist is configured, default to gemini-grounding.
+  const provider: AiDiscoveryProvider | null =
+    explicitProvider !== undefined
+      ? parseProvider(explicitProvider)
+      : requested && (aiConfig.specProvider === "gemini" || firstNonEmpty(env.GEMINI_API_KEY))
+        ? "gemini-grounding"
+        : null;
+
+  let apiKey: string | null = null;
+  if (provider === "gemini-grounding") {
+    apiKey = firstNonEmpty(
+      env.AI_DISCOVERY_API_KEY,
+      aiConfig.specProvider === "gemini" ? (aiConfig.specApiKey ?? undefined) : undefined,
+      env.GEMINI_API_KEY,
+    );
+  } else if (provider === "tavily") {
+    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.TAVILY_API_KEY);
+  } else if (provider === "brave") {
+    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.BRAVE_SEARCH_API_KEY);
+  } else if (provider === "serper") {
+    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.SERPER_API_KEY);
+  }
+
+  const needsSpecSynthesizer =
+    provider === "tavily" || provider === "brave" || provider === "serper";
+  const specSynthReady = Boolean(
+    aiConfig.specProvider &&
+      (aiConfig.specProvider === "mock" ? !isProd : Boolean(aiConfig.specApiKey)),
+  );
+
+  const credentialsReady =
+    provider === "mock"
+      ? !isProd
+      : provider === "gemini-grounding"
+        ? Boolean(apiKey)
+        : needsSpecSynthesizer
+          ? Boolean(apiKey && specSynthReady)
+          : false;
+
+  const dailyAttempts = attemptCap(env.AI_DISCOVERY_DAILY_ATTEMPTS, 12);
+  const monthlyLimit = parseMonthlyQuota(env.AI_DISCOVERY_MONTHLY_LIMIT, 8);
+  const model =
+    firstNonEmpty(env.AI_DISCOVERY_MODEL) ??
+    (provider === "gemini-grounding"
+      ? (aiConfig.specProvider === "gemini" && aiConfig.specModel
+          ? aiConfig.specModel
+          : "gemini-3.5-flash-lite")
+      : aiConfig.specModel || "mock-discovery-v1");
+
+  const allowPrivateProjects =
+    !allowReadOnlyPreview &&
+    aiConfig.allowPrivateProjects &&
+    parseOptInBoolean(env.AI_DISCOVERY_ALLOW_PRIVATE_PROJECTS);
+
+  return {
+    enabled: requested && credentialsReady && dailyAttempts > 0,
+    provider,
+    apiKey,
+    model,
+    requirePro: aiConfig.requirePro,
+    allowPrivateProjects,
+    monthlyLimit,
+    dailyAttempts,
+    timeoutMs: aiConfig.timeoutMs,
+    // Brave self-serve terms prohibit long-term DB caching of raw search results.
+    transientOnly: provider === "brave",
+  };
+}
+
+export function discoveryProcessorName(
+  provider: AiDiscoveryProvider | null,
+  aiConfig?: Pick<AiAssistConfig, "specProvider">,
+): string {
+  switch (provider) {
+    case "gemini-grounding":
+      return "Google Gemini Developer API (with Google Search grounding)";
+    case "tavily":
+      return aiConfig?.specProvider
+        ? `Tavily Search and ${processorName(aiConfig.specProvider)}`
+        : "Tavily Search";
+    case "brave":
+      return aiConfig?.specProvider
+        ? `Brave Search API and ${processorName(aiConfig.specProvider)}`
+        : "Brave Search API";
+    case "serper":
+      return aiConfig?.specProvider
+        ? `Serper and ${processorName(aiConfig.specProvider)}`
+        : "Serper";
+    case "mock":
+      return "the local discovery simulator";
+    default:
+      return "the configured search discovery service";
+  }
+}

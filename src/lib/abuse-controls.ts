@@ -230,6 +230,7 @@ export type WriteRateLimitBucket =
   | "project-vote"
   | "project-comment"
   | "project-claim"
+  | "project-alternative"
   | "solution-submit"
   | "solution-revise"
   | "solution-evaluate"
@@ -258,7 +259,10 @@ export type WriteRateLimitBucket =
   | "ai-spec-monthly"
   | "ai-pixel-art-monthly"
   | "ai-spec-daily"
-  | "ai-art-daily";
+  | "ai-art-daily"
+  | "ai-discovery"
+  | "ai-discovery-daily"
+  | "ai-discovery-monthly";
 
 export const ABUSE_REPORT_REASONS = [
   "SPAM",

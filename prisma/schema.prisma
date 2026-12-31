@@ -176,6 +176,7 @@ model User {
   solutionNotes   SolutionComment[]
   projectComments ProjectComment[]
   builderClaims   ProjectBuilderClaim[]
+  projectAlternatives ProjectAlternative[]
   payouts         Payout[]          @relation("PayoutRecipient")
   servicePledges  ServicePledge[]   @relation("PledgeDonor")
   uploadedImages  ProjectImage[]    @relation("ImageUploader")
@@ -277,6 +278,7 @@ model Project {
   images           ProjectImage[]
   projectComments  ProjectComment[]
   builderClaims    ProjectBuilderClaim[]
+  alternatives     ProjectAlternative[]
   abuseReports     AbuseReport[]
 
   @@index([visibility, status, createdAt])
@@ -338,6 +340,27 @@ model ProjectBuilderClaim {
 
   @@id([userId, projectId])
   @@index([projectId, updatedAt])
+}
+
+model ProjectAlternative {
+  id              String   @id @default(cuid())
+  projectId       String
+  authorId        String
+  name            String
+  nameNormalized  String
+  url             String?
+  pricing         String?
+  summary         String?  @db.Text
+  assessmentsJson String   @default("[]") @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, nameNormalized])
+  @@index([projectId, updatedAt])
+  @@index([authorId])
 }
 
 model PendingInviteRecipient {

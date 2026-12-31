@@ -10,7 +10,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
       SELECT 1 FROM unnest(ARRAY[
         'User', 'Account', 'Session', 'VerificationToken', 'Subscription', 'Project',
         'RequirementItem', 'ProjectVote', 'ProjectInvite', 'PendingProjectInvite', 'PendingInviteRecipient', 'Solution', 'SolutionRequirementResponse',
-        'SolutionComment', 'ProjectComment', 'ProjectBuilderClaim', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
+        'SolutionComment', 'ProjectComment', 'ProjectBuilderClaim', 'ProjectAlternative', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
         'StripeWebhookEvent', 'AbuseReport', 'ModerationAuditLog', 'SavedFilter', 'WriteRateLimitCounter',
         'BetaRemoval', 'BetaEnrollment', 'BetaRemovalDeletionDue', 'ModerationNotice'
       ]) AS required(name)
@@ -58,6 +58,10 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     AND has_table_privilege('"ProjectBuilderClaim"', 'INSERT')
     AND has_table_privilege('"ProjectBuilderClaim"', 'UPDATE')
     AND has_table_privilege('"ProjectBuilderClaim"', 'DELETE')
+    AND has_table_privilege('"ProjectAlternative"', 'SELECT')
+    AND has_table_privilege('"ProjectAlternative"', 'INSERT')
+    AND has_table_privilege('"ProjectAlternative"', 'UPDATE')
+    AND has_table_privilege('"ProjectAlternative"', 'DELETE')
     AND has_column_privilege('"PendingInviteRecipient"', 'userId', 'UPDATE')
     AND has_table_privilege('"PendingProjectInvite"', 'DELETE')
     AND has_any_column_privilege('"PendingProjectInvite"', 'UPDATE')

@@ -39,6 +39,11 @@ interface SpecBuilderWorkbenchProps {
   draftStorageEnabled: boolean;
   initialMode?: "guide" | "direct";
   initialPresetId?: string | null;
+  aiInterviewEnabled?: boolean;
+  aiDiscoveryEnabled?: boolean;
+  aiSpecProcessor?: string;
+  aiDiscoveryProcessor?: string;
+  isProActive?: boolean;
 }
 
 const EMPTY_DRAFT: SpecBuilderDraft = {
@@ -63,6 +68,11 @@ export function SpecBuilderWorkbench({
   draftStorageEnabled,
   initialMode = "direct",
   initialPresetId = null,
+  aiInterviewEnabled = false,
+  aiDiscoveryEnabled = false,
+  aiSpecProcessor,
+  aiDiscoveryProcessor,
+  isProActive = false,
 }: SpecBuilderWorkbenchProps) {
   const router = useRouter();
   const [mode, setMode] = useState<"guide" | "direct">(initialMode);
@@ -287,6 +297,9 @@ export function SpecBuilderWorkbench({
                 onChange={handleInterviewChange}
                 onSwitchToDirectEditor={() => setMode("direct")}
                 onJumpToSolutionsCheck={scrollToSolutionsCheck}
+                aiInterviewEnabled={aiInterviewEnabled}
+                aiSpecProcessor={aiSpecProcessor}
+                isProActive={isProActive}
               />
 
               {interviewSynthesis.suggestedAdditions.length > 0 && (
@@ -672,6 +685,9 @@ export function SpecBuilderWorkbench({
         onChangeCandidates={setCandidates}
         seededToolNames={interviewSynthesis.seededToolNames}
         onFocusUnmetGaps={handleFocusUnmetGaps}
+        aiDiscoveryEnabled={aiDiscoveryEnabled}
+        aiDiscoveryProcessor={aiDiscoveryProcessor}
+        isProActive={isProActive}
       />
     </div>
   );

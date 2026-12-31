@@ -1,0 +1,142 @@
+import { NextResponse } from "next/server";
+import { loadAiAssistConfig } from "@/lib/ai/config";
+import { loadAiDiscoveryConfig } from "@/lib/ai/discovery-config";
+import { discoverExternalAlternativeSolutions } from "@/lib/ai/discovery-service";
+import { canAccessAiPilot } from "@/lib/ai/pilot";
+import { getCurrentEntitlementUser } from "@/lib/auth";
+import { getConfig } from "@/lib/config";
+import { validateSameOriginMutation } from "@/lib/csrf-origin";
+import { readBoundedJsonBody } from "@/lib/request-body";
+import { enforcePerUserMonthlyQuota, enforceWriteRateLimit } from "@/lib/write-rate-limit";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store, max-age=0",
+  "X-Robots-Tag": "noindex, nofollow, noarchive",
+  Vary: "Cookie",
+};
+
+export async function POST(request: Request) {
+  const originCheck = validateSameOriginMutation(request);
+  if (!originCheck.allowed) {
+    return NextResponse.json(
+      { error: originCheck.reason },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const config = getConfig();
+  if (config.allowReadOnlyPreview) {
+    return NextResponse.json(
+      { error: "External solution discovery is unavailable in read-only preview mode." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+  if (!config.aiDiscoveryEnabled) {
+    return NextResponse.json(
+      { error: "External solution discovery is disabled." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const user = await getCurrentEntitlementUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to run external solution discovery." },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
+  }
+  if (!canAccessAiPilot(user)) {
+    return NextResponse.json(
+      { error: "External solution discovery is unavailable for this account." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const rateLimited = await enforceWriteRateLimit({
+    bucket: "ai-discovery",
+    request,
+    userId: user.id,
+    trustedProxyMode: config.trustedProxyMode,
+  });
+  if (rateLimited) return rateLimited;
+
+  const parsed = await readBoundedJsonBody(request, { maxBytes: 24 * 1024 });
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: parsed.error },
+      { status: parsed.status, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const aiConfig = loadAiAssistConfig(process.env, {
+    allowReadOnlyPreview: config.allowReadOnlyPreview,
+  });
+  const discoveryConfig = loadAiDiscoveryConfig(process.env, {
+    allowReadOnlyPreview: config.allowReadOnlyPreview,
+    aiConfig,
+  });
+
+  const outcome = await discoverExternalAlternativeSolutions({
+    user,
+    rawBody: parsed.value,
+    config,
+    aiConfig,
+    discoveryConfig,
+    consumeQuota: async () => {
+      const monthly = await enforcePerUserMonthlyQuota({
+        bucket: "ai-discovery-monthly",
+        userId: user.id,
+        maxRequests: discoveryConfig.monthlyLimit,
+        dailyAttempts: discoveryConfig.dailyAttempts,
+        featureLabel: "External Solution Discovery",
+      });
+      if (!monthly.ok) {
+        const body = (await monthly.response.json().catch(() => ({}))) as {
+          error?: string;
+          quota?: { remaining: number; limit: number; windowDays: number; resetAt?: string };
+        };
+        return {
+          ok: false,
+          statusCode: monthly.response.status === 503 ? 503 : 429,
+          error:
+            body.error ??
+            `Monthly External Solution Discovery allowance reached (${discoveryConfig.monthlyLimit} per 30 days).`,
+          quota: body.quota,
+        };
+      }
+      return {
+        ok: true,
+        release: monthly.release,
+        quota: {
+          remaining: monthly.remaining,
+          limit: monthly.limit,
+          windowDays: 30,
+          resetAt: new Date(monthly.resetAtMs).toISOString(),
+        },
+      };
+    },
+  });
+
+  if (!outcome.ok) {
+    return NextResponse.json(
+      {
+        error: outcome.error,
+        ...(outcome.upgradeRequired ? { upgradeRequired: true } : {}),
+        ...(outcome.quota ? { quota: outcome.quota } : {}),
+      },
+      { status: outcome.statusCode, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  return NextResponse.json(
+    {
+      candidates: outcome.candidates,
+      groundingUrls: outcome.groundingUrls,
+      provider: outcome.provider,
+      processorLabel: outcome.processorLabel,
+      transientOnly: outcome.transientOnly,
+      ...(outcome.quota ? { quota: outcome.quota } : {}),
+    },
+    { status: 200, headers: NO_STORE_HEADERS },
+  );
+}

@@ -25,11 +25,13 @@ import { resolveEffectivePledgeStatus } from "@/lib/service-pledges-service";
 import { filterVisibleSolutionsForViewer } from "@/lib/solutions-service";
 import { AcceptanceHarnessPanel } from "@/components/AcceptanceHarnessPanel";
 import { BuildingNowPanel } from "@/components/BuildingNowPanel";
+import { ProjectAlternativesPanel } from "@/components/ProjectAlternativesPanel";
 import { PrivateInviteManager } from "@/components/PrivateInviteManager";
 import { CopySpecButton } from "@/components/CopySpecButton";
 import { ProjectDiscussionPanel } from "@/components/ProjectDiscussionPanel";
 import { ProjectImagesManager } from "@/components/ProjectImagesManager";
 import { buildPortableSpecDocument, formatProjectSpecMarkdown } from "@/lib/spec-markdown";
+import { serializeProjectAlternative } from "@/lib/project-alternatives-service";
 import { buildReadmeBadgeMarkdown, resolveProjectBadgeContent } from "@/lib/readme-badge";
 import { ReportButton } from "@/components/ReportButton";
 import { ServicePledgesPanel } from "@/components/ServicePledgesPanel";
@@ -198,6 +200,13 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         take: 25,
         include: {
           user: { select: displayAuthorSelect },
+        },
+      },
+      alternatives: {
+        orderBy: { updatedAt: "desc" },
+        take: 12,
+        include: {
+          author: { select: { username: true, name: true } },
         },
       },
       votes: user
@@ -428,6 +437,13 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     config.aiPixelArtEnabled &&
     canAccessAiPilot(user) &&
     (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
+  const showAiDiscovery =
+    config.aiDiscoveryEnabled &&
+    canAccessAiPilot(user) &&
+    (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
+  const visibleAlternatives = (project?.alternatives ?? []).map((alt) =>
+    serializeProjectAlternative(alt),
+  );
   const appOrigin = config.appUrl.replace(/\/+$/, "");
   const publicSocialImageUrl = projectSocialImageUrl(appOrigin, record);
   const acceptedSolutionAuthor = acceptedSolution
@@ -856,6 +872,29 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
         currentUserId={user?.id ?? null}
         isAuthenticated={Boolean(user)}
         pledges={visiblePledges}
+      />
+
+      <ProjectAlternativesPanel
+        slug={record.slug}
+        inviteToken={inviteToken}
+        projectTitle={record.title}
+        projectDescription={record.description}
+        projectDeliverable={record.deliverable}
+        projectTags={record.tags}
+        projectVisibility={record.visibility}
+        requirements={record.requirements.map((r) => ({
+          title: r.title,
+          priority: r.priority,
+        }))}
+        initialAlternatives={visibleAlternatives}
+        currentUserId={user?.id ?? null}
+        currentUserRole={user?.role ?? null}
+        isRequester={isRequester}
+        readOnly={readOnly}
+        aiDiscoveryEnabled={showAiDiscovery}
+        aiDiscoveryProcessor={config.aiDiscoveryProcessor}
+        aiDiscoveryAllowPrivateProjects={config.aiDiscoveryAllowPrivateProjects}
+        isProActive={isProMemberActive(user)}
       />
 
       <SolutionsPanel

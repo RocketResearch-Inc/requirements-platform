@@ -7,6 +7,7 @@ import { isBetaTermsApproved } from "./beta-terms.ts";
 
 import { parseTrustedProxyMode, type TrustedProxyMode } from "./abuse-controls.ts";
 import { avatarContextPolicy, loadAiAssistConfig, processorName } from "./ai/config.ts";
+import { discoveryProcessorName, loadAiDiscoveryConfig } from "./ai/discovery-config.ts";
 
 export type PlatformMode = "hosted" | "self-hosted";
 export type BillingMode = "disabled" | "mock" | "stripe";
@@ -71,6 +72,16 @@ export interface PlatformConfig {
   aiSpecMonthlyLimit: number;
   /** Rolling 30-day per-user cap on AI 8-bit pixel-art generations (1-60, default 2). */
   aiPixelArtMonthlyLimit: number;
+  /** Opt-in deploy-configurable external existing-solution discovery (defaults to false). */
+  aiDiscoveryEnabled: boolean;
+  /** Human-readable processor label for external discovery disclosures. */
+  aiDiscoveryProcessor?: string;
+  /** Whether external discovery is allowed on PRIVATE projects (defaults to false). */
+  aiDiscoveryAllowPrivateProjects: boolean;
+  /** Rolling 30-day per-user cap on external solution discovery scans (1-60, default 8). */
+  aiDiscoveryMonthlyLimit: number;
+  /** True when the configured search backend prohibits long-term DB caching (e.g. Brave self-serve). */
+  aiDiscoveryTransientOnly: boolean;
   /** Optional deploy-configured external spec alignment companion (e.g. Intention Ally). */
   specAlignmentTool: { name: string; url: string } | null;
 }
@@ -582,6 +593,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const trustedProxyMode = parseTrustedProxyMode(env.TRUSTED_PROXY_MODE);
   const aiAssist = loadAiAssistConfig(env, { allowReadOnlyPreview });
+  const aiDiscovery = loadAiDiscoveryConfig(env, { allowReadOnlyPreview, aiConfig: aiAssist });
 
   const isRenderRuntime = Boolean(env.RENDER?.trim() || env.RENDER_SERVICE_ID?.trim());
   const allowRenderPreviewFallback = allowReadOnlyPreview && isRenderRuntime;
@@ -644,6 +656,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     aiRequirePro: aiAssist.requirePro,
     aiSpecMonthlyLimit: aiAssist.specMonthlyLimit,
     aiPixelArtMonthlyLimit: aiAssist.pixelArtMonthlyLimit,
+    aiDiscoveryEnabled: aiDiscovery.enabled,
+    aiDiscoveryProcessor: aiDiscovery.enabled
+      ? discoveryProcessorName(aiDiscovery.provider, aiAssist)
+      : undefined,
+    aiDiscoveryAllowPrivateProjects: aiDiscovery.allowPrivateProjects,
+    aiDiscoveryMonthlyLimit: aiDiscovery.monthlyLimit,
+    aiDiscoveryTransientOnly: aiDiscovery.transientOnly,
     specAlignmentTool: parseSpecAlignmentTool(env),
   };
 }

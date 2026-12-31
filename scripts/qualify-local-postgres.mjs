@@ -28,6 +28,7 @@ const requiredMigrations = [
   "20261224120000_image_quarantine",
   "20261228130000_project_comments",
   "20261228215000_builder_claims_and_acceptance_checks",
+  "20261231020000_project_alternatives",
 ];
 
 function launch(binary, args, cwd, onStderr) {

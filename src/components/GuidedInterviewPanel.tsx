@@ -24,6 +24,17 @@ interface GuidedInterviewPanelProps {
   onChange: (next: GuidedInterviewAnswers) => void;
   onSwitchToDirectEditor: () => void;
   onJumpToSolutionsCheck: () => void;
+  aiInterviewEnabled?: boolean;
+  aiSpecProcessor?: string;
+  isProActive?: boolean;
+}
+
+interface AiFollowUpQuestion {
+  id: string;
+  question: string;
+  rationale: string;
+  targetField: "users" | "existing" | "capabilities" | "constraints" | "deliverable";
+  suggestedChips: string[];
 }
 
 const PRICING_CHIPS = [
@@ -38,14 +49,74 @@ export function GuidedInterviewPanel({
   onChange,
   onSwitchToDirectEditor,
   onJumpToSolutionsCheck,
+  aiInterviewEnabled = false,
+  aiSpecProcessor,
+  isProActive = false,
 }: GuidedInterviewPanelProps) {
   const [stepIndex, setStepIndex] = useState(0);
   const [customCap, setCustomCap] = useState("");
   const [customConstraint, setCustomConstraint] = useState("");
   const [customNice, setCustomNice] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiQuestions, setAiQuestions] = useState<AiFollowUpQuestion[]>([]);
 
   const currentStep = INTERVIEW_STEPS[stepIndex] ?? INTERVIEW_STEPS[0];
   const profile = resolveInterviewProfile(answers);
+
+  async function handleRequestAiQuestions() {
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await fetch("/api/ai/interview-questions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          idea: answers.idea,
+          categoryLabel: profile.label,
+          existingTools: answers.existingToolsRaw
+            .split(/[\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          currentRequirements: [
+            ...answers.confirmedCapabilities,
+            ...answers.confirmedConstraints,
+          ],
+          visibility: "PUBLIC",
+        }),
+      });
+      const json = (await res.json()) as {
+        questions?: AiFollowUpQuestion[];
+        error?: string;
+      };
+      if (!res.ok || !json.questions) {
+        setAiError(json.error ?? "Could not generate adaptive follow-up questions.");
+        return;
+      }
+      setAiQuestions(json.questions);
+    } catch {
+      setAiError("Network error while requesting adaptive AI follow-up questions.");
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  function applyAiChip(q: AiFollowUpQuestion, chip: string) {
+    if (q.targetField === "constraints") {
+      toggleStringItem("confirmedConstraints", chip);
+    } else if (q.targetField === "deliverable") {
+      updateField("deliverableFormat", chip);
+    } else if (q.targetField === "users") {
+      updateField("targetUsers", chip);
+    } else if (q.targetField === "existing") {
+      updateField(
+        "existingShortcomings",
+        answers.existingShortcomings ? `${answers.existingShortcomings}\n${chip}` : chip,
+      );
+    } else {
+      toggleStringItem("confirmedCapabilities", chip);
+    }
+  }
 
   function updateField<K extends keyof GuidedInterviewAnswers>(
     key: K,
@@ -193,6 +264,53 @@ export function GuidedInterviewPanel({
               Detected context: <span className="font-semibold text-slate-300">{profile.label}</span> (you can
               change this above at any time).
             </p>
+            {aiInterviewEnabled && (
+              <div className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-400/5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-300">
+                    Optional: ask{" "}
+                    <strong>{aiSpecProcessor ?? "AI"}</strong> for 3–4 idea-specific follow-up questions (1
+                    batched call, uses Pro spec allowance).
+                  </span>
+                  <button
+                    type="button"
+                    disabled={aiLoading || answers.idea.trim().length < 10}
+                    onClick={handleRequestAiQuestions}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-400/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-400/25 disabled:opacity-50"
+                  >
+                    <Sparkles size={11} aria-hidden="true" />
+                    {aiLoading
+                      ? "Generating..."
+                      : isProActive
+                        ? "Tailored AI Follow-Ups"
+                        : "Tailored AI Follow-Ups (Pro)"}
+                  </button>
+                </div>
+                {aiError && <p className="text-[11px] text-rose-300">{aiError}</p>}
+                {aiQuestions.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {aiQuestions.map((q) => (
+                      <div key={q.id} className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0d111a] p-2.5 text-xs">
+                        <div className="font-semibold text-slate-100">{q.question}</div>
+                        <p className="text-[11px] text-slate-400">{q.rationale}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {q.suggestedChips.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => applyAiChip(q, chip)}
+                              className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] text-sky-200 hover:border-sky-400/50"
+                            >
+                              + {chip}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

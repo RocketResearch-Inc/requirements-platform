@@ -2,10 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { SpecBuilderWorkbench } from "@/components/SpecBuilderWorkbench";
+import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { isPublicDiscoveryEnabled } from "@/lib/discovery";
-import { canBrowsePublic } from "@/lib/entitlements";
+import { canBrowsePublic, isProMemberActive } from "@/lib/entitlements";
 import { serializeJsonLd } from "@/lib/json-ld";
 
 export const dynamic = "force-dynamic";
@@ -58,6 +59,11 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
     : resolvedSearch.example;
   const initialMode = rawMode === "guide" ? "guide" : "direct";
   const initialPresetId = typeof rawExample === "string" ? rawExample.trim() : null;
+  const isProActive = isProMemberActive(user);
+  const aiPilotAllowed = Boolean(user) && canAccessAiPilot(user);
+  const showProOrUpgrade = !config.aiRequirePro || isProActive || config.proBillingEnabled || config.billingProvider === "mock";
+  const aiInterviewEnabled = config.aiSpecAssistEnabled && aiPilotAllowed && showProOrUpgrade;
+  const aiDiscoveryEnabled = config.aiDiscoveryEnabled && aiPilotAllowed && showProOrUpgrade;
 
   const origin = config.appUrl.replace(/\/+$/, "");
   const jsonLd =
@@ -105,6 +111,11 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
         draftStorageEnabled={!config.restrictedBeta}
         initialMode={initialMode}
         initialPresetId={initialPresetId}
+        aiInterviewEnabled={aiInterviewEnabled}
+        aiDiscoveryEnabled={aiDiscoveryEnabled}
+        aiSpecProcessor={config.aiSpecProcessor}
+        aiDiscoveryProcessor={config.aiDiscoveryProcessor}
+        isProActive={isProActive}
       />
 
       <section className="grid gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6 text-xs leading-relaxed text-slate-400 md:grid-cols-3">

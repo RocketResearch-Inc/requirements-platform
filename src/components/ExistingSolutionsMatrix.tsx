@@ -12,6 +12,7 @@ import {
   HelpCircle,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -37,6 +38,9 @@ interface ExistingSolutionsMatrixProps {
   onChangeCandidates: (next: AlternativeCandidate[]) => void;
   seededToolNames?: readonly string[];
   onFocusUnmetGaps?: (unmetKeys: string[], topCandidateName: string) => void;
+  aiDiscoveryEnabled?: boolean;
+  aiDiscoveryProcessor?: string;
+  isProActive?: boolean;
 }
 
 const STATUS_BADGE: Record<
@@ -78,6 +82,9 @@ export function ExistingSolutionsMatrix({
   onChangeCandidates,
   seededToolNames = [],
   onFocusUnmetGaps,
+  aiDiscoveryEnabled = false,
+  aiDiscoveryProcessor,
+  isProActive = false,
 }: ExistingSolutionsMatrixProps) {
   const requirements = useMemo(
     () => buildMatrixRequirementRefs(draft.requirements),
@@ -92,6 +99,8 @@ export function ExistingSolutionsMatrix({
   const [searchingInternal, setSearchingInternal] = useState(false);
   const [internalMatches, setInternalMatches] = useState<InternalDiscoveryMatch[] | null>(null);
   const [internalError, setInternalError] = useState<string | null>(null);
+  const [aiDiscovering, setAiDiscovering] = useState(false);
+  const [aiDiscoveryNote, setAiDiscoveryNote] = useState<string | null>(null);
 
   // Manual candidate form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -127,6 +136,55 @@ export function ExistingSolutionsMatrix({
       }),
     [draft.title, draft.description, draft.deliverable, requirements, seededToolNames, candidates],
   );
+
+  async function handleRunAiWebDiscovery() {
+    setAiDiscovering(true);
+    setInternalError(null);
+    setAiDiscoveryNote(null);
+    try {
+      const res = await fetch("/api/ai/discover-solutions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: draft.title,
+          description: draft.description,
+          deliverable: draft.deliverable,
+          tags: draft.tagsText
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+          visibility: "PUBLIC",
+          requirements: draft.requirements,
+          existingCandidateNames: Array.from(
+            new Set([...seededToolNames, ...candidates.map((c) => c.name)]),
+          ),
+        }),
+      });
+      const json = (await res.json()) as {
+        candidates?: AlternativeCandidate[];
+        processorLabel?: string;
+        transientOnly?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.candidates) {
+        setInternalError(json.error ?? "External AI discovery scan could not complete.");
+        return;
+      }
+      const existingNames = new Set(candidates.map((c) => c.name.toLowerCase()));
+      const merged = [
+        ...candidates,
+        ...json.candidates.filter((c) => !existingNames.has(c.name.toLowerCase())),
+      ];
+      onChangeCandidates(merged);
+      setAiDiscoveryNote(
+        `Added ${json.candidates.length} documented candidate${json.candidates.length === 1 ? "" : "s"} via ${json.processorLabel ?? aiDiscoveryProcessor ?? "configured AI search"}. Click any cell to verify evidence or mark Requester-confirmed.`,
+      );
+    } catch {
+      setInternalError("Network error while running external AI discovery.");
+    } finally {
+      setAiDiscovering(false);
+    }
+  }
 
   async function handleSearchInternal() {
     setSearchingInternal(true);
@@ -300,6 +358,26 @@ export function ExistingSolutionsMatrix({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {aiDiscoveryEnabled && (
+            <button
+              type="button"
+              disabled={aiDiscovering || requirements.length === 0}
+              onClick={handleRunAiWebDiscovery}
+              title={
+                aiDiscoveryProcessor
+                  ? `Sends draft title, context, and requirements to ${aiDiscoveryProcessor}`
+                  : undefined
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-400/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-400/25 disabled:opacity-50"
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              {aiDiscovering
+                ? "Searching web..."
+                : isProActive
+                  ? "1-Click AI Web Discovery"
+                  : "1-Click AI Web Discovery (Pro)"}
+            </button>
+          )}
           <button
             type="button"
             disabled={searchingInternal}
@@ -379,6 +457,12 @@ export function ExistingSolutionsMatrix({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {aiDiscoveryNote && (
+        <div role="status" className="rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200">
+          {aiDiscoveryNote}
         </div>
       )}
 

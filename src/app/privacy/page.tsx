@@ -40,10 +40,11 @@ export default function PrivacyPolicyPage() {
         {deviceEnabled(config) && <p>For passwordless sign-in, we email an approval link. We use a temporary browser cookie and a one-time request record to sign in the requesting tab. Requests expire after ten minutes and expired records are cleared on subsequent requests.</p>}
       </header>
 
-      {(config.aiSpecAssistEnabled || config.aiPixelArtEnabled) && (
+      {(config.aiSpecAssistEnabled || config.aiPixelArtEnabled || config.aiDiscoveryEnabled) && (
         <section className="space-y-2">
           <h2 className="text-lg font-semibold">Optional AI generation</h2>
-          {config.aiSpecAssistEnabled && <p>Expanding a draft sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {config.aiSpecProcessor}.</p>}
+          {config.aiSpecAssistEnabled && <p>Expanding a draft or requesting tailored interview follow-up questions sends your prompt, title, context, deliverable, tags and checklist titles and priorities to {config.aiSpecProcessor}.</p>}
+          {config.aiDiscoveryEnabled && <p>Running optional external solution discovery sends your specification title, problem context, deliverable, tags and requirement titles to {config.aiDiscoveryProcessor}. {config.aiDiscoveryAllowPrivateProjects ? "This may also run on private drafts when you request it." : "External solution discovery is blocked for private specifications."}</p>}
           {config.aiPixelArtEnabled && <p>Generating project art sends your title, up to 600 context characters and style hint to {config.aiArtProcessor}.</p>}
           {config.aiAvatarEnabled && <p>Generating an AI avatar sends your idea and selected palette to {config.aiAvatarProcessor ?? config.aiArtProcessor}. {config.aiAvatarContextPolicy && "You can choose to include a non-personal username, display name or bio. Review the editable text and remove any personal, sensitive or confidential details. Only the preview text you explicitly approve is added for that request."} It uses the same allowance as project art. Instant emblems are generated in your browser. Saving a profile stores the chosen avatar with your account and it can appear publicly.</p>}
           <p>These requests happen only when you choose generation, even before publication. {config.aiAllowPrivateProjects

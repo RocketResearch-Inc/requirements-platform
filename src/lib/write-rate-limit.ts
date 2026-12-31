@@ -14,6 +14,7 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "project-vote": { maxRequests: 60, windowMinutes: 10 },
   "project-comment": { maxRequests: 40, windowMinutes: 10 },
   "project-claim": { maxRequests: 30, windowMinutes: 10 },
+  "project-alternative": { maxRequests: 30, windowMinutes: 10 },
   "solution-submit": { maxRequests: 20, windowMinutes: 10 },
   "solution-revise": { maxRequests: 30, windowMinutes: 10 },
   "solution-evaluate": { maxRequests: 30, windowMinutes: 10 },
@@ -43,6 +44,9 @@ const WRITE_LIMITS: Record<WriteRateLimitBucket, { maxRequests: number; windowMi
   "ai-art-daily": { maxRequests: 6, windowMinutes: 1440 },
   "ai-spec-monthly": { maxRequests: 12, windowMinutes: 60 * 24 * 30 },
   "ai-pixel-art-monthly": { maxRequests: 2, windowMinutes: 60 * 24 * 30 },
+  "ai-discovery": { maxRequests: 10, windowMinutes: 60 },
+  "ai-discovery-daily": { maxRequests: 12, windowMinutes: 1440 },
+  "ai-discovery-monthly": { maxRequests: 8, windowMinutes: 60 * 24 * 30 },
 };
 const localLimiters = new Map<WriteRateLimitBucket, SlidingWindowRateLimiter>();
 const customQuotaLimiters = new Map<string, SlidingWindowRateLimiter>();
@@ -118,7 +122,7 @@ export type MonthlyQuotaOutcome =
  */
 export async function enforcePerUserMonthlyQuota(
   params: {
-    bucket: "ai-spec-monthly" | "ai-pixel-art-monthly";
+    bucket: "ai-spec-monthly" | "ai-pixel-art-monthly" | "ai-discovery-monthly";
     userId: string;
     maxRequests: number;
     featureLabel: string;
@@ -180,7 +184,12 @@ export async function enforcePerUserMonthlyQuota(
 
   // The deployment cap counts all dispatched attempts, even when the provider
   // fails. Charge it only after admission to the member's rolling allowance.
-  const daily = bucket === "ai-spec-monthly" ? "ai-spec-daily" : "ai-art-daily";
+  const daily =
+    bucket === "ai-spec-monthly"
+      ? "ai-spec-daily"
+      : bucket === "ai-discovery-monthly"
+        ? "ai-discovery-daily"
+        : "ai-art-daily";
   const maxRequests = params.dailyAttempts ?? WRITE_LIMITS[daily].maxRequests;
   const day = 86_400_000;
   try {

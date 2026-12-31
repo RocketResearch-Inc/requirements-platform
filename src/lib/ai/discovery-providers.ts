@@ -1,0 +1,603 @@
+/**
+ * Provider-agnostic HTTP adapters for:
+ * 1. Batched Adaptive AI Interview Follow-Up Questions (1 call returning 3–4
+ *    tailored questions + clickable chips on any configured AI_SPEC_PROVIDER).
+ * 2. External Existing-Solution Discovery supporting:
+ *    - `gemini-grounding` (Google Gemini Developer API with Google Search grounding)
+ *    - `tavily` (Tavily Search API + AI_SPEC_PROVIDER synthesis)
+ *    - `brave` (Brave Search API + AI_SPEC_PROVIDER synthesis; transientOnly)
+ *    - `serper` (Serper Google SERP API + AI_SPEC_PROVIDER synthesis)
+ *    - `mock` (offline deterministic simulator for local dev & tests)
+ *
+ * Uses native Node 22 fetch() with bounded responses and strict timeouts.
+ */
+
+import {
+  ALTERNATIVES_SCHEMA_VERSION,
+  parseAlternativesImportJson,
+  sanitizeExternalHttpsUrl,
+  type AlternativeCandidate,
+  type MatrixRequirementRef,
+} from "../existing-solutions.ts";
+import { readBoundedJsonBody } from "../request-body.ts";
+import type { AiAssistConfig } from "./config.ts";
+import type { AiDiscoveryConfig } from "./discovery-config.ts";
+import { extractJsonObjectFromText } from "./providers.ts";
+
+export interface AdaptiveInterviewQuestion {
+  id: string;
+  question: string;
+  rationale: string;
+  targetField: "users" | "existing" | "capabilities" | "constraints" | "deliverable";
+  suggestedChips: string[];
+}
+
+export interface AdaptiveInterviewInput {
+  idea: string;
+  categoryLabel?: string;
+  existingTools?: string[];
+  currentRequirements?: string[];
+}
+
+export interface ExternalDiscoveryInput {
+  title: string;
+  description: string;
+  deliverable: string;
+  tags: string[];
+  requirements: MatrixRequirementRef[];
+  existingCandidateNames?: string[];
+}
+
+export interface SearchSnippet {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface DiscoveryProviderAdapter {
+  generateInterviewQuestions(
+    input: AdaptiveInterviewInput,
+    aiConfig: AiAssistConfig,
+  ): Promise<AdaptiveInterviewQuestion[]>;
+  discoverExternalSolutions(
+    input: ExternalDiscoveryInput,
+    discoveryConfig: AiDiscoveryConfig,
+    aiConfig: AiAssistConfig,
+  ): Promise<{ candidates: AlternativeCandidate[]; groundingUrls: string[] }>;
+}
+
+const INTERVIEW_SYSTEM_PROMPT = [
+  "You are a concise product architect conducting a structured requirements interview.",
+  "Given a user's initial software idea, return ONLY valid JSON (no markdown fences, no commentary) with 3 to 4 sharp, non-overlapping clarifying questions that uncover hidden constraints, dealbreakers, existing alternatives, or acceptance criteria.",
+  "Exact JSON shape:",
+  "{",
+  '  "questions": [',
+  "    {",
+  '      "id": "q1",',
+  '      "question": "Clear single question (15-160 chars)",',
+  '      "rationale": "Short 1-sentence reason why this matters (10-140 chars)",',
+  '      "targetField": "users" | "existing" | "capabilities" | "constraints" | "deliverable",',
+  '      "suggestedChips": ["2 to 4 concise clickable answer options (5-90 chars each)"]',
+  "    }",
+  "  ]",
+  "}",
+  "Keep questions practical and approachable for both technical and non-technical users. Never ask for private secrets or personal data.",
+].join("\n");
+
+const DISCOVERY_SYSTEM_PROMPT = [
+  "You are an objective software researcher evaluating whether existing software products or open-source tools already satisfy a user's requirements specification.",
+  "Be strictly conservative and honest:",
+  "- Return ONLY valid JSON matching schema \"" + ALTERNATIVES_SCHEMA_VERSION + "\" (no markdown fences, no prose).",
+  "- Identify 2 to 5 real, well-known existing products or open-source projects relevant to the spec.",
+  "- Only mark a requirement MET if official documentation or search evidence clearly confirms it.",
+  "- Mark subjective, unstated, or unverified criteria (such as UX quality, hidden policies, or untested edge cases) as UNKNOWN and explain what still needs hands-on verification in uncertainty.",
+  "- Every url and sourceUrl MUST be a real https:// URL from search results (or null if uncertain). Never fabricate URLs.",
+  "Exact JSON shape:",
+  "{",
+  `  "schemaVersion": "${ALTERNATIVES_SCHEMA_VERSION}",`,
+  '  "candidates": [',
+  "    {",
+  '      "name": "Product Name",',
+  '      "url": "https://example.com",',
+  '      "pricing": "One-time / Open-source / Subscription / Unknown",',
+  '      "summary": "1-sentence factual overview",',
+  '      "assessments": [',
+  "        {",
+  '          "requirementKey": "REQ-1",',
+  '          "status": "MET" | "PARTIAL" | "UNMET" | "UNKNOWN",',
+  '          "evidence": "Brief factual justification grounded in search results",',
+  '          "sourceUrl": "https://example.com/docs",',
+  '          "uncertainty": "What still needs hands-on testing (or null)"',
+  "        }",
+  "      ]",
+  "    }",
+  "  ]",
+  "}",
+].join("\n");
+
+const VALID_TARGET_FIELDS = new Set<AdaptiveInterviewQuestion["targetField"]>([
+  "users",
+  "existing",
+  "capabilities",
+  "constraints",
+  "deliverable",
+]);
+
+export function parseAdaptiveInterviewQuestions(raw: unknown): AdaptiveInterviewQuestion[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid AI response: expected JSON object.");
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.questions) || obj.questions.length === 0) {
+    throw new Error("Invalid AI response: missing questions array.");
+  }
+  const out: AdaptiveInterviewQuestion[] = [];
+  for (const item of obj.questions.slice(0, 4)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const question =
+      typeof rec.question === "string" ? rec.question.replace(/\s+/g, " ").trim().slice(0, 180) : "";
+    if (question.length < 10) continue;
+    const rationale =
+      typeof rec.rationale === "string" ? rec.rationale.replace(/\s+/g, " ").trim().slice(0, 160) : "";
+    const rawTarget = typeof rec.targetField === "string" ? rec.targetField.trim() : "capabilities";
+    const targetField: AdaptiveInterviewQuestion["targetField"] = VALID_TARGET_FIELDS.has(
+      rawTarget as AdaptiveInterviewQuestion["targetField"],
+    )
+      ? (rawTarget as AdaptiveInterviewQuestion["targetField"])
+      : "capabilities";
+    const chips = Array.isArray(rec.suggestedChips)
+      ? rec.suggestedChips
+          .filter((c): c is string => typeof c === "string")
+          .map((c) => c.replace(/\s+/g, " ").trim().slice(0, 100))
+          .filter((c) => c.length >= 3)
+          .slice(0, 4)
+      : [];
+    out.push({
+      id: `ai-q-${out.length + 1}`,
+      question,
+      rationale: rationale || "Clarifying this narrows scope for builders.",
+      targetField,
+      suggestedChips: chips,
+    });
+  }
+  if (out.length === 0) {
+    throw new Error("Invalid AI response: no usable interview questions returned.");
+  }
+  return out;
+}
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const parsed = await readBoundedJsonBody(res, { maxBytes });
+  if (!parsed.ok) {
+    throw new Error(`Invalid JSON payload from upstream provider (${parsed.status}).`);
+  }
+  return JSON.stringify(parsed.value);
+}
+
+/**
+ * Provider-agnostic text-to-JSON completion using the site's configured
+ * `AI_SPEC_PROVIDER` (`gemini`, `openai`, `azure-openai`, `anthropic`,
+ * `openai-compatible`).
+ */
+async function callConfiguredSpecTextModel(
+  systemPrompt: string,
+  userPrompt: string,
+  aiConfig: AiAssistConfig,
+  fetchImpl: typeof fetch,
+): Promise<string> {
+  const provider = aiConfig.specProvider;
+  if (!provider || provider === "mock") {
+    throw new Error("No external text provider configured.");
+  }
+  const signal = AbortSignal.timeout(aiConfig.timeoutMs);
+
+  if (provider === "gemini") {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(aiConfig.specModel)}:generateContent`;
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": aiConfig.specApiKey ?? "",
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: "application/json",
+        },
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    if (!text.trim()) throw new Error("Empty Gemini text response.");
+    return text;
+  }
+
+  if (provider === "anthropic") {
+    const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": aiConfig.specApiKey ?? "",
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: aiConfig.specModel,
+        max_tokens: 1800,
+        temperature: 0.2,
+        system: systemPrompt,
+        messages: [{ role: "user", content: userPrompt }],
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
+    const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const text = data.content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("") ?? "";
+    if (!text.trim()) throw new Error("Empty Anthropic response.");
+    return text;
+  }
+
+  // OpenAI, Azure OpenAI, or OpenAI-compatible gateway
+  const isAzure = provider === "azure-openai";
+  const endpoint = isAzure
+    ? `${aiConfig.specBaseUrl}/openai/deployments/${encodeURIComponent(aiConfig.specModel)}/chat/completions?api-version=${encodeURIComponent(aiConfig.azureApiVersion)}`
+    : `${aiConfig.specBaseUrl ?? "https://api.openai.com/v1"}/chat/completions`;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (isAzure) {
+    headers["api-key"] = aiConfig.specApiKey ?? "";
+  } else {
+    headers.Authorization = `Bearer ${aiConfig.specApiKey ?? ""}`;
+  }
+  const res = await fetchImpl(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      ...(isAzure ? {} : { model: aiConfig.specModel }),
+      temperature: 0.2,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`OpenAI-compatible HTTP ${res.status}`);
+  const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = data.choices?.[0]?.message?.content ?? "";
+  if (!text.trim()) throw new Error("Empty OpenAI-compatible response.");
+  return text;
+}
+
+export function buildSearchQueryFromSpec(input: ExternalDiscoveryInput): string {
+  const parts = [
+    input.title.trim(),
+    input.tags.slice(0, 3).join(" "),
+    "alternatives existing software tools",
+  ].filter(Boolean);
+  return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 220);
+}
+
+async function fetchExternalSnippets(
+  query: string,
+  discoveryConfig: AiDiscoveryConfig,
+  fetchImpl: typeof fetch,
+): Promise<SearchSnippet[]> {
+  const signal = AbortSignal.timeout(discoveryConfig.timeoutMs);
+
+  if (discoveryConfig.provider === "tavily") {
+    const res = await fetchImpl("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: discoveryConfig.apiKey ?? "",
+        query,
+        search_depth: "basic",
+        max_results: 8,
+        include_answer: false,
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Tavily HTTP ${res.status}`);
+    const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
+      results?: Array<{ title?: string; url?: string; content?: string }>;
+    };
+    return (data.results ?? [])
+      .map((r) => ({
+        title: (r.title ?? "").trim().slice(0, 140),
+        url: sanitizeExternalHttpsUrl(r.url) ?? "",
+        snippet: (r.content ?? "").replace(/\s+/g, " ").trim().slice(0, 320),
+      }))
+      .filter((r) => r.title && r.url);
+  }
+
+  if (discoveryConfig.provider === "brave") {
+    const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=8`;
+    const res = await fetchImpl(url, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        "X-Subscription-Token": discoveryConfig.apiKey ?? "",
+      },
+      signal,
+    });
+    if (!res.ok) throw new Error(`Brave Search HTTP ${res.status}`);
+    const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
+      web?: { results?: Array<{ title?: string; url?: string; description?: string }> };
+    };
+    return (data.web?.results ?? [])
+      .map((r) => ({
+        title: (r.title ?? "").trim().slice(0, 140),
+        url: sanitizeExternalHttpsUrl(r.url) ?? "",
+        snippet: (r.description ?? "").replace(/\s+/g, " ").trim().slice(0, 320),
+      }))
+      .filter((r) => r.title && r.url);
+  }
+
+  if (discoveryConfig.provider === "serper") {
+    const res = await fetchImpl("https://google.serper.dev/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-KEY": discoveryConfig.apiKey ?? "",
+      },
+      body: JSON.stringify({ q: query, num: 8 }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
+    const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
+      organic?: Array<{ title?: string; link?: string; snippet?: string }>;
+    };
+    return (data.organic ?? [])
+      .map((r) => ({
+        title: (r.title ?? "").trim().slice(0, 140),
+        url: sanitizeExternalHttpsUrl(r.link) ?? "",
+        snippet: (r.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 320),
+      }))
+      .filter((r) => r.title && r.url);
+  }
+
+  throw new Error(`Unsupported snippet provider: ${String(discoveryConfig.provider)}`);
+}
+
+function buildDiscoveryUserPrompt(
+  input: ExternalDiscoveryInput,
+  snippets?: readonly SearchSnippet[],
+): string {
+  const reqLines = input.requirements.map(
+    (r) => `- ${r.key} (${r.priority === "MUST_HAVE" ? "MUST" : "NICE"}): ${r.title}`,
+  );
+  const lines = [
+    `Specification Title: ${input.title}`,
+    `Problem Context: ${input.description.slice(0, 900)}`,
+    `Desired Deliverable: ${input.deliverable.slice(0, 300)}`,
+    input.tags.length > 0 ? `Tags: ${input.tags.join(", ")}` : "",
+    input.existingCandidateNames && input.existingCandidateNames.length > 0
+      ? `Already mentioned candidates to include in evaluation: ${input.existingCandidateNames.join(", ")}`
+      : "",
+    "",
+    "Requirements:",
+    ...reqLines,
+  ].filter(Boolean);
+
+  if (snippets && snippets.length > 0) {
+    lines.push("", "Web search snippets (cite ONLY these URLs or official domains from them):");
+    for (const [idx, s] of snippets.entries()) {
+      lines.push(`[${idx + 1}] ${s.title} — ${s.url}\n${s.snippet}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+async function runGeminiGroundedDiscovery(
+  input: ExternalDiscoveryInput,
+  discoveryConfig: AiDiscoveryConfig,
+  fetchImpl: typeof fetch,
+): Promise<{ rawText: string; groundingUrls: string[] }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(discoveryConfig.model)}:generateContent`;
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": discoveryConfig.apiKey ?? "",
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: DISCOVERY_SYSTEM_PROMPT }] },
+      contents: [{ role: "user", parts: [{ text: buildDiscoveryUserPrompt(input) }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: {
+        temperature: 0.1,
+      },
+    }),
+    signal: AbortSignal.timeout(discoveryConfig.timeoutMs),
+  });
+  if (!res.ok) throw new Error(`Gemini Grounding HTTP ${res.status}`);
+
+  const data = JSON.parse(await readBoundedText(res, 512 * 1024)) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+      groundingMetadata?: {
+        groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+      };
+    }>;
+  };
+  const first = data.candidates?.[0];
+  const rawText = first?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+  if (!rawText.trim()) throw new Error("Empty Gemini Grounding response.");
+
+  const groundingUrls = Array.from(
+    new Set(
+      (first?.groundingMetadata?.groundingChunks ?? [])
+        .map((chunk) => sanitizeExternalHttpsUrl(chunk.web?.uri))
+        .filter((u): u is string => u !== null),
+    ),
+  ).slice(0, 12);
+
+  return { rawText, groundingUrls };
+}
+
+function buildMockInterviewQuestions(input: AdaptiveInterviewInput): AdaptiveInterviewQuestion[] {
+  const topic = input.idea.trim().slice(0, 60) || "this tool";
+  return [
+    {
+      id: "ai-q-1",
+      question: `For "${topic}", what single failure mode would make you abandon an existing tool?`,
+      rationale: "Pinpoints hard dealbreakers up front so builders don't waste effort.",
+      targetField: "constraints",
+      suggestedChips: [
+        "Requires an ongoing subscription",
+        "Requires cloud account or sends local files off-device",
+        "Missing clean import/export of existing files",
+      ],
+    },
+    {
+      id: "ai-q-2",
+      question: "Where should this run day to day?",
+      rationale: "Determines target runtime and deliverable format.",
+      targetField: "deliverable",
+      suggestedChips: [
+        "Offline desktop or tablet app",
+        "Lightweight CLI / local script",
+        "Responsive web app with local export",
+      ],
+    },
+    {
+      id: "ai-q-3",
+      question: "Which existing alternative came closest, and what specific capability was missing?",
+      rationale: "Anchors the spec around the unmet gap rather than reinventing everything.",
+      targetField: "existing",
+      suggestedChips: [
+        "Tried popular paid tools but UX was bloated",
+        "Open-source options lacked a key format or workflow",
+        "Nothing exists yet for this exact combination",
+      ],
+    },
+  ];
+}
+
+function buildMockDiscoveryResult(input: ExternalDiscoveryInput): {
+  candidates: AlternativeCandidate[];
+  groundingUrls: string[];
+} {
+  const reqs = input.requirements;
+  return {
+    groundingUrls: ["https://example.com/mock-candidate-a", "https://example.com/mock-candidate-b"],
+    candidates: [
+      {
+        id: "mock-alt-1",
+        name: "MockSuite Pro",
+        kind: "EXISTING_PRODUCT",
+        url: "https://example.com/mock-candidate-a",
+        pricing: "$19 one-time",
+        summary: "Simulated existing desktop/tablet tool covering core workflow with one known gap.",
+        assessments: reqs.map((r, idx) => ({
+          requirementKey: r.key,
+          status: idx === 0 ? "MET" : idx === 1 ? "UNMET" : "UNKNOWN",
+          source: "DOCUMENTED",
+          evidence:
+            idx === 0
+              ? "Documented on product feature overview."
+              : idx === 1
+                ? "Not listed in supported format matrix."
+                : null,
+          sourceUrl: "https://example.com/mock-candidate-a",
+          uncertainty: idx >= 2 ? "Requires hands-on confirmation by requester." : null,
+        })),
+      },
+      {
+        id: "mock-alt-2",
+        name: "OpenAlt CLI",
+        kind: "EXISTING_PRODUCT",
+        url: "https://example.com/mock-candidate-b",
+        pricing: "Open-source (MIT)",
+        summary: "Simulated open-source alternative with partial coverage.",
+        assessments: reqs.map((r, idx) => ({
+          requirementKey: r.key,
+          status: idx === 0 ? "PARTIAL" : "UNKNOWN",
+          source: "DOCUMENTED",
+          evidence: idx === 0 ? "Basic workflow supported via plugin." : null,
+          sourceUrl: "https://example.com/mock-candidate-b",
+          uncertainty: "Verify current release compatibility.",
+        })),
+      },
+    ],
+  };
+}
+
+export function createDiscoveryProviderAdapter(
+  fetchImpl: typeof fetch = fetch,
+): DiscoveryProviderAdapter {
+  return {
+    async generateInterviewQuestions(input, aiConfig) {
+      if (aiConfig.specProvider === "mock") {
+        return buildMockInterviewQuestions(input);
+      }
+      const userPrompt = [
+        `User idea: ${input.idea}`,
+        input.categoryLabel ? `Detected category: ${input.categoryLabel}` : "",
+        input.existingTools && input.existingTools.length > 0
+          ? `Already tried: ${input.existingTools.join(", ")}`
+          : "",
+        input.currentRequirements && input.currentRequirements.length > 0
+          ? `Already confirmed criteria:\n- ${input.currentRequirements.join("\n- ")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const rawText = await callConfiguredSpecTextModel(
+        INTERVIEW_SYSTEM_PROMPT,
+        userPrompt,
+        aiConfig,
+        fetchImpl,
+      );
+      const parsed = extractJsonObjectFromText(rawText);
+      return parseAdaptiveInterviewQuestions(parsed);
+    },
+
+    async discoverExternalSolutions(input, discoveryConfig, aiConfig) {
+      if (discoveryConfig.provider === "mock") {
+        return buildMockDiscoveryResult(input);
+      }
+
+      let rawText: string;
+      let groundingUrls: string[] = [];
+
+      if (discoveryConfig.provider === "gemini-grounding") {
+        const grounded = await runGeminiGroundedDiscovery(input, discoveryConfig, fetchImpl);
+        rawText = grounded.rawText;
+        groundingUrls = grounded.groundingUrls;
+      } else {
+        const query = buildSearchQueryFromSpec(input);
+        const snippets = await fetchExternalSnippets(query, discoveryConfig, fetchImpl);
+        groundingUrls = snippets.map((s) => s.url).slice(0, 12);
+        rawText = await callConfiguredSpecTextModel(
+          DISCOVERY_SYSTEM_PROMPT,
+          buildDiscoveryUserPrompt(input, snippets),
+          aiConfig,
+          fetchImpl,
+        );
+      }
+
+      const parsedObj = extractJsonObjectFromText(rawText);
+      const validated = parseAlternativesImportJson(JSON.stringify(parsedObj), input.requirements);
+      if (!validated.ok) {
+        throw new Error(`Invalid discovery JSON: ${validated.error}`);
+      }
+      return {
+        candidates: validated.candidates,
+        groundingUrls,
+      };
+    },
+  };
+}
