@@ -9,13 +9,70 @@ import { publicFeedWhere } from "@/lib/feed-selection";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { readBoundedJsonBody } from "@/lib/request-body";
-import { enforcePerUserMonthlyQuota, enforceWriteRateLimit } from "@/lib/write-rate-limit";
+import { enforcePerUserMonthlyQuota, enforceWriteRateLimit, peekPerUserMonthlyQuota } from "@/lib/write-rate-limit";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
   "X-Robots-Tag": "noindex, nofollow, noarchive",
   Vary: "Cookie",
 };
+
+/**
+ * Read-only allowance check for signed-in members so the Spec Builder can
+ * display remaining personal and shared discovery capacity without spending a credit.
+ */
+export async function GET() {
+  const config = getConfig();
+  if (config.allowReadOnlyPreview || !config.aiDiscoveryEnabled) {
+    return NextResponse.json(
+      { error: "External solution discovery is unavailable." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+  const user = await getCurrentEntitlementUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "Sign in to view discovery allowance." },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
+  }
+  if (!canAccessAiPilot(user)) {
+    return NextResponse.json(
+      { error: "External solution discovery is unavailable for this account." },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
+  }
+  const aiConfig = loadAiAssistConfig(process.env, {
+    allowReadOnlyPreview: config.allowReadOnlyPreview,
+  });
+  const discoveryConfig = loadAiDiscoveryConfig(process.env, {
+    allowReadOnlyPreview: config.allowReadOnlyPreview,
+    aiConfig,
+  });
+  if (!discoveryConfig.enabled) {
+    return NextResponse.json(
+      { error: "External solution discovery is disabled." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+  try {
+    const snap = await peekPerUserMonthlyQuota({
+      bucket: "ai-discovery-monthly",
+      userId: user.id,
+      maxRequests: discoveryConfig.monthlyLimit,
+      dailyAttempts: discoveryConfig.dailyAttempts,
+    });
+    return NextResponse.json(
+      { quota: snap.personal, sharedQuota: snap.shared },
+      { status: 200, headers: NO_STORE_HEADERS },
+    );
+  } catch {
+    return NextResponse.json(
+      { error: "Could not read discovery allowance right now." },
+      { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+}
 
 export async function POST(request: Request) {
   const originCheck = validateSameOriginMutation(request);
@@ -97,6 +154,10 @@ export async function POST(request: Request) {
     }
     rawBody = { ...project, existingCandidateNames: project.alternatives.map(item => item.name) };
   }
+  let quotaBlockMeta: {
+    scope?: "personal" | "shared";
+    sharedQuota?: { remaining: number; limit: number; resetAt?: string };
+  } = {};
   const outcome = await discoverExternalAlternativeSolutions({
     user,
     rawBody,
@@ -114,7 +175,13 @@ export async function POST(request: Request) {
       if (!monthly.ok) {
         const body = (await monthly.response.json().catch(() => ({}))) as {
           error?: string;
+          scope?: "personal" | "shared";
           quota?: { remaining: number; limit: number; windowDays: number; resetAt?: string };
+          sharedQuota?: { remaining: number; limit: number; resetAt?: string };
+        };
+        quotaBlockMeta = {
+          ...(body.scope ? { scope: body.scope } : {}),
+          ...(body.sharedQuota ? { sharedQuota: body.sharedQuota } : {}),
         };
         return {
           ok: false,
@@ -144,10 +211,19 @@ export async function POST(request: Request) {
         error: outcome.error,
         ...(outcome.upgradeRequired ? { upgradeRequired: true } : {}),
         ...(outcome.quota ? { quota: outcome.quota } : {}),
+        ...(quotaBlockMeta.scope ? { scope: quotaBlockMeta.scope } : {}),
+        ...(quotaBlockMeta.sharedQuota ? { sharedQuota: quotaBlockMeta.sharedQuota } : {}),
       },
       { status: outcome.statusCode, headers: NO_STORE_HEADERS },
     );
   }
+
+  const sharedSnap = await peekPerUserMonthlyQuota({
+    bucket: "ai-discovery-monthly",
+    userId: user.id,
+    maxRequests: discoveryConfig.monthlyLimit,
+    dailyAttempts: discoveryConfig.dailyAttempts,
+  }).catch(() => null);
 
   return NextResponse.json(
     {
@@ -158,6 +234,7 @@ export async function POST(request: Request) {
       processorLabel: outcome.processorLabel,
       transientOnly: outcome.transientOnly,
       ...(outcome.quota ? { quota: outcome.quota } : {}),
+      ...(sharedSnap ? { sharedQuota: sharedSnap.shared } : {}),
     },
     { status: 200, headers: NO_STORE_HEADERS },
   );

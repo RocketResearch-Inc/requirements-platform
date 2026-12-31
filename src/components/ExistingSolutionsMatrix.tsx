@@ -13,6 +13,7 @@ import {
   FileJson,
   HelpCircle,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -22,11 +23,13 @@ import {
   buildAlternativesResearchPrompt,
   buildInternalCatalogQuery,
   buildMatrixRequirementRefs,
+  computeVerificationContextKey,
   extractBudgetFromDescription,
   getCandidateCell,
   isCellHumanVerified,
   isCellSubstantiated,
   isCellUntouched,
+  isCellVerificationStale,
   mergeResearchCandidates,
   parseAlternativesImportJson,
   rankAlternativeCandidates,
@@ -40,6 +43,12 @@ import {
 } from "@/lib/existing-solutions";
 import type { SpecBuilderDraft } from "@/lib/spec-builder";
 
+interface QuotaBadge {
+  remaining: number;
+  limit: number;
+  resetAt?: string;
+}
+
 interface ExistingSolutionsMatrixProps {
   appName: string;
   draft: SpecBuilderDraft;
@@ -50,6 +59,21 @@ interface ExistingSolutionsMatrixProps {
   aiDiscoveryEnabled?: boolean;
   aiDiscoveryProcessor?: string;
   isProActive?: boolean;
+  discoveryQuota?: QuotaBadge | null;
+  sharedDiscoveryQuota?: QuotaBadge | null;
+  onUpdateQuota?: (personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) => void;
+}
+
+function formatResetTimestamp(resetAt: string): string {
+  try {
+    return new Date(resetAt).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZoneName: "short",
+    });
+  } catch {
+    return resetAt;
+  }
 }
 
 const STATUS_BADGE: Record<
@@ -94,6 +118,9 @@ export function ExistingSolutionsMatrix({
   aiDiscoveryEnabled = false,
   aiDiscoveryProcessor,
   isProActive = false,
+  discoveryQuota: liftedDiscoveryQuota,
+  sharedDiscoveryQuota: liftedSharedQuota,
+  onUpdateQuota,
 }: ExistingSolutionsMatrixProps) {
   const requirements = useMemo(
     () => buildMatrixRequirementRefs(draft.requirements),
@@ -104,8 +131,12 @@ export function ExistingSolutionsMatrix({
     [draft.description],
   );
   const ranked = useMemo(
-    () => rankAlternativeCandidates(candidates, requirements, { budgetText: budgetSummary }),
-    [candidates, requirements, budgetSummary],
+    () =>
+      rankAlternativeCandidates(candidates, requirements, {
+        budgetText: budgetSummary,
+        description: draft.description,
+      }),
+    [candidates, requirements, budgetSummary, draft.description],
   );
 
   // Internal GetReqs search state
@@ -114,11 +145,25 @@ export function ExistingSolutionsMatrix({
   const [internalError, setInternalError] = useState<string | null>(null);
   const [aiDiscovering, setAiDiscovering] = useState(false);
   const [aiDiscoveryNote, setAiDiscoveryNote] = useState<string | null>(null);
-  const [discoveryQuota, setDiscoveryQuota] = useState<{
-    remaining: number;
-    limit: number;
-    resetAt?: string;
-  } | null>(null);
+  const [refreshingQuota, setRefreshingQuota] = useState(false);
+  const [localDiscoveryQuota, setLocalDiscoveryQuota] = useState<QuotaBadge | null>(null);
+  const [localSharedQuota, setLocalSharedQuota] = useState<QuotaBadge | null>(null);
+
+  const discoveryQuota = onUpdateQuota ? (liftedDiscoveryQuota ?? null) : localDiscoveryQuota;
+  const sharedDiscoveryQuota = onUpdateQuota ? (liftedSharedQuota ?? null) : localSharedQuota;
+
+  function applyQuotaUpdate(personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) {
+    if (onUpdateQuota) {
+      onUpdateQuota(personal, shared);
+      return;
+    }
+    if (personal !== undefined) setLocalDiscoveryQuota(personal);
+    if (shared !== undefined) setLocalSharedQuota(shared);
+  }
+
+  const personalQuotaExhausted = discoveryQuota !== null && discoveryQuota.remaining === 0;
+  const sharedQuotaExhausted = sharedDiscoveryQuota !== null && sharedDiscoveryQuota.remaining === 0;
+  const discoveryQuotaExhausted = personalQuotaExhausted || sharedQuotaExhausted;
 
   // Manual candidate form state
   const [answer, setAnswer] = useState<GroundedAnswer | null>(null);
@@ -201,11 +246,23 @@ export function ExistingSolutionsMatrix({
         processorLabel?: string;
         groundedAnswer?: GroundedAnswer;
         transientOnly?: boolean;
-        quota?: { remaining: number; limit: number; resetAt?: string };
+        quota?: QuotaBadge;
+        sharedQuota?: QuotaBadge;
+        scope?: "personal" | "shared";
         error?: string;
       };
-      if (json.quota && typeof json.quota.remaining === "number" && typeof json.quota.limit === "number") {
-        setDiscoveryQuota(json.quota);
+      const nextPersonal =
+        json.quota && typeof json.quota.remaining === "number" && typeof json.quota.limit === "number"
+          ? json.quota
+          : undefined;
+      const nextShared =
+        json.sharedQuota &&
+        typeof json.sharedQuota.remaining === "number" &&
+        typeof json.sharedQuota.limit === "number"
+          ? json.sharedQuota
+          : undefined;
+      if (nextPersonal !== undefined || nextShared !== undefined) {
+        applyQuotaUpdate(nextPersonal, nextShared);
       }
       if (res.ok && json.groundedAnswer) {
         setAnswer(json.groundedAnswer);
@@ -223,6 +280,23 @@ export function ExistingSolutionsMatrix({
       setInternalError("Network error while running external AI discovery.");
     } finally {
       setAiDiscovering(false);
+    }
+  }
+
+  async function handleRefreshQuota() {
+    setRefreshingQuota(true);
+    try {
+      const res = await fetch("/api/ai/discover-solutions", { method: "GET" });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        quota?: QuotaBadge | null;
+        sharedQuota?: QuotaBadge | null;
+      };
+      applyQuotaUpdate(json.quota ?? null, json.sharedQuota ?? null);
+    } catch {
+      // Non-fatal read-only balance refresh
+    } finally {
+      setRefreshingQuota(false);
     }
   }
 
@@ -276,12 +350,15 @@ export function ExistingSolutionsMatrix({
       setAddError("URL must start with https://.");
       return;
     }
+    const trimmedPricing = newPricing.trim() || null;
     addCandidateRecord({
       id: `manual-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now()}`,
       name,
       kind: "EXISTING_PRODUCT",
       url: cleanUrl,
-      pricing: newPricing.trim() || null,
+      pricing: trimmedPricing,
+      pricingSource: trimmedPricing ? "MANUAL" : undefined,
+      pricingConflict: null,
       summary: newSummary.trim() || null,
       assessments: [],
     });
@@ -330,6 +407,43 @@ export function ExistingSolutionsMatrix({
       candidates.map((c) =>
         c.id === candidateId ? { ...c, rejectionReason: reason.slice(0, 140) || null } : c,
       ),
+    );
+  }
+
+  function handleUpdateCandidatePricing(candidateId: string, pricingText: string) {
+    const trimmed = pricingText.trim();
+    onChangeCandidates(
+      candidates.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              pricing: trimmed || null,
+              pricingSource: trimmed ? "MANUAL" : undefined,
+              pricingConflict: null,
+            }
+          : c,
+      ),
+    );
+  }
+
+  function handleResolvePricingConflict(candidateId: string, resolution: "keep_mine" | "use_imported") {
+    onChangeCandidates(
+      candidates.map((c) => {
+        if (c.id !== candidateId || !c.pricingConflict) return c;
+        if (resolution === "use_imported") {
+          return {
+            ...c,
+            pricing: c.pricingConflict,
+            pricingSource: "DOCUMENTED",
+            pricingConflict: null,
+          };
+        }
+        return {
+          ...c,
+          pricingSource: "MANUAL",
+          pricingConflict: null,
+        };
+      }),
     );
   }
 
@@ -419,21 +533,29 @@ export function ExistingSolutionsMatrix({
           {aiDiscoveryEnabled && (
             <button
               type="button"
-              disabled={aiDiscovering || requirements.length === 0}
+              disabled={aiDiscovering || requirements.length === 0 || discoveryQuotaExhausted}
               onClick={handleRunAiWebDiscovery}
               title={
-                aiDiscoveryProcessor
-                  ? `Sends draft title, context, and requirements to ${aiDiscoveryProcessor}`
-                  : undefined
+                discoveryQuotaExhausted
+                  ? personalQuotaExhausted
+                    ? "Your 30-day web discovery allowance is exhausted. Use Copy Research Prompt + Import Matrix JSON at $0 cost."
+                    : "Shared daily web discovery capacity is reached. Use Copy Research Prompt + Import Matrix JSON at $0 cost."
+                  : aiDiscoveryProcessor
+                    ? `Sends draft title, context, and requirements to ${aiDiscoveryProcessor}`
+                    : undefined
               }
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-400/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-400/25 disabled:opacity-50"
             >
               <Sparkles size={13} aria-hidden="true" />
               {aiDiscovering
                 ? "Searching web..."
-                : isProActive
-                  ? "1-Click AI Web Discovery"
-                  : "1-Click AI Web Discovery (Pro)"}
+                : personalQuotaExhausted
+                  ? "Discovery Allowance Used (0 left)"
+                  : sharedQuotaExhausted
+                    ? "Daily Site Capacity Reached"
+                    : isProActive
+                      ? "1-Click AI Web Discovery"
+                      : "1-Click AI Web Discovery (Pro)"}
             </button>
           )}
           <button
@@ -491,16 +613,47 @@ export function ExistingSolutionsMatrix({
             Keep confidential information out. {aiDiscoveryProcessor?.includes("Google Search") &&
               "Google keeps search data for 30 days. Results stay separate from your matrix."}
           </p>
-          {discoveryQuota && (
-            <p role="status" className="text-[11px] text-slate-400">
-              External discovery allowance: <strong className="text-slate-200">{discoveryQuota.remaining} of {discoveryQuota.limit}</strong> remaining in this 30-day window
-              {discoveryQuota.resetAt
-                ? ` · Next slot resets ${new Date(discoveryQuota.resetAt).toLocaleString()}`
-                : ""}
-              {discoveryQuota.remaining === 0
-                ? " — you can still use Copy Research Prompt + Import Matrix JSON at $0 cost."
-                : "."}
-            </p>
+          {(discoveryQuota || sharedDiscoveryQuota) && (
+            <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+              {discoveryQuota && (
+                <span>
+                  Personal allowance:{" "}
+                  <strong className={personalQuotaExhausted ? "text-amber-300" : "text-slate-200"}>
+                    {discoveryQuota.remaining} of {discoveryQuota.limit}
+                  </strong>{" "}
+                  remaining in this 30-day window
+                  {discoveryQuota.resetAt
+                    ? ` · Next slot resets ${formatResetTimestamp(discoveryQuota.resetAt)}`
+                    : ""}
+                </span>
+              )}
+              {sharedDiscoveryQuota && (
+                <span>
+                  Shared daily site capacity:{" "}
+                  <strong className={sharedQuotaExhausted ? "text-amber-300" : "text-slate-200"}>
+                    {sharedDiscoveryQuota.remaining} of {sharedDiscoveryQuota.limit}
+                  </strong>{" "}
+                  remaining today
+                  {sharedDiscoveryQuota.resetAt && sharedQuotaExhausted
+                    ? ` · Resets ${formatResetTimestamp(sharedDiscoveryQuota.resetAt)}`
+                    : ""}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={refreshingQuota}
+                onClick={handleRefreshQuota}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
+              >
+                <RefreshCw size={10} className={refreshingQuota ? "animate-spin" : ""} aria-hidden="true" />
+                {refreshingQuota ? "Refreshing..." : "Refresh balance"}
+              </button>
+              {discoveryQuotaExhausted && (
+                <span className="text-emerald-300">
+                  Copy Research Prompt + Import Matrix JSON remain available at $0 cost.
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -783,6 +936,20 @@ export function ExistingSolutionsMatrix({
                       . Good signal that this spec is worth publishing!
                     </>
                   ) : topScore.outcome === "NEEDS_VERIFICATION" &&
+                    topScore.staleMustKeys.length > 0 ? (
+                    <>
+                      <strong>Hands-on re-check needed ({topScore.candidate.name}):</strong> Spec conditions
+                      changed since your earlier hands-on checks ({topScore.staleMustKeys.join(", ")}). Re-verify
+                      the flagged cells below before treating this candidate as a confirmed match.
+                    </>
+                  ) : topScore.outcome === "NEEDS_VERIFICATION" &&
+                    topScore.candidate.pricingConflict ? (
+                    <>
+                      <strong>Price conflict to resolve ({topScore.candidate.name}):</strong> Your manual price
+                      differs from the latest imported price ({topScore.candidate.pricingConflict}). Choose which
+                      price applies in the Budget row before treating this candidate as within ceiling.
+                    </>
+                  ) : topScore.outcome === "NEEDS_VERIFICATION" &&
                     topScore.budgetEvaluation.status === "UNKNOWN" && topScore.mustTotal > 0 &&
                     topScore.verifiedMustMet + topScore.documentedMustMet === topScore.mustTotal ? (
                     <>
@@ -934,11 +1101,40 @@ export function ExistingSolutionsMatrix({
                         key={`${entry.candidate.id}-budget`}
                         className="p-2 text-center align-middle text-[11px] text-slate-300"
                       >
-                        <div className="space-y-0.5">
-                          {entry.candidate.pricing ? (
-                            <div className="font-medium text-slate-200">{entry.candidate.pricing}</div>
-                          ) : (
-                            <div className="text-slate-500">Price unknown</div>
+                        <div className="space-y-1">
+                          <input
+                            aria-label={`Pricing for ${entry.candidate.name}`}
+                            value={entry.candidate.pricing ?? ""}
+                            onChange={(e) =>
+                              handleUpdateCandidatePricing(entry.candidate.id, e.target.value)
+                            }
+                            placeholder="Price unknown"
+                            className="w-full rounded border border-slate-800 bg-[#07090e] px-1.5 py-0.5 text-center text-[11px] font-medium text-slate-200 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                          />
+                          {entry.candidate.pricingConflict && (
+                            <div className="space-y-1 rounded border border-amber-400/40 bg-amber-400/10 p-1.5 text-[10px] text-amber-200">
+                              <div>Imported: {entry.candidate.pricingConflict}</div>
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleResolvePricingConflict(entry.candidate.id, "keep_mine")
+                                  }
+                                  className="rounded border border-amber-400/40 bg-slate-900 px-1.5 py-0.5 font-semibold text-amber-100 hover:bg-amber-400/20"
+                                >
+                                  Keep mine
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleResolvePricingConflict(entry.candidate.id, "use_imported")
+                                  }
+                                  className="rounded border border-sky-400/40 bg-sky-400/15 px-1.5 py-0.5 font-semibold text-sky-100 hover:bg-sky-400/25"
+                                >
+                                  Use imported
+                                </button>
+                              </div>
+                            </div>
                           )}
                           {entry.budgetEvaluation.status === "EXCEEDS_CEILING" && (
                             <div className="text-[10px] font-semibold text-rose-300">Exceeds ceiling</div>
@@ -947,7 +1143,9 @@ export function ExistingSolutionsMatrix({
                             <div className="text-[10px] font-semibold text-emerald-300">Within ceiling</div>
                           )}
                           {entry.budgetEvaluation.status === "UNKNOWN" && (
-                            <div className="text-[10px] text-slate-400">Fit unknown</div>
+                            <div className="text-[10px] text-slate-400">
+                              {entry.candidate.pricingConflict ? "Resolve price conflict" : "Fit unknown"}
+                            </div>
                           )}
                           {entry.budgetEvaluation.status === "ADVISORY" && (
                             <div className="text-[10px] text-slate-400">Target (advisory)</div>
@@ -978,12 +1176,20 @@ export function ExistingSolutionsMatrix({
                       const cell = getCandidateCell(entry.candidate, req.key);
                       const badge = STATUS_BADGE[cell.status];
                       const untouched = isCellUntouched(cell);
-                      const humanVerified = isCellHumanVerified(cell);
+                      const currentContextKey = computeVerificationContextKey({
+                        description: draft.description,
+                        requirementTitle: req.title,
+                      });
+                      const stale = isCellVerificationStale(cell, currentContextKey);
+                      const humanVerified = isCellHumanVerified(cell) && !stale;
                       const substantiated = isCellSubstantiated(cell);
                       const cellEvidenceLabel = untouched ? "—"
+                        : stale ? "Needs re-check"
                         : !substantiated ? "Unverified"
-                        : cell.source === "REQUESTER_CONFIRMED" ? "Confirmed"
-                        : cell.source === "COMMUNITY_TESTED" ? "Tested" : "Doc";
+                        : humanVerified && cell.source === "REQUESTER_CONFIRMED" ? "Confirmed"
+                        : humanVerified && cell.source === "COMMUNITY_TESTED" ? "Tested"
+                        : cell.source !== "DOCUMENTED" ? "Needs hands-on note"
+                        : "Doc";
                       const isSelected =
                         selectedCell?.candidateId === entry.candidate.id &&
                         selectedCell?.requirementKey === req.key;
@@ -997,15 +1203,17 @@ export function ExistingSolutionsMatrix({
                                 requirementKey: req.key,
                               })
                             }
-                            aria-label={`${entry.candidate.name} ${req.key}: ${badge.label} (${untouched ? "Unassessed" : humanVerified ? SOURCE_LABELS[cell.source] : substantiated ? "Documented" : "Unverified claim"}). Click to inspect or edit evidence.`}
+                            aria-label={`${entry.candidate.name} ${req.key}: ${badge.label} (${untouched ? "Unassessed" : stale ? "Needs re-check" : humanVerified ? SOURCE_LABELS[cell.source] : substantiated ? "Documented" : "Unverified claim"}). Click to inspect or edit evidence.`}
                             className={`inline-flex w-full flex-col items-center justify-center rounded-lg border px-2 py-1.5 transition ${badge.cellClass} ${
-                              isSelected ? "ring-2 ring-sky-400" : ""
-                            }`}
+                              stale ? "border-amber-400/60" : ""
+                            } ${isSelected ? "ring-2 ring-sky-400" : ""}`}
                           >
                             <span className="font-mono text-xs font-bold">
                               {badge.symbol} {badge.label}
                             </span>
-                            <span className="text-[10px] opacity-80">{cellEvidenceLabel}</span>
+                            <span className={`text-[10px] ${stale ? "font-semibold text-amber-200" : "opacity-80"}`}>
+                              {cellEvidenceLabel}
+                            </span>
                           </button>
                         </td>
                       );
@@ -1016,7 +1224,17 @@ export function ExistingSolutionsMatrix({
             </table>
           </div>
 
-          {activeCandidate && activeRequirement && activeAssessment && (
+          {activeCandidate && activeRequirement && activeAssessment && (() => {
+            const activeContextKey = computeVerificationContextKey({
+              description: draft.description,
+              requirementTitle: activeRequirement.title,
+            });
+            const activeStale = isCellVerificationStale(activeAssessment, activeContextKey);
+            const activeHumanSource =
+              activeAssessment.source === "REQUESTER_CONFIRMED" ||
+              activeAssessment.source === "COMMUNITY_TESTED";
+            const activeHumanVerified = isCellHumanVerified(activeAssessment) && !activeStale;
+            return (
             <div
               aria-label="Selected cell evidence inspector"
               className="space-y-3 rounded-xl border border-sky-400/35 bg-[#0d111a] p-4 text-xs"
@@ -1036,6 +1254,29 @@ export function ExistingSolutionsMatrix({
                   Close
                 </button>
               </div>
+
+              {activeStale && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-100"
+                >
+                  <span>
+                    <strong>Needs re-check:</strong> Spec platform, tasks, verification scenario, or requirement
+                    changed since this hands-on check was recorded.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        verifiedContextKey: activeContextKey,
+                      })
+                    }
+                    className="shrink-0 rounded-md border border-amber-400/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/30"
+                  >
+                    Re-confirm under current conditions
+                  </button>
+                </div>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
@@ -1066,11 +1307,14 @@ export function ExistingSolutionsMatrix({
                   <select
                     id="cell-source"
                     value={activeAssessment.source}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextSource = e.target.value as AlternativeEvidenceSource;
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
-                        source: e.target.value as AlternativeEvidenceSource,
-                      })
-                    }
+                        source: nextSource,
+                        verifiedContextKey:
+                          nextSource !== "DOCUMENTED" ? activeContextKey : null,
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
                   >
                     <option value="DOCUMENTED">Documented (docs / marketing claim)</option>
@@ -1080,10 +1324,37 @@ export function ExistingSolutionsMatrix({
                 </div>
               </div>
 
+              {activeHumanSource && (
+                <div className="space-y-1 rounded-lg border border-emerald-400/25 bg-emerald-400/5 p-3">
+                  <label htmlFor="cell-hands-on" className="block font-semibold text-emerald-200">
+                    Hands-on test observation (required for verified fit; separate from imported docs)
+                  </label>
+                  <textarea
+                    id="cell-hands-on"
+                    rows={2}
+                    value={activeAssessment.handsOnNotes ?? ""}
+                    onChange={(e) =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        handsOnNotes: e.target.value || null,
+                        verifiedContextKey: activeContextKey,
+                      })
+                    }
+                    placeholder="Record what you actually observed in hands-on testing (e.g., opened sample file, verified layer tree editable, exported cleanly)..."
+                    className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  />
+                  {!activeHumanVerified && !activeStale && (
+                    <p className="text-[11px] text-amber-200">
+                      To count as verified fit, record a specific hands-on observation above (not a generic link note)
+                      and clear any unresolved &ldquo;needs confirmation&rdquo; uncertainty below.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor="cell-evidence" className="block font-semibold text-slate-300">
-                    Evidence / Explanation (at least 8 characters, with a source link for documentation)
+                    Documented Evidence / Explanation (at least 8 characters, with a source link for docs)
                   </label>
                   <textarea
                     id="cell-evidence"
@@ -1094,7 +1365,7 @@ export function ExistingSolutionsMatrix({
                         evidence: e.target.value || null,
                       })
                     }
-                    placeholder="What docs or hands-on test showed..."
+                    placeholder="What official docs or product pages say..."
                     className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
                   />
                 </div>
@@ -1148,7 +1419,8 @@ export function ExistingSolutionsMatrix({
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
             <HelpCircle size={12} aria-hidden="true" />

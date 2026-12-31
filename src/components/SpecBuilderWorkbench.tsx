@@ -34,6 +34,12 @@ import {
   type SpecBuilderDraft,
 } from "@/lib/spec-builder";
 
+interface QuotaView {
+  remaining: number;
+  limit: number;
+  resetAt?: string;
+}
+
 interface SpecBuilderWorkbenchProps {
   appName: string;
   draftStorageEnabled: boolean;
@@ -44,6 +50,9 @@ interface SpecBuilderWorkbenchProps {
   aiSpecProcessor?: string;
   aiDiscoveryProcessor?: string;
   isProActive?: boolean;
+  initialDiscoveryQuota?: QuotaView | null;
+  initialSharedDiscoveryQuota?: QuotaView | null;
+  initialInterviewQuota?: QuotaView | null;
 }
 
 const EMPTY_DRAFT: SpecBuilderDraft = {
@@ -73,10 +82,18 @@ export function SpecBuilderWorkbench({
   aiSpecProcessor,
   aiDiscoveryProcessor,
   isProActive = false,
+  initialDiscoveryQuota = null,
+  initialSharedDiscoveryQuota = null,
+  initialInterviewQuota = null,
 }: SpecBuilderWorkbenchProps) {
   const router = useRouter();
   const [mode, setMode] = useState<"guide" | "direct">(initialMode);
   const [resetVersion, setResetVersion] = useState(0);
+  const [discoveryQuota, setDiscoveryQuota] = useState<QuotaView | null>(initialDiscoveryQuota);
+  const [sharedDiscoveryQuota, setSharedDiscoveryQuota] = useState<QuotaView | null>(
+    initialSharedDiscoveryQuota,
+  );
+  const [interviewQuota, setInterviewQuota] = useState<QuotaView | null>(initialInterviewQuota);
   const [interviewAnswers, setInterviewAnswers] = useState<GuidedInterviewAnswers>(() =>
     createInitialInterviewAnswers(),
   );
@@ -361,6 +378,8 @@ export function SpecBuilderWorkbench({
               aiInterviewEnabled={aiInterviewEnabled}
               aiSpecProcessor={aiSpecProcessor}
               isProActive={isProActive}
+              aiQuota={interviewQuota}
+              onUpdateAiQuota={setInterviewQuota}
             />
 
             {interviewSynthesis.suggestedAdditions.length > 0 && (
@@ -753,6 +772,12 @@ export function SpecBuilderWorkbench({
         aiDiscoveryEnabled={aiDiscoveryEnabled}
         aiDiscoveryProcessor={aiDiscoveryProcessor}
         isProActive={isProActive}
+        discoveryQuota={discoveryQuota}
+        sharedDiscoveryQuota={sharedDiscoveryQuota}
+        onUpdateQuota={(personal, shared) => {
+          if (personal !== undefined) setDiscoveryQuota(personal);
+          if (shared !== undefined) setSharedDiscoveryQuota(shared);
+        }}
       />
     </div>
   );

@@ -114,6 +114,24 @@ export class SlidingWindowRateLimiter implements RateLimiter {
     return this.hits.size;
   }
 
+  peek(key: string, nowMs = Date.now()): { remaining: number; limit: number; resetAtMs: number | null } {
+    const cutoff = nowMs - this.windowMs;
+    const existing = this.hits.get(key);
+    if (!existing) {
+      return { remaining: this.maxRequests, limit: this.maxRequests, resetAtMs: null };
+    }
+    const recent = existing.filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      return { remaining: this.maxRequests, limit: this.maxRequests, resetAtMs: null };
+    }
+    const oldest = recent[0] ?? nowMs;
+    return {
+      remaining: Math.max(0, this.maxRequests - recent.length),
+      limit: this.maxRequests,
+      resetAtMs: oldest + this.windowMs,
+    };
+  }
+
   check(key: string, nowMs = Date.now()): RateLimitDecision {
     const cutoff = nowMs - this.windowMs;
     const existing = this.hits.get(key);

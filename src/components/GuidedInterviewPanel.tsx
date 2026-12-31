@@ -18,6 +18,8 @@ import {
   INTERVIEW_STEPS,
   PRIMARY_TASK_OPTIONS,
   buildSuggestedRevisedTitle,
+  findOverlappingAiConstraints,
+  mergeOverlappingAiConstraints,
   resolveInterviewProfile,
   synthesizeInterviewSpec,
   type GuidedInterviewAnswers,
@@ -37,6 +39,12 @@ import {
   type ConflictResolution,
 } from "@/lib/guided-interview-ai-answers";
 
+interface QuotaBadge {
+  remaining: number;
+  limit: number;
+  resetAt?: string;
+}
+
 interface GuidedInterviewPanelProps {
   answers: GuidedInterviewAnswers;
   onChange: (next: GuidedInterviewAnswers) => boolean;
@@ -45,6 +53,20 @@ interface GuidedInterviewPanelProps {
   aiInterviewEnabled?: boolean;
   aiSpecProcessor?: string;
   isProActive?: boolean;
+  aiQuota?: QuotaBadge | null;
+  onUpdateAiQuota?: (next: QuotaBadge | null) => void;
+}
+
+function formatResetTimestamp(resetAt: string): string {
+  try {
+    return new Date(resetAt).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZoneName: "short",
+    });
+  } catch {
+    return resetAt;
+  }
 }
 
 const PRICING_CHIPS = [
@@ -69,6 +91,8 @@ export function GuidedInterviewPanel({
   aiInterviewEnabled = false,
   aiSpecProcessor,
   isProActive = false,
+  aiQuota: liftedAiQuota,
+  onUpdateAiQuota,
 }: GuidedInterviewPanelProps) {
   const [stepIndex, setStepIndex] = useState(0);
   const [customCap, setCustomCap] = useState("");
@@ -79,11 +103,9 @@ export function GuidedInterviewPanel({
   // Optional AI follow-up state (cleared completely when parent remounts on Reset)
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [aiQuota, setAiQuota] = useState<{
-    remaining: number;
-    limit: number;
-    resetAt?: string;
-  } | null>(null);
+  const [localAiQuota, setLocalAiQuota] = useState<QuotaBadge | null>(null);
+  const aiQuota = onUpdateAiQuota ? (liftedAiQuota ?? null) : localAiQuota;
+  const setAiQuota = onUpdateAiQuota ?? setLocalAiQuota;
   const [aiQuestions, setAiQuestions] = useState<AdaptiveInterviewQuestion[]>([]);
   const [aiStates, setAiStates] = useState<Record<string, AiQuestionAnswerState>>({});
   const [editing, setEditing] = useState<Record<string, string>>({});
@@ -389,16 +411,22 @@ export function GuidedInterviewPanel({
                   </span>
                   <button
                     type="button"
-                    disabled={aiLoading || answers.idea.trim().length < 10}
+                    disabled={
+                      aiLoading ||
+                      answers.idea.trim().length < 10 ||
+                      (aiQuota !== null && aiQuota.remaining === 0)
+                    }
                     onClick={handleRequestAiQuestions}
                     className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-400/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-400/25 disabled:opacity-50"
                   >
                     <Sparkles size={11} aria-hidden="true" />
                     {aiLoading
                       ? "Generating..."
-                      : isProActive
-                        ? "Tailored AI Follow-Ups"
-                        : "Tailored AI Follow-Ups (Pro)"}
+                      : aiQuota !== null && aiQuota.remaining === 0
+                        ? "Allowance Used (0 left)"
+                        : isProActive
+                          ? "Tailored AI Follow-Ups"
+                          : "Tailored AI Follow-Ups (Pro)"}
                   </button>
                 </div>
                 {aiError && (
@@ -413,7 +441,7 @@ export function GuidedInterviewPanel({
                       {aiQuota.remaining} of {aiQuota.limit}
                     </strong>{" "}
                     remaining in this 30-day window
-                    {aiQuota.resetAt ? ` · Next slot resets ${new Date(aiQuota.resetAt).toLocaleString()}` : ""}.
+                    {aiQuota.resetAt ? ` · Next slot resets ${formatResetTimestamp(aiQuota.resetAt)}` : ""}.
                   </p>
                 )}
                 {aiQuestions.length > 0 && (
@@ -981,6 +1009,30 @@ export function GuidedInterviewPanel({
 
             {answers.confirmedConstraints.length > 0 && (
               <div className="space-y-1.5 pt-1">
+                {(() => {
+                  const overlapping = findOverlappingAiConstraints(answers.confirmedConstraints);
+                  if (overlapping.length < 2) return null;
+                  const merged = mergeOverlappingAiConstraints(answers.confirmedConstraints);
+                  const kept = overlapping.find((item) => merged.includes(item)) ?? overlapping[0];
+                  return (
+                    <div
+                      role="status"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-2 text-[11px] text-sky-100"
+                    >
+                      <span>
+                        {overlapping.length} AI rules overlap — keep the stricter requirement{" "}
+                        <strong className="text-sky-200">&ldquo;{kept}&rdquo;</strong> and remove the duplicate?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateField("confirmedConstraints", merged)}
+                        className="shrink-0 rounded-md border border-sky-400/50 bg-sky-400/20 px-2.5 py-1 text-[11px] font-semibold text-sky-100 hover:bg-sky-400/30"
+                      >
+                        Merge AI rules
+                      </button>
+                    </div>
+                  );
+                })()}
                 <div className="font-mono text-[10px] uppercase tracking-wider text-amber-300">
                   Confirmed Dealbreakers ({answers.confirmedConstraints.length})
                 </div>

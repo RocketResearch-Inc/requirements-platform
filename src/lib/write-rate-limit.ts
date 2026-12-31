@@ -167,6 +167,7 @@ export async function enforcePerUserMonthlyQuota(
         ...(decision.saturated
           ? {}
           : {
+              scope: "personal",
               quota: {
                 remaining: 0,
                 limit,
@@ -199,14 +200,112 @@ export async function enforcePerUserMonthlyQuota(
     }) ?? quotaLimiter(daily, maxRequests, day).check(daily, now);
     if (!global.allowed) {
       await release();
-      return { ok: false, response: Response.json({ error: "Daily AI capacity reached. Try again later." },
-        { status: 429, headers: { ...headers, ...buildRateLimitHeaders(global) } }) };
+      return {
+        ok: false,
+        response: Response.json(
+          {
+            error: "Shared daily AI capacity reached. Your personal allowance was not charged. Try again after the next reset.",
+            scope: "shared",
+            sharedQuota: {
+              remaining: 0,
+              limit: maxRequests,
+              resetAt: new Date(global.resetAtMs).toISOString(),
+            },
+          },
+          { status: 429, headers: { ...headers, ...buildRateLimitHeaders(global) } },
+        ),
+      };
     }
   } catch {
     await release().catch(() => {});
     return unavailable();
   }
   return { ok: true, remaining: decision.remaining, limit, resetAtMs: decision.resetAtMs, release };
+}
+
+export interface PeekedQuotaSnapshot {
+  personal: { remaining: number; limit: number; windowDays: number; resetAt?: string };
+  shared: { remaining: number; limit: number; resetAt?: string };
+}
+
+type SharedQuotaPeeker = (params: {
+  bucket: WriteRateLimitBucket;
+  userId: string;
+  clientIp: string;
+  maxRequests: number;
+  windowMs: number;
+  nowMs: number;
+}) => Promise<{ remaining: number; limit: number; resetAtMs: number | null } | null>;
+
+const peekProductionSharedLimit: SharedQuotaPeeker = async (params) => {
+  if (process.env.NODE_ENV !== "production") return null;
+  const { getConfig } = await import("./config.ts");
+  if (!getConfig().restrictedBeta && !params.bucket.startsWith("ai-")) return null;
+  const { peekPostgresWriteRateLimit } = await import("./shared-write-rate-limit.ts");
+  const { db } = await import("./db.ts");
+  return peekPostgresWriteRateLimit(db, process.env.AUTH_SECRET?.trim(), params);
+};
+
+/**
+ * Read-only inspection of a member's rolling 30-day allowance and the shared
+ * daily deployment cap without consuming a credit.
+ */
+export async function peekPerUserMonthlyQuota(
+  params: {
+    bucket: "ai-spec-monthly" | "ai-pixel-art-monthly" | "ai-discovery-monthly";
+    userId: string;
+    maxRequests: number;
+    dailyAttempts?: number;
+    nowMs?: number;
+  },
+  peekSharedLimit: SharedQuotaPeeker = peekProductionSharedLimit,
+): Promise<PeekedQuotaSnapshot> {
+  const { bucket, userId } = params;
+  const limit = Math.max(1, Math.min(60, Math.floor(params.maxRequests)));
+  const windowMs = 30 * 24 * 60 * 60 * 1000;
+  const nowMs = params.nowMs ?? Date.now();
+  const daily =
+    bucket === "ai-spec-monthly"
+      ? "ai-spec-daily"
+      : bucket === "ai-discovery-monthly"
+        ? "ai-discovery-daily"
+        : "ai-art-daily";
+  const dailyLimit = params.dailyAttempts ?? WRITE_LIMITS[daily].maxRequests;
+  const dayMs = 86_400_000;
+
+  const personalRes =
+    (await peekSharedLimit({
+      bucket,
+      userId,
+      clientIp: "account",
+      maxRequests: limit,
+      windowMs,
+      nowMs,
+    })) ?? quotaLimiter(bucket, limit, windowMs).peek(`${bucket}:${userId}`, nowMs);
+
+  const sharedRes =
+    (await peekSharedLimit({
+      bucket: daily,
+      userId: "deployment",
+      clientIp: "all",
+      maxRequests: dailyLimit,
+      windowMs: dayMs,
+      nowMs,
+    })) ?? quotaLimiter(daily, dailyLimit, dayMs).peek(daily, nowMs);
+
+  return {
+    personal: {
+      remaining: personalRes.remaining,
+      limit,
+      windowDays: 30,
+      ...(personalRes.resetAtMs ? { resetAt: new Date(personalRes.resetAtMs).toISOString() } : {}),
+    },
+    shared: {
+      remaining: sharedRes.remaining,
+      limit: dailyLimit,
+      ...(sharedRes.resetAtMs ? { resetAt: new Date(sharedRes.resetAtMs).toISOString() } : {}),
+    },
+  };
 }
 
 function quotaLimiter(bucket: string, maxRequests: number, windowMs: number) {

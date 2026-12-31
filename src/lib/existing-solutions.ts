@@ -35,6 +35,8 @@ export interface AlternativeAssessment {
   status: AlternativeCellStatus;
   source: AlternativeEvidenceSource;
   evidence: string | null;
+  handsOnNotes?: string | null;
+  verifiedContextKey?: string | null;
   sourceUrl: string | null;
   uncertainty: string | null;
 }
@@ -46,6 +48,8 @@ export interface AlternativeCandidate {
   url: string | null;
   summary: string | null;
   pricing: string | null;
+  pricingSource?: "DOCUMENTED" | "MANUAL";
+  pricingConflict?: string | null;
   rejected?: boolean;
   rejectionReason?: string | null;
   assessments: AlternativeAssessment[];
@@ -92,6 +96,7 @@ export interface CandidateCoverageScore {
   unmetMustKeys: string[];
   unknownMustKeys: string[];
   unverifiedMustKeys: string[];
+  staleMustKeys: string[];
   remainingGapKeys: string[];
   outcome: CandidateOutcome;
 }
@@ -144,31 +149,90 @@ export function getCandidateCell(
   };
 }
 
+const GENERIC_PLACEHOLDER_EVIDENCE =
+  /^(?:unverified|not (?:yet )?(?:verified|tested|confirmed)|unknown|tbd|n\/a|pending|no evidence|see (?:the )?(?:product )?(?:website|site|docs?|page|listing)|check (?:the )?(?:website|docs?)|needs (?:hands-on )?(?:confirmation|verification|testing))\b/i;
+
+const CONTRADICTORY_UNCERTAINTY =
+  /\b(?:unverified|not (?:yet )?(?:verified|tested|confirmed)|needs (?:hands-on )?(?:confirmation|verification|testing))\b/i;
+
+function isSubstantiveText(raw: string | null | undefined): boolean {
+  const note = raw?.trim() ?? "";
+  return note.length >= 8 && !GENERIC_PLACEHOLDER_EVIDENCE.test(note);
+}
+
 function hasEvidenceNote(cell: AlternativeAssessment): boolean {
-  const note = cell.evidence?.trim() ?? "";
-  const placeholder = /^(?:unverified|not (?:yet )?(?:verified|tested|confirmed)|unknown|tbd|n\/a|pending|no evidence)\b/i;
-  return cell.status !== "UNKNOWN" && note.length >= 8 &&
-    !placeholder.test(note) && !placeholder.test(cell.uncertainty?.trim() ?? "");
+  if (cell.status === "UNKNOWN") return false;
+  if (CONTRADICTORY_UNCERTAINTY.test(cell.uncertainty?.trim() ?? "")) return false;
+  return isSubstantiveText(cell.evidence);
+}
+
+/**
+ * Computes a deterministic fingerprint of test conditions (platform, primary
+ * task, hands-on verification scenario, and requirement text) so cosmetic
+ * title edits preserve verified checks while device/version/scenario changes
+ * flag prior hands-on checks for re-verification.
+ */
+export function computeVerificationContextKey(input: {
+  description?: string | null;
+  requirementTitle: string;
+}): string {
+  const desc = (input.description ?? "").replace(/\0/g, "");
+  const platform =
+    desc.match(/^\s*-\s*\*\*Platform\s*\/\s*device\s*&\s*input:\*\*\s*(.+)$/im)?.[1]?.trim() ??
+    desc.match(/^\s*(?:-\s*)?Platform(?:\s*(?:\/|&)\s*[^:\n]+)?:\s*(.+)$/im)?.[1]?.trim() ??
+    "";
+  const primaryTask =
+    desc.match(/^\s*-\s*\*\*Primary task:\*\*\s*(.+)$/im)?.[1]?.trim() ??
+    desc.match(/^\s*(?:-\s*)?Primary tasks?:\s*(.+)$/im)?.[1]?.trim() ??
+    "";
+  const verMatch =
+    desc.match(/##\s+Hands-On Verification Scenario\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i) ??
+    desc.match(/^\s*(?:-\s*)?Hands-on verification scenario:\s*(.+)$/im);
+  const verification = (verMatch?.[1] ?? "").replace(/\s+/g, " ").trim();
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  return JSON.stringify([
+    norm(platform),
+    norm(primaryTask),
+    norm(verification),
+    norm(input.requirementTitle),
+  ]);
 }
 
 export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
-  return (cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED") &&
-    hasEvidenceNote(cell);
+  if (cell.source !== "REQUESTER_CONFIRMED" && cell.source !== "COMMUNITY_TESTED") {
+    return false;
+  }
+  if (cell.status === "UNKNOWN") return false;
+  if (CONTRADICTORY_UNCERTAINTY.test(cell.uncertainty?.trim() ?? "")) return false;
+  if (cell.handsOnNotes !== undefined) {
+    return isSubstantiveText(cell.handsOnNotes);
+  }
+  return isSubstantiveText(cell.evidence);
+}
+
+export function isCellVerificationStale(
+  cell: AlternativeAssessment,
+  currentContextKey?: string | null,
+): boolean {
+  if (!isCellHumanVerified(cell)) return false;
+  if (!cell.verifiedContextKey || !currentContextKey) return false;
+  return cell.verifiedContextKey !== currentContextKey;
 }
 
 export function isCellUntouched(cell: AlternativeAssessment): boolean {
   return (
     cell.status === "UNKNOWN" &&
     !cell.evidence?.trim() &&
+    !cell.handsOnNotes?.trim() &&
     !cell.sourceUrl?.trim() &&
     cell.source === "DOCUMENTED"
   );
 }
 
 /**
- * Distinguishes substantiated documented claims from blank or explicitly
- * unverified assertions so unsupported `MET` cells never masquerade as
- * verified fit.
+ * Distinguishes substantiated documented claims from blank, placeholder, or
+ * explicitly unverified assertions so unsupported `MET` or `UNMET` cells never
+ * masquerade as verified fit or falsely disqualify a candidate.
  */
 export function isCellSubstantiated(cell: AlternativeAssessment): boolean {
   if (cell.source !== "DOCUMENTED") return isCellHumanVerified(cell);
@@ -200,8 +264,13 @@ function extractPricePoints(text: string): ParsedPricePoint[] {
   if (/^(?:free(?: of charge)?|no cost|[$€£]0(?:\.00)?)(?:[.!]|\s*\(hard ceiling[^)]*\))?$/i.test(cleaned)) {
     return [{ amount: 0, currency: null, cadence: "free" }];
   }
-  // Reject unsupported dollar currencies and ranges instead of parsing a cheap prefix.
-  if (/\b(?:CAD|AUD|NZD|HKD|SGD|MXN|BRL|TWD)\b|\b(?!US\$|USD\$)[a-z]+\$|\d\s*(?:[-–—]|to)\s*[$€£]?\d/i.test(cleaned)) return [];
+  // Reject unsupported dollar currencies, ranges, and starting/lower-bound/incomplete totals.
+  if (
+    /\b(?:CAD|AUD|NZD|HKD|SGD|MXN|BRL|TWD)\b|\b(?!US\$|USD\$)[a-z]+\$|\d\s*(?:[-–—]|to)\s*[$€£]?\d/i.test(cleaned) ||
+    /\b(?:from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|plus\s+(?:mandatory\s+)?fees?|mandatory\s+fees?|base\s+plan|required\s+upgrade)\b|\+\s*(?:mandatory\s+)?(?:fees?|pro\b|add-?on)/i.test(cleaned)
+  ) {
+    return [];
+  }
   const priceRegex = /(US\$|USD\s*\$?|EUR\s*€?|GBP\s*£?|[$€£])\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.,]\d|\d)/gi;
   for (const match of cleaned.matchAll(priceRegex)) {
     const currency = parseCurrencySymbol(match[1]);
@@ -229,6 +298,7 @@ function extractPricePoints(text: string): ParsedPricePoint[] {
 export function evaluateCandidateBudgetFit(
   candidatePricing: string | null | undefined,
   budgetText: string | null | undefined,
+  options?: { pricingConflict?: string | null },
 ): BudgetEvaluation {
   const budget = budgetText?.trim() ?? "";
   if (!budget) return { status: "NONE", note: null };
@@ -236,6 +306,13 @@ export function evaluateCandidateBudgetFit(
   const isHardCeiling = !/\(target\b[^)]*\)$/i.test(budget) && /\b(?:hard ceiling|do not exceed|maximum|max\b)\b/i.test(budget);
   if (!isHardCeiling) {
     return { status: "ADVISORY", note: "Flexible budget target (advisory only)." };
+  }
+
+  if (options?.pricingConflict?.trim()) {
+    return {
+      status: "UNKNOWN",
+      note: `Unresolved price conflict ("${candidatePricing ?? "unknown"}" vs. imported "${options.pricingConflict.trim()}"). Confirm which tier applies.`,
+    };
   }
 
   const pricing = candidatePricing?.trim() ?? "";
@@ -315,7 +392,7 @@ export function evaluateCandidateBudgetFit(
 export function scoreAlternativeCandidate(
   candidate: AlternativeCandidate,
   requirements: readonly MatrixRequirementRef[],
-  options?: { budgetText?: string | null },
+  options?: { budgetText?: string | null; description?: string | null },
 ): CandidateCoverageScore {
   let mustTotal = 0;
   let mustMet = 0;
@@ -334,6 +411,7 @@ export function scoreAlternativeCandidate(
   const unmetMustKeys: string[] = [];
   const unknownMustKeys: string[] = [];
   const unverifiedMustKeys: string[] = [];
+  const staleMustKeys: string[] = [];
   const remainingGapKeys: string[] = [];
 
   for (const req of requirements) {
@@ -341,8 +419,17 @@ export function scoreAlternativeCandidate(
     if (cell.status !== "UNKNOWN") {
       assessedCellCount += 1;
     }
-    const humanVerified = isCellHumanVerified(cell);
-    const substantiated = isCellSubstantiated(cell);
+    const ctxKey =
+      options?.description !== undefined
+        ? computeVerificationContextKey({
+            description: options.description,
+            requirementTitle: req.title,
+          })
+        : null;
+    const rawHumanVerified = isCellHumanVerified(cell);
+    const stale = rawHumanVerified && isCellVerificationStale(cell, ctxKey);
+    const humanVerified = rawHumanVerified && !stale;
+    const substantiated = isCellSubstantiated(cell) && !stale;
     if (humanVerified) {
       verifiedCellCount += 1;
     }
@@ -353,6 +440,9 @@ export function scoreAlternativeCandidate(
         mustMet += 1;
         if (humanVerified) {
           verifiedMustMet += 1;
+        } else if (stale) {
+          staleMustKeys.push(req.key);
+          remainingGapKeys.push(req.key);
         } else if (substantiated) {
           documentedMustMet += 1;
           remainingGapKeys.push(req.key);
@@ -368,6 +458,9 @@ export function scoreAlternativeCandidate(
         mustUnmet += 1;
         unmetMustKeys.push(req.key);
         remainingGapKeys.push(req.key);
+      } else if (cell.status === "UNMET") {
+        unverifiedMustKeys.push(req.key);
+        remainingGapKeys.push(req.key);
       } else {
         mustUnknown += 1;
         unknownMustKeys.push(req.key);
@@ -382,7 +475,9 @@ export function scoreAlternativeCandidate(
     }
   }
 
-  const budgetEvaluation = evaluateCandidateBudgetFit(candidate.pricing, options?.budgetText);
+  const budgetEvaluation = evaluateCandidateBudgetFit(candidate.pricing, options?.budgetText, {
+    pricingConflict: candidate.pricingConflict,
+  });
   const substantiatedMustMet = verifiedMustMet + documentedMustMet;
 
   const denominator = mustTotal > 0 ? mustTotal : Math.max(1, niceTotal);
@@ -430,6 +525,7 @@ export function scoreAlternativeCandidate(
     unmetMustKeys,
     unknownMustKeys,
     unverifiedMustKeys,
+    staleMustKeys,
     remainingGapKeys,
     outcome,
   };
@@ -438,7 +534,7 @@ export function scoreAlternativeCandidate(
 export function rankAlternativeCandidates(
   candidates: readonly AlternativeCandidate[],
   requirements: readonly MatrixRequirementRef[],
-  options?: { budgetText?: string | null },
+  options?: { budgetText?: string | null; description?: string | null },
 ): CandidateCoverageScore[] {
   const outcomePriority: Record<CandidateOutcome, number> = {
     COMPLETE_MATCH: 5,
@@ -828,6 +924,8 @@ export function parseAlternativesImportJson(
       url,
       summary: normalizeText(item.summary, 280),
       pricing: normalizeText(item.pricing, 100),
+      pricingSource: "DOCUMENTED",
+      pricingConflict: null,
       assessments,
     });
   }
@@ -963,8 +1061,9 @@ export function matchInternalDiscoveryProjects(
         hit = true;
       }
       if (detailWords.has(term)) {
-        score += 1;
-        if (!isUmbrella) substantiveScore += 1;
+        const formatLead = formats.has(term);
+        score += formatLead ? 2 : 1;
+        if (!isUmbrella) substantiveScore += formatLead ? 4 : 1;
         hit = true;
       }
       if (hit) {
@@ -1024,7 +1123,12 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
     if (index < 0) {
       let id = next.id;
       while (result.some(item => item.id === id)) id += "-new";
-      result.push({ ...next, id });
+      result.push({
+        ...next,
+        id,
+        pricingSource: next.pricingSource ?? (next.pricing ? "DOCUMENTED" : undefined),
+        pricingConflict: null,
+      });
       continue;
     }
     const current = result[index];
@@ -1033,11 +1137,35 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
       const prior = cells.get(cell.requirementKey);
       if (!prior || prior.source === "DOCUMENTED") cells.set(cell.requirementKey, cell);
     }
+
+    // Reconcile pricing cleanly:
+    // - Missing incoming price preserves existing price.
+    // - A newer documented import supersedes an earlier documented price (fixing stale-price lock-in).
+    // - A manually confirmed price is preserved and flagged with a visible conflict for resolution.
+    let mergedPricing = current.pricing;
+    let mergedPricingSource = current.pricingSource;
+    let mergedPricingConflict = current.pricingConflict ?? null;
+    const incomingPrice = next.pricing?.trim() || null;
+    const currentPrice = current.pricing?.trim() || null;
+    if (incomingPrice) {
+      if (!currentPrice || current.pricingSource !== "MANUAL") {
+        mergedPricing = incomingPrice;
+        mergedPricingSource = next.pricingSource ?? "DOCUMENTED";
+        mergedPricingConflict = null;
+      } else if (incomingPrice.toLowerCase() !== currentPrice.toLowerCase()) {
+        mergedPricingConflict = incomingPrice;
+      } else {
+        mergedPricingConflict = null;
+      }
+    }
+
     result[index] = {
       ...current,
-      url: current.url ?? next.url,
-      pricing: current.pricing ?? next.pricing,
-      summary: current.summary ?? next.summary,
+      url: next.url ?? current.url,
+      pricing: mergedPricing,
+      pricingSource: mergedPricingSource,
+      pricingConflict: mergedPricingConflict,
+      summary: next.summary ?? current.summary,
       assessments: [...cells.values()],
     };
   }

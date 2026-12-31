@@ -140,8 +140,12 @@ export function ProjectAlternativesPanel({
     [projectDescription],
   );
   const ranked = useMemo(
-    () => rankAlternativeCandidates(alternatives.map(toCandidate), reqRefs, { budgetText: budgetSummary }),
-    [alternatives, reqRefs, budgetSummary],
+    () =>
+      rankAlternativeCandidates(alternatives.map(toCandidate), reqRefs, {
+        budgetText: budgetSummary,
+        description: projectDescription,
+      }),
+    [alternatives, reqRefs, budgetSummary, projectDescription],
   );
   const altById = useMemo(
     () => new Map(alternatives.map((a) => [a.id, a])),

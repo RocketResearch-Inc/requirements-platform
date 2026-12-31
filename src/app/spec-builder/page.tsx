@@ -2,12 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { SpecBuilderWorkbench } from "@/components/SpecBuilderWorkbench";
+import { loadAiAssistConfig } from "@/lib/ai/config";
+import { loadAiDiscoveryConfig } from "@/lib/ai/discovery-config";
 import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { isPublicDiscoveryEnabled } from "@/lib/discovery";
 import { canBrowsePublic, isProMemberActive } from "@/lib/entitlements";
 import { serializeJsonLd } from "@/lib/json-ld";
+import { peekPerUserMonthlyQuota } from "@/lib/write-rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +68,45 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
   const aiInterviewEnabled = config.aiSpecAssistEnabled && aiPilotAllowed && showProOrUpgrade;
   const aiDiscoveryEnabled = config.aiDiscoveryEnabled && aiPilotAllowed && showProOrUpgrade;
 
+  let initialDiscoveryQuota: { remaining: number; limit: number; resetAt?: string } | null = null;
+  let initialSharedDiscoveryQuota: { remaining: number; limit: number; resetAt?: string } | null = null;
+  let initialInterviewQuota: { remaining: number; limit: number; resetAt?: string } | null = null;
+
+  if (user && (aiDiscoveryEnabled || aiInterviewEnabled)) {
+    const aiConfig = loadAiAssistConfig(process.env, {
+      allowReadOnlyPreview: config.allowReadOnlyPreview,
+    });
+    if (aiDiscoveryEnabled) {
+      const discoveryConfig = loadAiDiscoveryConfig(process.env, {
+        allowReadOnlyPreview: config.allowReadOnlyPreview,
+        aiConfig,
+      });
+      if (discoveryConfig.enabled) {
+        const snap = await peekPerUserMonthlyQuota({
+          bucket: "ai-discovery-monthly",
+          userId: user.id,
+          maxRequests: discoveryConfig.monthlyLimit,
+          dailyAttempts: discoveryConfig.dailyAttempts,
+        }).catch(() => null);
+        if (snap) {
+          initialDiscoveryQuota = snap.personal;
+          initialSharedDiscoveryQuota = snap.shared;
+        }
+      }
+    }
+    if (aiInterviewEnabled && aiConfig.specAssistEnabled) {
+      const snap = await peekPerUserMonthlyQuota({
+        bucket: "ai-spec-monthly",
+        userId: user.id,
+        maxRequests: aiConfig.specMonthlyLimit,
+        dailyAttempts: aiConfig.specDailyAttempts,
+      }).catch(() => null);
+      if (snap) {
+        initialInterviewQuota = snap.personal;
+      }
+    }
+  }
+
   const origin = config.appUrl.replace(/\/+$/, "");
   const jsonLd =
     isPublicDiscoveryEnabled(config) && /^https?:\/\//.test(origin)
@@ -116,6 +158,9 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
         aiSpecProcessor={config.aiSpecProcessor}
         aiDiscoveryProcessor={config.aiDiscoveryProcessor}
         isProActive={isProActive}
+        initialDiscoveryQuota={initialDiscoveryQuota}
+        initialSharedDiscoveryQuota={initialSharedDiscoveryQuota}
+        initialInterviewQuota={initialInterviewQuota}
       />
 
       <section className="grid gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6 text-xs leading-relaxed text-slate-400 md:grid-cols-3">

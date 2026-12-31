@@ -333,6 +333,32 @@ export function detectIdeaCategory(ideaText: string): IdeaCategoryId {
   return "general";
 }
 
+export function findOverlappingAiConstraints(constraints: readonly string[]): string[] {
+  return constraints.filter((c) =>
+    /\b(no\s+(?:mandatory\s+|bundled\s+|built[- ]in\s+|forced\s+|required\s+|generative\s+)?ai|ai[- ]free|without\s+(?:mandatory\s+|bundled\s+|built[- ]in\s+|generative\s+)?ai|generative\s+ai)\b/i.test(c),
+  );
+}
+
+export function mergeOverlappingAiConstraints(constraints: readonly string[]): string[] {
+  const aiItems = findOverlappingAiConstraints(constraints);
+  if (aiItems.length < 2) return [...constraints];
+  // Keep the most specific / strictest phrasing (longest detailed non-preset or explicit "anywhere/optional" phrasing).
+  const preferred = [...aiItems].sort((a, b) => {
+    const score = (s: string) =>
+      (/(?:anywhere|including optional|not even optional|paid add-?ons?)/i.test(s) ? 100 : 0) + s.length;
+    return score(b) - score(a);
+  })[0];
+  let keptPreferred = false;
+  return constraints.filter((c) => {
+    if (!aiItems.includes(c)) return true;
+    if (c === preferred && !keptPreferred) {
+      keptPreferred = true;
+      return true;
+    }
+    return false;
+  });
+}
+
 export function resolveInterviewProfile(answers: GuidedInterviewAnswers): IdeaCategoryProfile {
   const id = answers.categoryOverride ?? detectIdeaCategory(answers.idea);
   return IDEA_CATEGORY_PROFILES[id];

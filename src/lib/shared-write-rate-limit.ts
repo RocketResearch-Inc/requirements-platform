@@ -9,6 +9,64 @@ type CounterResult = {
   now_ms: bigint;
 };
 
+function computeRateLimitKeyHash(
+  bucket: WriteRateLimitBucket,
+  userId: string,
+  clientIp: string,
+  secret: string,
+): string {
+  const daily = bucket === "ai-spec-daily" || bucket === "ai-art-daily" || bucket === "ai-discovery-daily";
+  return daily
+    ? createHash("sha256").update("deployment.v1:" + bucket).digest("hex")
+    : createHmac("sha256", secret)
+        .update(JSON.stringify(["reqcore.write-rate-limit.v1", bucket, userId, clientIp]))
+        .digest("hex");
+}
+
+/**
+ * Read-only balance inspection against the shared Postgres rate-limit table.
+ * Consumes zero credits and takes no locks.
+ */
+export async function peekPostgresWriteRateLimit(
+  client: {
+    writeRateLimitCounter?: {
+      findUnique(args: {
+        where: { bucket_keyHash: { bucket: string; keyHash: string } };
+        select: { hitsMs: true };
+      }): Promise<{ hitsMs: bigint[] } | null>;
+    };
+  },
+  secret: string | undefined,
+  params: {
+    bucket: WriteRateLimitBucket;
+    userId: string;
+    clientIp: string;
+    maxRequests: number;
+    windowMs: number;
+    nowMs?: number;
+  },
+): Promise<{ remaining: number; limit: number; resetAtMs: number | null }> {
+  if (!secret || !client.writeRateLimitCounter) {
+    throw new Error("The shared write limiter requires a configured store and HMAC key.");
+  }
+  const keyHash = computeRateLimitKeyHash(params.bucket, params.userId, params.clientIp, secret);
+  const row = await client.writeRateLimitCounter.findUnique({
+    where: { bucket_keyHash: { bucket: params.bucket, keyHash } },
+    select: { hitsMs: true },
+  });
+  const nowMs = params.nowMs ?? Date.now();
+  const cutoff = BigInt(nowMs - params.windowMs);
+  const active = (row?.hitsMs ?? []).filter((h) => h > cutoff).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (active.length === 0) {
+    return { remaining: params.maxRequests, limit: params.maxRequests, resetAtMs: null };
+  }
+  return {
+    remaining: Math.max(0, params.maxRequests - active.length),
+    limit: params.maxRequests,
+    resetAtMs: Number(active[0]) + params.windowMs,
+  };
+}
+
 export async function checkPostgresWriteRateLimit(
   client: { $queryRaw<T>(query: TemplateStringsArray, ...values: unknown[]): Promise<T> },
   secret: string | undefined,
@@ -24,12 +82,7 @@ export async function checkPostgresWriteRateLimit(
   if (!secret) throw new Error("The shared write limiter requires a configured HMAC key.");
 
   const { bucket, userId, clientIp, maxRequests, windowMs, maxKeys } = params;
-  const daily = bucket === "ai-spec-daily" || bucket === "ai-art-daily" || bucket === "ai-discovery-daily";
-  const keyHash = daily
-    ? createHash("sha256").update("deployment.v1:" + bucket).digest("hex")
-    : createHmac("sha256", secret)
-    .update(JSON.stringify(["reqcore.write-rate-limit.v1", bucket, userId, clientIp]))
-    .digest("hex");
+  const keyHash = computeRateLimitKeyHash(bucket, userId, clientIp, secret);
   const [result] = await client.$queryRaw<CounterResult[]>`
     SELECT * FROM reqcore_check_write_rate_limit(
       ${bucket}::text, ${keyHash}::text, ${maxRequests}::integer, ${windowMs}::bigint, ${maxKeys}::integer
