@@ -40,12 +40,24 @@ export function generateMetadata(): Metadata {
   };
 }
 
-export default async function SpecBuilderPage() {
+interface SpecBuilderPageProps {
+  searchParams?: Promise<{ mode?: string | string[]; example?: string | string[] }>;
+}
+
+export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageProps) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
   if (!canBrowsePublic(user, config)) {
     redirect("/signin?returnTo=/spec-builder");
   }
+
+  const resolvedSearch = searchParams ? await searchParams : {};
+  const rawMode = Array.isArray(resolvedSearch.mode) ? resolvedSearch.mode[0] : resolvedSearch.mode;
+  const rawExample = Array.isArray(resolvedSearch.example)
+    ? resolvedSearch.example[0]
+    : resolvedSearch.example;
+  const initialMode = rawMode === "guide" ? "guide" : "direct";
+  const initialPresetId = typeof rawExample === "string" ? rawExample.trim() : null;
 
   const origin = config.appUrl.replace(/\/+$/, "");
   const jsonLd =
@@ -91,6 +103,8 @@ export default async function SpecBuilderPage() {
       <SpecBuilderWorkbench
         appName={config.appName}
         draftStorageEnabled={!config.restrictedBeta}
+        initialMode={initialMode}
+        initialPresetId={initialPresetId}
       />
 
       <section className="grid gap-4 rounded-2xl border border-slate-800 bg-[#111725] p-6 text-xs leading-relaxed text-slate-400 md:grid-cols-3">

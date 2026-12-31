@@ -1,5 +1,6 @@
 import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { buildRemixProjectDraft, type RemixProjectDraft } from "@/lib/acceptance-harness";
+import Link from "next/link";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getCurrentEntitlementUser } from "@/lib/auth";
@@ -101,7 +102,10 @@ export default async function NewProjectPage({ searchParams }: NewProjectPagePro
         </h1>
         <p className="mt-2 text-sm text-slate-400">
           Projects are public by default so the community can upvote shared needs, and privacy settings are available
-          to every account holder. Any service pledges or project sponsorships are coordinated directly off-platform.
+          to every account holder. Any service pledges or project sponsorships are coordinated directly off-platform.{" "}
+          <Link href="/spec-builder?mode=guide" className="text-sky-300 hover:underline">
+            Prefer a guided interview or want to check existing solutions first? Try Guide me →
+          </Link>
         </p>
       </div>
 

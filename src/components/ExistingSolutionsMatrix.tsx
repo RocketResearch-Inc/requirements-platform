@@ -1,0 +1,880 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  FileJson,
+  HelpCircle,
+  Plus,
+  Search,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import {
+  buildAlternativesResearchPrompt,
+  buildMatrixRequirementRefs,
+  getCandidateCell,
+  parseAlternativesImportJson,
+  rankAlternativeCandidates,
+  sanitizeExternalHttpsUrl,
+  type AlternativeAssessment,
+  type AlternativeCandidate,
+  type AlternativeCellStatus,
+  type AlternativeEvidenceSource,
+  type InternalDiscoveryMatch,
+} from "@/lib/existing-solutions";
+import type { SpecBuilderDraft } from "@/lib/spec-builder";
+
+interface ExistingSolutionsMatrixProps {
+  appName: string;
+  draft: SpecBuilderDraft;
+  candidates: AlternativeCandidate[];
+  onChangeCandidates: (next: AlternativeCandidate[]) => void;
+  seededToolNames?: readonly string[];
+  onFocusUnmetGaps?: (unmetKeys: string[], topCandidateName: string) => void;
+}
+
+const STATUS_BADGE: Record<
+  AlternativeCellStatus,
+  { symbol: string; label: string; cellClass: string }
+> = {
+  MET: {
+    symbol: "✓",
+    label: "Met",
+    cellClass: "border-emerald-400/35 bg-emerald-400/15 text-emerald-200 hover:border-emerald-400/70",
+  },
+  PARTIAL: {
+    symbol: "~",
+    label: "Partial",
+    cellClass: "border-amber-400/35 bg-amber-400/15 text-amber-200 hover:border-amber-400/70",
+  },
+  UNMET: {
+    symbol: "✕",
+    label: "Unmet",
+    cellClass: "border-rose-400/40 bg-rose-400/15 text-rose-200 hover:border-rose-400/70",
+  },
+  UNKNOWN: {
+    symbol: "?",
+    label: "Unknown",
+    cellClass: "border-slate-700 bg-[#0d111a] text-slate-400 hover:border-sky-400/50 hover:text-slate-200",
+  },
+};
+
+const SOURCE_LABELS: Record<AlternativeEvidenceSource, string> = {
+  DOCUMENTED: "Documented",
+  COMMUNITY_TESTED: "Independently tested",
+  REQUESTER_CONFIRMED: "Requester-confirmed",
+};
+
+export function ExistingSolutionsMatrix({
+  appName,
+  draft,
+  candidates,
+  onChangeCandidates,
+  seededToolNames = [],
+  onFocusUnmetGaps,
+}: ExistingSolutionsMatrixProps) {
+  const requirements = useMemo(
+    () => buildMatrixRequirementRefs(draft.requirements),
+    [draft.requirements],
+  );
+  const ranked = useMemo(
+    () => rankAlternativeCandidates(candidates, requirements),
+    [candidates, requirements],
+  );
+
+  // Internal GetReqs search state
+  const [searchingInternal, setSearchingInternal] = useState(false);
+  const [internalMatches, setInternalMatches] = useState<InternalDiscoveryMatch[] | null>(null);
+  const [internalError, setInternalError] = useState<string | null>(null);
+
+  // Manual candidate form state
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newUrl, setNewUrl] = useState("");
+  const [newPricing, setNewPricing] = useState("");
+  const [newSummary, setNewSummary] = useState("");
+  const [addError, setAddError] = useState<string | null>(null);
+
+  // BYO-AI research prompt & JSON import state
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+
+  // Active selected matrix cell for evidence inspection & editing
+  const [selectedCell, setSelectedCell] = useState<{
+    candidateId: string;
+    requirementKey: string;
+  } | null>(null);
+
+  const researchPrompt = useMemo(
+    () =>
+      buildAlternativesResearchPrompt({
+        title: draft.title,
+        description: draft.description,
+        deliverable: draft.deliverable,
+        requirements,
+        existingCandidateNames: Array.from(
+          new Set([...seededToolNames, ...candidates.map((c) => c.name)]),
+        ),
+      }),
+    [draft.title, draft.description, draft.deliverable, requirements, seededToolNames, candidates],
+  );
+
+  async function handleSearchInternal() {
+    setSearchingInternal(true);
+    setInternalError(null);
+    try {
+      const q = `${draft.title} ${draft.description.slice(0, 180)}`.trim();
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (draft.tagsText.trim()) params.set("tags", draft.tagsText.trim());
+      const res = await fetch(`/api/projects/discover?${params.toString()}`);
+      const json = (await res.json()) as {
+        matches?: InternalDiscoveryMatch[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setInternalError(json.error ?? "Could not search existing specifications.");
+        return;
+      }
+      setInternalMatches(json.matches ?? []);
+    } catch {
+      setInternalError("Network error while checking existing specifications.");
+    } finally {
+      setSearchingInternal(false);
+    }
+  }
+
+  function addCandidateRecord(candidate: AlternativeCandidate) {
+    if (candidates.some((c) => c.name.toLowerCase() === candidate.name.toLowerCase())) {
+      return;
+    }
+    onChangeCandidates([...candidates, candidate]);
+  }
+
+  function handleAddManualCandidate(e: React.FormEvent) {
+    e.preventDefault();
+    setAddError(null);
+    const name = newName.trim();
+    if (name.length < 2) {
+      setAddError("Enter a product or project name.");
+      return;
+    }
+    const cleanUrl = newUrl.trim() ? sanitizeExternalHttpsUrl(newUrl) : null;
+    if (newUrl.trim() && !cleanUrl) {
+      setAddError("URL must start with https:// or http://.");
+      return;
+    }
+    addCandidateRecord({
+      id: `manual-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now()}`,
+      name,
+      kind: "EXISTING_PRODUCT",
+      url: cleanUrl,
+      pricing: newPricing.trim() || null,
+      summary: newSummary.trim() || null,
+      assessments: [],
+    });
+    setNewName("");
+    setNewUrl("");
+    setNewPricing("");
+    setNewSummary("");
+    setShowAddForm(false);
+  }
+
+  function handleAddInternalMatchToMatrix(match: InternalDiscoveryMatch) {
+    const url =
+      match.acceptedSolution?.deliverableUrl ??
+      match.acceptedSolution?.repositoryUrl ??
+      `/projects/${encodeURIComponent(match.slug)}`;
+    addCandidateRecord({
+      id: `getreqs-${match.slug}`,
+      name: match.status === "ACCEPTED" ? `${match.title} (${appName} Accepted)` : `${match.title} (${appName} Spec)`,
+      kind: match.status === "ACCEPTED" ? "GETREQS_SOLUTION" : "GETREQS_SPEC",
+      url,
+      pricing: match.status === "ACCEPTED" ? "Shipped on GetReqs" : `Status: ${match.status}`,
+      summary: match.acceptedSolution?.summary ?? match.description.slice(0, 220),
+      assessments: [],
+    });
+  }
+
+  function handleRemoveCandidate(candidateId: string) {
+    onChangeCandidates(candidates.filter((c) => c.id !== candidateId));
+    if (selectedCell?.candidateId === candidateId) {
+      setSelectedCell(null);
+    }
+  }
+
+  function updateCellAssessment(
+    candidateId: string,
+    requirementKey: string,
+    patch: Partial<AlternativeAssessment>,
+  ) {
+    onChangeCandidates(
+      candidates.map((cand) => {
+        if (cand.id !== candidateId) return cand;
+        const current = getCandidateCell(cand, requirementKey);
+        const nextCell: AlternativeAssessment = {
+          ...current,
+          ...patch,
+          requirementKey,
+        };
+        const exists = cand.assessments.some((a) => a.requirementKey === requirementKey);
+        return {
+          ...cand,
+          assessments: exists
+            ? cand.assessments.map((a) => (a.requirementKey === requirementKey ? nextCell : a))
+            : [...cand.assessments, nextCell],
+        };
+      }),
+    );
+  }
+
+  async function handleCopyPrompt() {
+    try {
+      await navigator.clipboard.writeText(researchPrompt);
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 2000);
+    } catch {
+      setImportError("Clipboard blocked by browser. Open Import JSON to review or paste directly.");
+    }
+  }
+
+  function handleImportJson() {
+    setImportError(null);
+    setImportWarnings([]);
+    const result = parseAlternativesImportJson(importText, requirements);
+    if (!result.ok) {
+      setImportError(result.error);
+      return;
+    }
+    const existingNames = new Set(candidates.map((c) => c.name.toLowerCase()));
+    const merged = [
+      ...candidates,
+      ...result.candidates.filter((c) => !existingNames.has(c.name.toLowerCase())),
+    ];
+    onChangeCandidates(merged);
+    setImportWarnings(result.warnings);
+    setImportText("");
+    setShowImport(false);
+  }
+
+  const activeCandidate = selectedCell
+    ? candidates.find((c) => c.id === selectedCell.candidateId) ?? null
+    : null;
+  const activeRequirement = selectedCell
+    ? requirements.find((r) => r.key === selectedCell.requirementKey) ?? null
+    : null;
+  const activeAssessment =
+    activeCandidate && activeRequirement
+      ? getCandidateCell(activeCandidate, activeRequirement.key)
+      : null;
+
+  const topScore = ranked[0] ?? null;
+
+  return (
+    <section
+      id="existing-solutions"
+      aria-label="Existing solution discovery and comparison matrix"
+      className="space-y-4 rounded-2xl border border-slate-800 bg-[#111725] p-5 sm:p-6"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+            Step 2 · Check Before Building ($0 Local &amp; Catalog Discovery)
+          </div>
+          <h2 className="text-lg font-bold text-slate-100">
+            Existing Solution Discovery &amp; Coverage Matrix
+          </h2>
+          <p className="max-w-3xl text-xs leading-relaxed text-slate-400">
+            See whether an existing {appName} solution or third-party product already meets your Must-Haves—or
+            pinpoint the exact unmet gap worth publishing. Click any matrix cell to view or verify evidence.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={searchingInternal}
+            onClick={handleSearchInternal}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/10 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-400/20 disabled:opacity-60"
+          >
+            <Search size={13} aria-hidden="true" />
+            {searchingInternal ? "Checking..." : `Check Existing ${appName} Specs`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-sky-400/50"
+          >
+            <Plus size={13} aria-hidden="true" />
+            Add Candidate
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyPrompt}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-emerald-400/50"
+          >
+            {promptCopied ? (
+              <>
+                <Check size={12} className="text-emerald-400" aria-hidden="true" />
+                Copied Research Prompt
+              </>
+            ) : (
+              <>
+                <Copy size={12} aria-hidden="true" />
+                Copy Research Prompt
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowImport((v) => !v);
+              setImportError(null);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-emerald-400/50"
+          >
+            <FileJson size={12} aria-hidden="true" />
+            Import Matrix JSON
+          </button>
+        </div>
+      </div>
+
+      {seededToolNames.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#0d111a] px-3.5 py-2.5 text-xs">
+          <span className="text-slate-400">Tools mentioned in your interview:</span>
+          {seededToolNames.map((toolName) => {
+            const added = candidates.some((c) => c.name.toLowerCase() === toolName.toLowerCase());
+            return (
+              <button
+                key={toolName}
+                type="button"
+                disabled={added}
+                onClick={() =>
+                  addCandidateRecord({
+                    id: `seeded-${toolName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+                    name: toolName,
+                    kind: "EXISTING_PRODUCT",
+                    url: null,
+                    pricing: null,
+                    summary: "Mentioned during guided interview.",
+                    assessments: [],
+                  })
+                }
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                  added
+                    ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+                    : "border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/50"
+                }`}
+              >
+                {added ? `✓ ${toolName}` : `+ Compare ${toolName}`}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {internalError && (
+        <div role="alert" className="rounded-lg border border-rose-400/35 bg-rose-400/10 px-3 py-2 text-xs text-rose-200">
+          {internalError}
+        </div>
+      )}
+
+      {internalMatches !== null && (
+        <div className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-400/5 p-3.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-sky-200">
+              Existing public {appName} specs matching your draft ({internalMatches.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setInternalMatches(null)}
+              className="text-[11px] text-slate-400 hover:text-slate-200"
+            >
+              Hide
+            </button>
+          </div>
+          {internalMatches.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No closely matching public {appName} specs found yet—your idea looks fresh!
+            </p>
+          ) : (
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {internalMatches.map((m) => (
+                <li
+                  key={m.slug}
+                  className="flex flex-col justify-between gap-2 rounded-lg border border-slate-800 bg-[#0d111a] p-3 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <Link
+                        href={`/projects/${encodeURIComponent(m.slug)}`}
+                        target="_blank"
+                        className="font-bold text-slate-100 hover:text-sky-300 hover:underline"
+                      >
+                        {m.title}
+                      </Link>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                          m.status === "ACCEPTED"
+                            ? "bg-emerald-400/15 text-emerald-300"
+                            : "bg-sky-400/15 text-sky-300"
+                        }`}
+                      >
+                        {m.status}
+                      </span>
+                    </div>
+                    <p className="line-clamp-2 text-[11px] text-slate-400">
+                      {m.acceptedSolution?.summary ?? m.description}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="font-mono text-[10px] text-slate-500">
+                      Matched: {m.matchedTerms.join(", ")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleAddInternalMatchToMatrix(m)}
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-sky-300 hover:border-sky-400/50"
+                    >
+                      + Add to Matrix
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {showAddForm && (
+        <form
+          onSubmit={handleAddManualCandidate}
+          className="space-y-3 rounded-xl border border-slate-700 bg-[#0d111a] p-4 text-xs"
+        >
+          <div className="font-semibold text-slate-100">Add an existing product or open-source candidate</div>
+          {addError && <p className="text-rose-300">{addError}</p>}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Product name (e.g., Amadine) *"
+              required
+              className="rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-slate-100 focus:border-sky-400 focus:outline-none"
+            />
+            <input
+              value={newUrl}
+              onChange={(e) => setNewUrl(e.target.value)}
+              placeholder="Website URL (https://...)"
+              className="rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-slate-100 focus:border-sky-400 focus:outline-none"
+            />
+            <input
+              value={newPricing}
+              onChange={(e) => setNewPricing(e.target.value)}
+              placeholder="Pricing (e.g., $20 one-time / MIT)"
+              className="rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-slate-100 focus:border-sky-400 focus:outline-none"
+            />
+          </div>
+          <input
+            value={newSummary}
+            onChange={(e) => setNewSummary(e.target.value)}
+            placeholder="Brief note on what this product does (optional)"
+            className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-slate-100 focus:border-sky-400 focus:outline-none"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:text-slate-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-sky-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-sky-300"
+            >
+              Add to Matrix
+            </button>
+          </div>
+        </form>
+      )}
+
+      {showImport && (
+        <div className="space-y-2.5 rounded-xl border border-emerald-400/30 bg-[#0d111a] p-4 text-xs">
+          <div className="space-y-1">
+            <div className="font-semibold text-slate-100">
+              Import Existing Alternatives Matrix JSON (BYO-AI, $0 Cost)
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Click <strong>Copy Research Prompt</strong> above, run it in ChatGPT, Claude, or Perplexity, and
+              paste the <code className="font-mono text-sky-300">getreqs.alternatives.v1</code> JSON below.
+              Imported claims start as <strong>Documented</strong> until you test or confirm them.
+            </p>
+          </div>
+          {importError && <p className="text-rose-300">{importError}</p>}
+          <textarea
+            rows={5}
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            placeholder='{"schemaVersion": "getreqs.alternatives.v1", "candidates": [...]}'
+            className="w-full rounded-lg border border-slate-700 bg-[#07090e] p-2.5 font-mono text-[11px] text-slate-200 focus:border-emerald-400 focus:outline-none"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowImport(false)}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleImportJson}
+              className="rounded-lg bg-emerald-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-emerald-300"
+            >
+              Import Candidates
+            </button>
+          </div>
+        </div>
+      )}
+
+      {importWarnings.length > 0 && (
+        <div className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+          {importWarnings.join(" ")}
+        </div>
+      )}
+
+      {candidates.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-800 bg-[#0d111a] p-5 text-xs text-slate-400">
+          <p className="font-medium text-slate-300">No existing candidates in your comparison matrix yet.</p>
+          <p className="mt-1">
+            Click <strong>Check Existing {appName} Specs</strong>, <strong>Add Candidate</strong> manually, or{" "}
+            <strong>Copy Research Prompt</strong> to evaluate third-party tools with your own AI assistant and
+            paste the JSON back here.
+          </p>
+        </div>
+      ) : requirements.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-800 bg-[#0d111a] p-4 text-xs text-slate-400">
+          Add at least one requirement above to score your {candidates.length} candidate
+          {candidates.length === 1 ? "" : "s"} against your criteria.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {topScore && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                topScore.outcome === "COMPLETE_MATCH"
+                  ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-100"
+                  : topScore.outcome === "DEALBREAKER_FAILED"
+                    ? "border-rose-400/35 bg-rose-400/10 text-rose-100"
+                    : "border-sky-400/35 bg-sky-400/10 text-sky-100"
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {topScore.outcome === "COMPLETE_MATCH" ? (
+                  <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                ) : topScore.outcome === "DEALBREAKER_FAILED" ? (
+                  <XCircle size={15} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle size={15} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
+                )}
+                <div>
+                  {topScore.outcome === "COMPLETE_MATCH" ? (
+                    <>
+                      <strong>Complete match found:</strong> {topScore.candidate.name} satisfies all{" "}
+                      {topScore.mustTotal} Must-Have requirements ({topScore.verifiedCellCount}/
+                      {topScore.totalCellCount} human-verified). Try it before asking builders to recreate it!
+                    </>
+                  ) : topScore.outcome === "DEALBREAKER_FAILED" ? (
+                    <>
+                      <strong>No full match yet:</strong> Even top candidate {topScore.candidate.name} misses
+                      Must-Have {topScore.unmetMustKeys.join(", ")}. Good signal that this spec is worth
+                      publishing!
+                    </>
+                  ) : (
+                    <>
+                      <strong>Partial match ({topScore.candidate.name}):</strong> {topScore.mustMet}/
+                      {topScore.mustTotal} Must-Haves met
+                      {topScore.unknownMustKeys.length > 0
+                        ? ` · ${topScore.unknownMustKeys.length} still need verification (${topScore.unknownMustKeys.join(", ")})`
+                        : ""}
+                      . Click cells below to confirm evidence or publish the remaining gap.
+                    </>
+                  )}
+                </div>
+              </div>
+              {topScore.outcome !== "COMPLETE_MATCH" &&
+                topScore.remainingGapKeys.length > 0 &&
+                onFocusUnmetGaps && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFocusUnmetGaps(topScore.remainingGapKeys, topScore.candidate.name)
+                    }
+                    className="shrink-0 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-sky-400/50"
+                  >
+                    Note Unmet Gaps in Spec
+                  </button>
+                )}
+            </div>
+          )}
+
+          <div className="overflow-x-auto rounded-xl border border-slate-800">
+            <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 bg-[#0d111a]">
+                  <th className="p-3 font-mono text-[11px] uppercase tracking-wider text-slate-400">
+                    Requirement
+                  </th>
+                  {ranked.map((entry, idx) => (
+                    <th key={entry.candidate.id} className="min-w-[140px] p-3 align-top">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[10px] text-slate-500">#{idx + 1}</span>
+                            {entry.candidate.url ? (
+                              <a
+                                href={entry.candidate.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-bold text-slate-100 hover:text-sky-300 hover:underline"
+                              >
+                                {entry.candidate.name}
+                                <ExternalLink size={10} aria-hidden="true" />
+                              </a>
+                            ) : (
+                              <span className="font-bold text-slate-100">{entry.candidate.name}</span>
+                            )}
+                          </div>
+                          {entry.candidate.pricing && (
+                            <div className="text-[10px] font-normal text-slate-400">
+                              {entry.candidate.pricing}
+                            </div>
+                          )}
+                          <div className="font-mono text-[10px] text-sky-300">
+                            {entry.mustMet}/{entry.mustTotal} MUST · {entry.matchPercent}%
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Remove candidate ${entry.candidate.name}`}
+                          onClick={() => handleRemoveCandidate(entry.candidate.id)}
+                          className="text-slate-600 hover:text-rose-300"
+                        >
+                          <Trash2 size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {requirements.map((req) => (
+                  <tr key={req.key} className="bg-[#111725]">
+                    <td className="p-3 align-top">
+                      <div className="flex items-start gap-2">
+                        <span className="font-mono text-[10px] text-slate-500">{req.key}</span>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            req.priority === "MUST_HAVE"
+                              ? "bg-sky-400/15 text-sky-300"
+                              : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {req.priority === "MUST_HAVE" ? "MUST" : "NICE"}
+                        </span>
+                        <span className="text-slate-200">{req.title}</span>
+                      </div>
+                    </td>
+                    {ranked.map((entry) => {
+                      const cell = getCandidateCell(entry.candidate, req.key);
+                      const badge = STATUS_BADGE[cell.status];
+                      const isSelected =
+                        selectedCell?.candidateId === entry.candidate.id &&
+                        selectedCell?.requirementKey === req.key;
+                      return (
+                        <td key={entry.candidate.id} className="p-2 text-center align-middle">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedCell({
+                                candidateId: entry.candidate.id,
+                                requirementKey: req.key,
+                              })
+                            }
+                            aria-label={`${entry.candidate.name} ${req.key}: ${badge.label} (${SOURCE_LABELS[cell.source]}). Click to inspect or edit evidence.`}
+                            className={`inline-flex w-full flex-col items-center justify-center rounded-lg border px-2 py-1.5 transition ${badge.cellClass} ${
+                              isSelected ? "ring-2 ring-sky-400" : ""
+                            }`}
+                          >
+                            <span className="font-mono text-xs font-bold">
+                              {badge.symbol} {badge.label}
+                            </span>
+                            <span className="text-[10px] opacity-80">
+                              {cell.source === "REQUESTER_CONFIRMED"
+                                ? "Confirmed"
+                                : cell.source === "COMMUNITY_TESTED"
+                                  ? "Tested"
+                                  : "Doc"}
+                            </span>
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {activeCandidate && activeRequirement && activeAssessment && (
+            <div
+              aria-label="Selected cell evidence inspector"
+              className="space-y-3 rounded-xl border border-sky-400/35 bg-[#0d111a] p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-mono text-[11px] font-semibold text-sky-300">
+                    {activeCandidate.name} · {activeRequirement.key}
+                  </span>
+                  <p className="text-slate-200">{activeRequirement.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCell(null)}
+                  className="text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="cell-status" className="block font-semibold text-slate-300">
+                    Assessment Status
+                  </label>
+                  <select
+                    id="cell-status"
+                    value={activeAssessment.status}
+                    onChange={(e) =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        status: e.target.value as AlternativeCellStatus,
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  >
+                    <option value="MET">✓ Met</option>
+                    <option value="PARTIAL">~ Partial</option>
+                    <option value="UNMET">✕ Unmet (Gap / Dealbreaker)</option>
+                    <option value="UNKNOWN">? Unknown (Needs Verification)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="cell-source" className="block font-semibold text-slate-300">
+                    Verification Level
+                  </label>
+                  <select
+                    id="cell-source"
+                    value={activeAssessment.source}
+                    onChange={(e) =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        source: e.target.value as AlternativeEvidenceSource,
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  >
+                    <option value="DOCUMENTED">Documented (docs / marketing claim)</option>
+                    <option value="COMMUNITY_TESTED">Independently tested</option>
+                    <option value="REQUESTER_CONFIRMED">Requester-confirmed (hands-on)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="cell-evidence" className="block font-semibold text-slate-300">
+                    Evidence / Explanation
+                  </label>
+                  <textarea
+                    id="cell-evidence"
+                    rows={2}
+                    value={activeAssessment.evidence ?? ""}
+                    onChange={(e) =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        evidence: e.target.value || null,
+                      })
+                    }
+                    placeholder="What docs or hands-on test showed..."
+                    className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="cell-uncertainty" className="block font-semibold text-slate-300">
+                    Remaining Uncertainty
+                  </label>
+                  <textarea
+                    id="cell-uncertainty"
+                    rows={2}
+                    value={activeAssessment.uncertainty ?? ""}
+                    onChange={(e) =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        uncertainty: e.target.value || null,
+                      })
+                    }
+                    placeholder="What still needs hands-on confirmation?"
+                    className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="cell-url" className="block font-semibold text-slate-300">
+                  Source URL (optional, https://)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="cell-url"
+                    value={activeAssessment.sourceUrl ?? ""}
+                    onChange={(e) =>
+                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                        sourceUrl: e.target.value.trim() || null,
+                      })
+                    }
+                    placeholder="https://example.com/features"
+                    className="flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  />
+                  {sanitizeExternalHttpsUrl(activeAssessment.sourceUrl) && (
+                    <a
+                      href={sanitizeExternalHttpsUrl(activeAssessment.sourceUrl)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sky-300 hover:underline"
+                    >
+                      Open
+                      <ExternalLink size={11} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+            <HelpCircle size={12} aria-hidden="true" />
+            Tip: Updating any requirement or toggling MUST / NICE above immediately recalculates candidate coverage.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
