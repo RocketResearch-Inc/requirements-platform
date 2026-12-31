@@ -333,30 +333,34 @@ export function detectIdeaCategory(ideaText: string): IdeaCategoryId {
   return "general";
 }
 
+// Only collapse complete, known exclusions. Compound and custom requirements
+// can contain independent obligations even when they mention the same topic.
+function aiExclusion(rule: string): "all" | "generative" | "mandatory" | null {
+  const text = rule.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!]$/, "");
+  if (/^(?:ai[- ]free|(?:no|zero|without) ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(strict zero-ai\))?)$/.test(text)) return "all";
+  if (/^(?:no|zero|without) generative ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(not even optional(?: or toggleable)?\))?$/.test(text)) return "generative";
+  if (text === "no mandatory ai features, prompts, or bundled ai tools") return "mandatory";
+  return null;
+}
+
 export function findOverlappingAiConstraints(constraints: readonly string[]): string[] {
-  return constraints.filter((c) =>
-    /\b(no\s+(?:mandatory\s+|bundled\s+|built[- ]in\s+|forced\s+|required\s+|generative\s+)?ai|ai[- ]free|without\s+(?:mandatory\s+|bundled\s+|built[- ]in\s+|generative\s+)?ai|generative\s+ai)\b/i.test(c),
-  );
+  const exclusions = constraints.filter((rule) => aiExclusion(rule) !== null);
+  if (exclusions.length < 2) return [];
+  if (exclusions.some((rule) => aiExclusion(rule) === "all")) return exclusions;
+  // Banning generative AI and banning mandatory AI are independent constraints.
+  for (const kind of ["generative", "mandatory"] as const) {
+    const group = exclusions.filter((rule) => aiExclusion(rule) === kind);
+    if (group.length > 1) return group;
+  }
+  return [];
 }
 
 export function mergeOverlappingAiConstraints(constraints: readonly string[]): string[] {
-  const aiItems = findOverlappingAiConstraints(constraints);
-  if (aiItems.length < 2) return [...constraints];
-  // Keep the most specific / strictest phrasing (longest detailed non-preset or explicit "anywhere/optional" phrasing).
-  const preferred = [...aiItems].sort((a, b) => {
-    const score = (s: string) =>
-      (/(?:anywhere|including optional|not even optional|paid add-?ons?)/i.test(s) ? 100 : 0) + s.length;
-    return score(b) - score(a);
-  })[0];
-  let keptPreferred = false;
-  return constraints.filter((c) => {
-    if (!aiItems.includes(c)) return true;
-    if (c === preferred && !keptPreferred) {
-      keptPreferred = true;
-      return true;
-    }
-    return false;
-  });
+  const group = findOverlappingAiConstraints(constraints);
+  const keep = group.find((item) => aiExclusion(item) === "all") ?? group[0];
+  return constraints.filter((item, i) =>
+    !group.includes(item) || (item === keep && i === constraints.indexOf(keep)),
+  );
 }
 
 export function resolveInterviewProfile(answers: GuidedInterviewAnswers): IdeaCategoryProfile {

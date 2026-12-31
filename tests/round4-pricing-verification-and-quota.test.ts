@@ -515,3 +515,52 @@ test("Round 4 prompt and UI wiring preserve quota state, read-only GET endpoint,
   assert.match(providers, /An omission from a brief App Store listing or summary format list is NOT proof of Unmet/);
   assert.match(providers, /compound requirements/);
 });
+
+test("changing an imported claim to a hands-on source cannot reuse the documentation as a test", () => {
+  const cell = makeDocumentedAssessments()[0];
+  const verifiedContextKey = computeVerificationContextKey({
+    requirementTitle: MUST_REQS[0].title, description: BASE_DESCRIPTION,
+  });
+  for (const source of ["REQUESTER_CONFIRMED", "COMMUNITY_TESTED"] as const) {
+    const changed = { ...cell, source, verifiedContextKey };
+    assert.equal(isCellHumanVerified(changed), false);
+    assert.equal(isCellHumanVerified({ ...changed, handsOnNotes: "Edited and reopened a layered file" }), true);
+  }
+});
+
+test("unresolved uncertainty blocks both positive and negative evidence", () => {
+  for (const status of ["MET", "UNMET"] as const) {
+    for (const uncertainty of ["Unknown whether layers survive", "Pending vendor reply", "TBD", "No evidence yet"]) {
+      const cell = { ...makeDocumentedAssessments(status)[0], uncertainty };
+      assert.equal(isCellSubstantiated(cell), false, uncertainty);
+      assert.equal(isCellHumanVerified({ ...cell, source: "COMMUNITY_TESTED", handsOnNotes: "Opened the example file." }), false);
+    }
+  }
+});
+
+test("merge only exclusions implied by a stronger rule and preserve independent constraints", () => {
+  const preset = "No mandatory AI features, prompts, or bundled AI tools";
+  for (const pair of [[preset, "No AI"], ["No AI", preset]]) {
+    assert.deepEqual(mergeOverlappingAiConstraints(pair), ["No AI"]);
+  }
+  for (const distinct of ["No AI training on user files", "No AI and no telemetry", "Require generative AI for diagrams"]) {
+    const rules = [preset, distinct];
+    assert.deepEqual(findOverlappingAiConstraints(rules), []);
+    assert.deepEqual(mergeOverlappingAiConstraints(rules), rules);
+  }
+  const gen = "No generative AI features (not even optional)";
+  assert.deepEqual(mergeOverlappingAiConstraints([preset, gen]), [preset, gen]);
+  assert.deepEqual(mergeOverlappingAiConstraints([gen, gen.replace("optional", "optional or toggleable")]).length, 1);
+});
+
+test("open-ended amounts and truncated tiers cannot clear a hard cap", () => {
+  for (const p of ["$15/year+", "As low as $10/year", "$15/year plus required extras", "$10/year + tax"]) {
+    assert.equal(evaluateCandidateBudgetFit(p, HARD_CEILING).status, "UNKNOWN", p);
+  }
+  const imported = parseAlternativesImportJson(JSON.stringify({
+    schemaVersion: "getreqs.alternatives.v1",
+    candidates: [{ name: "Ink", pricing: "$10/year " + "basic ".repeat(17) + "or $140/year" }],
+  }), MUST_REQS);
+  assert.ok(imported.ok);
+  assert.equal(evaluateCandidateBudgetFit(imported.candidates[0].pricing, HARD_CEILING).status, "UNKNOWN");
+});

@@ -160,9 +160,14 @@ function isSubstantiveText(raw: string | null | undefined): boolean {
   return note.length >= 8 && !GENERIC_PLACEHOLDER_EVIDENCE.test(note);
 }
 
+function unresolved(cell: AlternativeAssessment): boolean {
+  const uncertainty = cell.uncertainty?.trim() ?? "";
+  return GENERIC_PLACEHOLDER_EVIDENCE.test(uncertainty) || CONTRADICTORY_UNCERTAINTY.test(uncertainty);
+}
+
 function hasEvidenceNote(cell: AlternativeAssessment): boolean {
   if (cell.status === "UNKNOWN") return false;
-  if (CONTRADICTORY_UNCERTAINTY.test(cell.uncertainty?.trim() ?? "")) return false;
+  if (unresolved(cell)) return false;
   return isSubstantiveText(cell.evidence);
 }
 
@@ -203,8 +208,9 @@ export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
     return false;
   }
   if (cell.status === "UNKNOWN") return false;
-  if (CONTRADICTORY_UNCERTAINTY.test(cell.uncertainty?.trim() ?? "")) return false;
-  if (cell.handsOnNotes !== undefined) {
+  if (unresolved(cell)) return false;
+  // Only legacy saved assessments use the single evidence field for observations.
+  if (cell.handsOnNotes !== undefined || cell.verifiedContextKey != null) {
     return isSubstantiveText(cell.handsOnNotes);
   }
   return isSubstantiveText(cell.evidence);
@@ -267,7 +273,7 @@ function extractPricePoints(text: string): ParsedPricePoint[] {
   // Reject unsupported dollar currencies, ranges, and starting/lower-bound/incomplete totals.
   if (
     /\b(?:CAD|AUD|NZD|HKD|SGD|MXN|BRL|TWD)\b|\b(?!US\$|USD\$)[a-z]+\$|\d\s*(?:[-–—]|to)\s*[$€£]?\d/i.test(cleaned) ||
-    /\b(?:from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|plus\s+(?:mandatory\s+)?fees?|mandatory\s+fees?|base\s+plan|required\s+upgrade)\b|\+\s*(?:mandatory\s+)?(?:fees?|pro\b|add-?on)/i.test(cleaned)
+    /\b(?:as low as|at least|plus required|plus tax|from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|plus\s+(?:mandatory\s+)?fees?|mandatory\s+fees?|base\s+plan|required\s+upgrade)\b|\+/i.test(cleaned)
   ) {
     return [];
   }
@@ -923,7 +929,10 @@ export function parseAlternativesImportJson(
       kind: "EXISTING_PRODUCT",
       url,
       summary: normalizeText(item.summary, 280),
-      pricing: normalizeText(item.pricing, 100),
+      // Never compare a truncated prefix that might omit a required tier or fee.
+      pricing: typeof item.pricing === "string" && item.pricing.trim().length > 100
+        ? "Unknown (price description too long)"
+        : normalizeText(item.pricing, 100),
       pricingSource: "DOCUMENTED",
       pricingConflict: null,
       assessments,

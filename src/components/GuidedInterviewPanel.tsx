@@ -1,5 +1,6 @@
 "use client";
 
+import { QuotaResetTime } from "./ExistingSolutionsMatrix";
 import { useState } from "react";
 import {
   ArrowLeft,
@@ -55,18 +56,6 @@ interface GuidedInterviewPanelProps {
   isProActive?: boolean;
   aiQuota?: QuotaBadge | null;
   onUpdateAiQuota?: (next: QuotaBadge | null) => void;
-}
-
-function formatResetTimestamp(resetAt: string): string {
-  try {
-    return new Date(resetAt).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZoneName: "short",
-    });
-  } catch {
-    return resetAt;
-  }
 }
 
 const PRICING_CHIPS = [
@@ -441,7 +430,7 @@ export function GuidedInterviewPanel({
                       {aiQuota.remaining} of {aiQuota.limit}
                     </strong>{" "}
                     remaining in this 30-day window
-                    {aiQuota.resetAt ? ` · Next slot resets ${formatResetTimestamp(aiQuota.resetAt)}` : ""}.
+                    {aiQuota.resetAt ? <> · Next slot resets <QuotaResetTime resetAt={aiQuota.resetAt} /></> : ""}.
                   </p>
                 )}
                 {aiQuestions.length > 0 && (
@@ -1020,8 +1009,8 @@ export function GuidedInterviewPanel({
                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-2 text-[11px] text-sky-100"
                     >
                       <span>
-                        {overlapping.length} AI rules overlap — keep the stricter requirement{" "}
-                        <strong className="text-sky-200">&ldquo;{kept}&rdquo;</strong> and remove the duplicate?
+                        {overlapping.length} AI rules overlap. Keep{" "}
+                        <strong className="text-sky-200">&ldquo;{kept}&rdquo;</strong> and remove the redundant wording?
                       </span>
                       <button
                         type="button"

@@ -81,7 +81,7 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
         allowReadOnlyPreview: config.allowReadOnlyPreview,
         aiConfig,
       });
-      if (discoveryConfig.enabled) {
+      if (discoveryConfig.enabled && (!discoveryConfig.requirePro || isProActive)) {
         const snap = await peekPerUserMonthlyQuota({
           bucket: "ai-discovery-monthly",
           userId: user.id,
@@ -94,7 +94,7 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
         }
       }
     }
-    if (aiInterviewEnabled && aiConfig.specAssistEnabled) {
+    if (aiInterviewEnabled && aiConfig.specAssistEnabled && (!aiConfig.requirePro || isProActive)) {
       const snap = await peekPerUserMonthlyQuota({
         bucket: "ai-spec-monthly",
         userId: user.id,

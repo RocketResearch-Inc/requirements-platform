@@ -3,6 +3,7 @@ import { loadAiAssistConfig } from "@/lib/ai/config";
 import { loadAiDiscoveryConfig } from "@/lib/ai/discovery-config";
 import { discoverExternalAlternativeSolutions } from "@/lib/ai/discovery-service";
 import { canAccessAiPilot } from "@/lib/ai/pilot";
+import { isProMemberActive } from "@/lib/entitlements";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { publicFeedWhere } from "@/lib/feed-selection";
@@ -53,6 +54,12 @@ export async function GET() {
     return NextResponse.json(
       { error: "External solution discovery is disabled." },
       { status: 503, headers: NO_STORE_HEADERS },
+    );
+  }
+  if (discoveryConfig.requirePro && !isProMemberActive(user)) {
+    return NextResponse.json(
+      { error: "Pro membership required." },
+      { status: 403, headers: NO_STORE_HEADERS },
     );
   }
   try {

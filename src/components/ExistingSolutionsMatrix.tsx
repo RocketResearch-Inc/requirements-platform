@@ -2,7 +2,7 @@
 
 import { GroundedSearchResult } from "@/components/GroundedSearchResult";
 import type { GroundedAnswer } from "@/lib/ai/discovery-providers";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -64,11 +64,18 @@ interface ExistingSolutionsMatrixProps {
   onUpdateQuota?: (personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) => void;
 }
 
+export function QuotaResetTime({ resetAt }: { resetAt: string }) {
+  // Match server and client during hydration before applying the browser time zone.
+  const [local, setLocal] = useState(false);
+  useEffect(() => setLocal(true), []);
+  return <time dateTime={resetAt}>{local ? formatResetTimestamp(resetAt) : resetAt}</time>;
+}
+
 function formatResetTimestamp(resetAt: string): string {
   try {
     return new Date(resetAt).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
+      year: "numeric", month: "short", day: "numeric",
+      hour: "numeric", minute: "2-digit", second: "2-digit",
       timeZoneName: "short",
     });
   } catch {
@@ -417,7 +424,7 @@ export function ExistingSolutionsMatrix({
         c.id === candidateId
           ? {
               ...c,
-              pricing: trimmed || null,
+              pricing: trimmed ? pricingText : null,
               pricingSource: trimmed ? "MANUAL" : undefined,
               pricingConflict: null,
             }
@@ -533,7 +540,7 @@ export function ExistingSolutionsMatrix({
           {aiDiscoveryEnabled && (
             <button
               type="button"
-              disabled={aiDiscovering || requirements.length === 0 || discoveryQuotaExhausted}
+              disabled={aiDiscovering || refreshingQuota || requirements.length === 0 || discoveryQuotaExhausted}
               onClick={handleRunAiWebDiscovery}
               title={
                 discoveryQuotaExhausted
@@ -623,7 +630,7 @@ export function ExistingSolutionsMatrix({
                   </strong>{" "}
                   remaining in this 30-day window
                   {discoveryQuota.resetAt
-                    ? ` · Next slot resets ${formatResetTimestamp(discoveryQuota.resetAt)}`
+                    ? <> · Next slot resets <QuotaResetTime resetAt={discoveryQuota.resetAt} /></>
                     : ""}
                 </span>
               )}
@@ -633,15 +640,15 @@ export function ExistingSolutionsMatrix({
                   <strong className={sharedQuotaExhausted ? "text-amber-300" : "text-slate-200"}>
                     {sharedDiscoveryQuota.remaining} of {sharedDiscoveryQuota.limit}
                   </strong>{" "}
-                  remaining today
-                  {sharedDiscoveryQuota.resetAt && sharedQuotaExhausted
-                    ? ` · Resets ${formatResetTimestamp(sharedDiscoveryQuota.resetAt)}`
+                  remaining in the rolling 24-hour window
+                  {sharedDiscoveryQuota.resetAt
+                    ? <> · Next slot resets <QuotaResetTime resetAt={sharedDiscoveryQuota.resetAt} /></>
                     : ""}
                 </span>
               )}
               <button
                 type="button"
-                disabled={refreshingQuota}
+                disabled={refreshingQuota || aiDiscovering}
                 onClick={handleRefreshQuota}
                 className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
               >
@@ -943,7 +950,7 @@ export function ExistingSolutionsMatrix({
                       the flagged cells below before treating this candidate as a confirmed match.
                     </>
                   ) : topScore.outcome === "NEEDS_VERIFICATION" &&
-                    topScore.candidate.pricingConflict ? (
+                    topScore.budgetEvaluation.status === "UNKNOWN" && topScore.candidate.pricingConflict ? (
                     <>
                       <strong>Price conflict to resolve ({topScore.candidate.name}):</strong> Your manual price
                       differs from the latest imported price ({topScore.candidate.pricingConflict}). Choose which
@@ -1086,14 +1093,14 @@ export function ExistingSolutionsMatrix({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {budgetSummary && (
+                {(budgetSummary || candidates.some((item) => item.pricingConflict)) && (
                   <tr className="bg-[#0d111a]/70">
                     <td className="p-3 align-top">
                       <div className="flex items-start gap-2">
                         <span className="shrink-0 rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200">
                           BUDGET
                         </span>
-                        <span className="text-slate-200">{budgetSummary}</span>
+                        <span className="text-slate-200">{budgetSummary || "Resolve conflicting prices"}</span>
                       </div>
                     </td>
                     {ranked.map((entry) => (
@@ -1312,7 +1319,8 @@ export function ExistingSolutionsMatrix({
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                         source: nextSource,
                         verifiedContextKey:
-                          nextSource !== "DOCUMENTED" ? activeContextKey : null,
+                          activeAssessment.verifiedContextKey ?? (nextSource !== "DOCUMENTED" ? activeContextKey : null),
+                        handsOnNotes: activeAssessment.handsOnNotes ?? null,
                       });
                     }}
                     className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
