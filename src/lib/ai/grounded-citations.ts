@@ -242,6 +242,29 @@ export interface GroundedDiscoveryReview {
 const SPECULATIVE_PUBLISHER_REGEX =
   /\s*\((?:by\s+)?[^)]*(?:\/|or\s+official|possibly|likely|uncertain|unknown\s+(?:developer|publisher))[^)]*\)\s*$/i;
 const MALFORMED_BRACKET_REGEX = /\[(?![\d]+\])[^\]]{2,40}\]/g;
+const OFFICIAL_STORE_HOST_REGEX =
+  /(?:^|\.)(?:apple\.com|play\.google\.com|github\.com|gitlab\.com|microsoft\.com|flathub\.org|steampowered\.com|brew\.sh|f-droid\.org|chromewebstore\.google\.com|addons\.mozilla\.org)$/i;
+const NAMED_FORMAT_REGEX =
+  /\b(SVG|PDF|PNG|JPEG|JPG|WEBP|TIFF|PSD|EPS|DXF|DWG|STEP|STL|OBJ|FBX|GLTF|WAV|FLAC|MP3|MIDI|VST3|AU|CLAP|CSV|TSV|JSON|YAML|TOML|XML|SQLITE|OFX|QFX|QIF|BIBTEX|LATEX|MARKDOWN|EPUB|DOCX|ODT|OPML|CALDAV|CARDDAV|WEBDAV|IMAP|SMTP|S3)\b/gi;
+
+function stripMarkdownDecorators(line: string): string {
+  return line
+    .trim()
+    .replace(/^#{1,4}\s+/, "")
+    .replace(/^\*{1,2}([^*]+)\*{1,2}(?=\s*(?::|$))/, "$1")
+    .trim();
+}
+
+function sourceHostLooksOfficialForProduct(sourceTitle: string, productName: string): boolean {
+  const lowerTitle = sourceTitle.trim().toLowerCase();
+  if (OFFICIAL_STORE_HOST_REGEX.test(lowerTitle)) return true;
+  const slugTokens = productName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter((t) => t.length >= 4);
+  return slugTokens.some((tok) => lowerTitle.includes(tok));
+}
 
 function normalizeClaimStatus(raw: string): GroundedClaimStatus {
   const lower = raw.trim().toLowerCase();
@@ -314,7 +337,7 @@ function reviewRequirementClaim(params: {
   if (claimedStatus === "Met") {
     // 2. Subjective UX & hardware benchmark criteria cannot be settled from marketing copy or GPU mentions.
     const asksPerformanceOrSubjective =
-      /\b(startup|launch\s+(?:time|speed)|low[- ]?latency|latency|responsiveness|fast\s+startup|uncluttered|clean\s+ui|drawing\s+feel)\b/i.test(
+      /\b(startup|launch\s+(?:time|speed)|low[- ]?latency|latency|responsiveness|fast\s+(?:startup|search)|instant\s+search|snappy|lightweight|minimal(?:ist)?\s+(?:ui|interface)|intuitive\s+(?:ui|interface)|uncluttered|clean\s+ui|drawing\s+feel|smooth\s+(?:scrolling|playback|canvas)|sub-\d+\s*ms|real[- ]?time\s+latency)\b/i.test(
         reqText,
       );
     if (asksPerformanceOrSubjective) {
@@ -325,11 +348,9 @@ function reviewRequirementClaim(params: {
     }
 
     // 3. Strict AI / telemetry / tracking exclusions cannot pass from silence, offline claims, or store summaries.
-    const asksStrictExclusion =
-      /\b(no\s+(?:generative\s+)?ai|ai[- ]free|zero[- ]ai|no\s+telemetry|usage\s+tracking|no\s+tracking)\b/i.test(
-        reqText,
-      );
-    if (asksStrictExclusion) {
+    const asksNoAi = /\b(no\s+(?:generative\s+)?ai|ai[- ]free|zero[- ]ai)\b/i.test(reqText);
+    const asksNoTelemetry = /\b(no\s+telemetry|usage\s+tracking|no\s+tracking|no\s+ads|zero[- ]knowledge)\b/i.test(reqText);
+    if (asksNoAi || asksNoTelemetry) {
       const hasExplicitZeroPolicy =
         /\b(?:explicitly\s+(?:states?|confirms?|declares?)\s+(?:no|zero)|zero\s+telemetry\s+policy|strictly\s+no\s+(?:generative\s+)?ai\s+(?:policy|statement))\b/i.test(
           expText,
@@ -339,22 +360,25 @@ function reviewRequirementClaim(params: {
         warnings.push(
           "Local-first claims or general store listings do not prove strict absence of AI features or telemetry — verify vendor policy directly.",
         );
+      } else if (asksNoAi && asksNoTelemetry && (!/\bai\b/i.test(expText) || !/\b(telemetry|track|analytics|data)\b/i.test(expText))) {
+        reviewedStatus = "Unknown";
+        warnings.push("Combined AI and telemetry exclusion was only partially addressed.");
       }
     }
 
-    // 4. Bidirectional import + export or lossless round-trip cannot pass from export-only or format-list text.
+    // 4. Bidirectional read/write, import+export, or lossless round-trip cannot pass from one-way export listings.
     const asksBidirectional =
-      /\b(?:import\s+(?:and|&|\/)\s+export|export\s+(?:and|&|\/)\s+import|round[- ]?trip|lossless|reopen\s+.*without\s+flattening)\b/i.test(
+      /\b(?:import\s+(?:and|&|\/)\s+export|export\s+(?:and|&|\/)\s+import|read\s+(?:and|&|\/)\s+write|two[- ]?way|bidirectional|round[- ]?trip|lossless|reopen\s+.*without\s+flattening)\b/i.test(
         reqText,
       );
     if (asksBidirectional) {
-      const mentionsExport = /\bexports?\b/i.test(expText);
-      const mentionsImport = /\b(?:imports?|opens?|opening|round[- ]?trip|reopen)\b/i.test(expText);
+      const mentionsExport = /\b(?:exports?|writes?|writing)\b/i.test(expText);
+      const mentionsImport = /\b(?:imports?|opens?|opening|reads?|reading|two[- ]?way|bidirectional|round[- ]?trip|reopen)\b/i.test(expText);
       const mentionsLosslessProof = /\b(?:verified\s+lossless|tested\s+round[- ]?trip)\b/i.test(expText);
       if (mentionsExport && !mentionsImport) {
         reviewedStatus = "Unknown";
         warnings.push(
-          "Cited text establishes export only — bidirectional import/export is not proven.",
+          "Cited text establishes export/write only — bidirectional import/read is not proven.",
         );
       } else if (/\b(?:lossless|without\s+flattening|round[- ]?trip)\b/i.test(reqText) && !mentionsLosslessProof) {
         reviewedStatus = "Unknown";
@@ -364,7 +388,28 @@ function reviewRequirementClaim(params: {
       }
     }
 
-    // 5. Compound requirements: check that secondary decisive clauses are actually addressed.
+    // 5. Domain-agnostic compound checks: explicit file extensions & multi-format lists.
+    const requiredExts = Array.from(
+      new Set((req?.title.match(/\.[a-z][a-z0-9]{1,9}\b/gi) ?? []).map((e) => e.toLowerCase())),
+    );
+    const missingExts = requiredExts.filter((ext) => !expText.includes(ext) && !expText.includes(ext.slice(1)));
+    if (missingExts.length > 0) {
+      reviewedStatus = "Unknown";
+      warnings.push(`Explanation does not confirm required format ${missingExts.join(", ")}.`);
+    }
+
+    const requiredFormats = Array.from(
+      new Set((req?.title.match(NAMED_FORMAT_REGEX) ?? []).map((f) => f.toUpperCase())),
+    );
+    if (requiredFormats.length >= 2) {
+      const missingFormats = requiredFormats.filter((fmt) => !new RegExp(`\\b${fmt}\\b`, "i").test(explanation));
+      if (missingFormats.length > 0) {
+        reviewedStatus = "Unknown";
+        warnings.push(`Explanation omits required format${missingFormats.length === 1 ? "" : "s"} ${missingFormats.join(", ")}.`);
+      }
+    }
+
+    // Secondary decisive workflow pairs.
     if (/\bundo\s*\/?\s*redo\b/i.test(reqText) && !/\bundo\b/i.test(expText)) {
       reviewedStatus = "Unknown";
       warnings.push("Explanation omits undo/redo — compound requirement is not fully established.");
@@ -398,38 +443,54 @@ export function reviewGroundedDiscoveryAnswer(
   const reqMap = new Map(requirements.map((r) => [r.key.toUpperCase(), r]));
 
   const products: ReviewedGroundedProduct[] = [];
+  const productPlanSources = new Map<ReviewedGroundedProduct, number[]>();
+  const productAllSources = new Map<ReviewedGroundedProduct, Set<number>>();
   let current: ReviewedGroundedProduct | null = null;
   let downgradedCount = 0;
   let hygieneWarningCount = 0;
 
   for (const line of lines) {
-    const trimmed = line.text.trim();
-    if (!trimmed) continue;
+    const rawTrimmed = line.text.trim();
+    if (!rawTrimmed) continue;
+    const trimmed = stripMarkdownDecorators(rawTrimmed);
 
-    // Plan & Price line
-    const planMatch = trimmed.match(/^(?:Plan\s*&\s*Price:\s*)+(.+)$/i);
+    // Plan & Price line (supports optional bold prefix like "**Plan & Price:** ...")
+    const normalizedPlanLine = trimmed.replace(/^\*{1,2}(Plan\s*&\s*Price:)\*{1,2}/i, "$1");
+    const planMatch = normalizedPlanLine.match(/^(?:Plan\s*&\s*Price:\s*)+(.+)$/i);
     if (planMatch) {
       if (!current) continue;
-      const duplicated = /^Plan\s*&\s*Price:\s*Plan\s*&\s*Price:/i.test(trimmed);
+      const duplicated = /^Plan\s*&\s*Price:\s*Plan\s*&\s*Price:/i.test(normalizedPlanLine);
       const cleanedPlan = planMatch[1].trim();
       current.planAndPrice = cleanedPlan;
+      productPlanSources.set(current, line.sourceIndices);
+      const srcSet = productAllSources.get(current);
+      if (srcSet) line.sourceIndices.forEach((idx) => srcSet.add(idx));
       if (duplicated) {
         current.productWarnings.push("Normalized duplicated 'Plan & Price:' heading from raw output.");
+        hygieneWarningCount += 1;
+      }
+      if (!/^unknown\b/i.test(cleanedPlan) && line.sourceIndices.length === 0) {
+        current.productWarnings.push(
+          "No official vendor or app store source cited for Plan & Price — confirm pricing directly.",
+        );
         hygieneWarningCount += 1;
       }
       continue;
     }
 
     // Hands-on check line
-    const handsOnMatch = trimmed.match(/^Still\s+needs\s+hands-on\s+check:\s*(.+)$/i);
+    const handsOnMatch = trimmed.match(/^\*{0,2}Still\s+needs\s+hands-on\s+check:\*{0,2}\s*(.+)$/i);
     if (handsOnMatch) {
       if (current) current.handsOnCheck = handsOnMatch[1].trim();
       continue;
     }
 
-    // Requirement line: "- REQ-1 (MUST): Met - reason..." or "- REQ-4 (Met): Met. reason..."
-    const reqMatch = trimmed.match(
-      /^[-*•]?\s*(REQ-\d+)\s*(?:\(([^)]+)\))?\s*:\s*(Met|Partial|Unmet|Unknown)\b[\s.:–—-]*(.*)$/i,
+    // Requirement line: "- REQ-1 (MUST): Met - reason..." or "- **REQ-4 (Met):** Met. reason..."
+    const normalizedReqLine = trimmed
+      .replace(/^[-*•]\s+/, "")
+      .replace(/^\*{1,2}(REQ-\d+(?:\s*\([^)]+\))?:?)\*{1,2}/i, "$1");
+    const reqMatch = normalizedReqLine.match(
+      /^(REQ-\d+)\s*(?:\(([^)]+)\))?\s*:\s*\*{0,2}(Met|Partial|Unmet|Unknown)\*{0,2}\b[\s.:–—-]*(.*)$/i,
     );
     if (reqMatch && current) {
       const reqKey = reqMatch[1].toUpperCase();
@@ -437,6 +498,8 @@ export function reviewGroundedDiscoveryAnswer(
       const claimedStatus = normalizeClaimStatus(reqMatch[3]);
       const explanation = reqMatch[4].trim();
       const specReq = reqMap.get(reqKey);
+      const srcSet = productAllSources.get(current);
+      if (srcSet) line.sourceIndices.forEach((idx) => srcSet.add(idx));
       const { reviewedStatus, warnings } = reviewRequirementClaim({
         req: specReq,
         claimedStatus,
@@ -463,17 +526,18 @@ export function reviewGroundedDiscoveryAnswer(
 
     // Otherwise, treat a concise standalone heading as a new product block if it looks like a product title
     // (short line without leading dash/bullet and not a boilerplate intro).
+    const headingCandidate = trimmed.replace(/^\d+[.)]\s+/, "").replace(/^\*{1,2}(.+?)\*{1,2}$/, "$1").trim();
     const looksLikeHeading =
-      trimmed.length >= 2 &&
-      trimmed.length <= 120 &&
-      !/^[-*•]/.test(trimmed) &&
-      !/^(?:Discovery summary|Note:|Sources:)/i.test(trimmed) &&
-      !/[.!?]$/.test(trimmed);
+      headingCandidate.length >= 2 &&
+      headingCandidate.length <= 120 &&
+      !/^[-*•]/.test(rawTrimmed) &&
+      !/^(?:Discovery summary|Note:|Sources:)/i.test(headingCandidate) &&
+      !/[.!?]$/.test(headingCandidate);
     if (looksLikeHeading) {
-      const hasSpeculativePublisher = SPECULATIVE_PUBLISHER_REGEX.test(trimmed);
+      const hasSpeculativePublisher = SPECULATIVE_PUBLISHER_REGEX.test(headingCandidate);
       const cleanName = hasSpeculativePublisher
-        ? trimmed.replace(SPECULATIVE_PUBLISHER_REGEX, "").trim()
-        : trimmed;
+        ? headingCandidate.replace(SPECULATIVE_PUBLISHER_REGEX, "").trim()
+        : headingCandidate;
       const productWarnings: string[] = [];
       if (hasSpeculativePublisher) {
         productWarnings.push(
@@ -482,14 +546,32 @@ export function reviewGroundedDiscoveryAnswer(
         hygieneWarningCount += 1;
       }
       current = {
-        productName: cleanName || trimmed,
-        rawHeading: trimmed,
+        productName: cleanName || headingCandidate,
+        rawHeading: headingCandidate,
         planAndPrice: null,
         handsOnCheck: null,
         productWarnings,
         requirements: [],
       };
+      productAllSources.set(current, new Set());
       products.push(current);
+    }
+  }
+
+  // Flag third-party pricing citations when official vendor/store sources are absent on the Plan & Price line.
+  for (const prod of products) {
+    if (!prod.planAndPrice || /^unknown\b/i.test(prod.planAndPrice)) continue;
+    const planIndices = productPlanSources.get(prod) ?? [];
+    if (planIndices.length === 0) continue;
+    const planTitles = planIndices.map((idx) => answer.sources[idx]?.title ?? "").filter(Boolean);
+    const hasOfficialPlanSource = planTitles.some((t) =>
+      sourceHostLooksOfficialForProduct(t, prod.productName),
+    );
+    if (!hasOfficialPlanSource && planTitles.length > 0) {
+      prod.productWarnings.push(
+        `Plan & Price cites a third-party source (${planTitles[0]}) rather than the official vendor or app store — verify pricing directly.`,
+      );
+      hygieneWarningCount += 1;
     }
   }
 

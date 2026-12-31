@@ -18,7 +18,10 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { ExistingSolutionsMatrix } from "@/components/ExistingSolutionsMatrix";
+import {
+  ExistingSolutionsMatrix,
+  type GroundedDiscoveryState,
+} from "@/components/ExistingSolutionsMatrix";
 import { GuidedInterviewPanel } from "@/components/GuidedInterviewPanel";
 import { reorderRequirements, saveRequirementDraft } from "@/lib/draft-storage";
 import { remapAssessments, type AlternativeCandidate } from "@/lib/existing-solutions";
@@ -101,6 +104,7 @@ export function SpecBuilderWorkbench({
     initialMode === "guide" ? EMPTY_DRAFT : resolveInitialDraft(initialPresetId),
   );
   const [candidates, setCandidates] = useState<AlternativeCandidate[]>([]);
+  const [groundedDiscovery, setGroundedDiscovery] = useState<GroundedDiscoveryState | null>(null);
   const [newReqTitle, setNewReqTitle] = useState("");
   const [newReqPriority, setNewReqPriority] = useState<"MUST_HAVE" | "NICE_TO_HAVE">("MUST_HAVE");
   const [previewTab, setPreviewTab] = useState<"markdown" | "json">("markdown");
@@ -336,6 +340,7 @@ export function SpecBuilderWorkbench({
                 setMode("direct");
                 setDraft(preset.draft);
                 setCandidates([]);
+                setGroundedDiscovery(null);
                 setInterviewAnswers(createInitialInterviewAnswers());
                 setNewReqTitle("");
                 setNewReqPriority("MUST_HAVE");
@@ -353,6 +358,7 @@ export function SpecBuilderWorkbench({
               setDraft(EMPTY_DRAFT);
               setInterviewAnswers(createInitialInterviewAnswers());
               setCandidates([]);
+              setGroundedDiscovery(null);
               setNewReqTitle("");
               setNewReqPriority("MUST_HAVE");
               setResetVersion((v) => v + 1);
@@ -774,6 +780,8 @@ export function SpecBuilderWorkbench({
         isProActive={isProActive}
         discoveryQuota={discoveryQuota}
         sharedDiscoveryQuota={sharedDiscoveryQuota}
+        groundedDiscovery={groundedDiscovery}
+        onChangeGroundedDiscovery={setGroundedDiscovery}
         onUpdateQuota={(personal, shared) => {
           if (personal !== undefined) setDiscoveryQuota(personal);
           if (shared !== undefined) setSharedDiscoveryQuota(shared);

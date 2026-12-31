@@ -20,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  areCandidateIdentitiesCompatible,
   buildAlternativesResearchPrompt,
   buildInternalCatalogQuery,
   buildMatrixRequirementRefs,
@@ -41,6 +42,7 @@ import {
   type AlternativeCellStatus,
   type AlternativeEvidenceSource,
   type InternalDiscoveryMatch,
+  type MatrixRequirementRef,
   type RejectedCandidateRef,
 } from "@/lib/existing-solutions";
 import type { SpecBuilderDraft } from "@/lib/spec-builder";
@@ -49,6 +51,11 @@ interface QuotaBadge {
   remaining: number;
   limit: number;
   resetAt?: string;
+}
+
+export interface GroundedDiscoveryState {
+  answer: GroundedAnswer;
+  requirementsSnapshot: MatrixRequirementRef[];
 }
 
 interface ExistingSolutionsMatrixProps {
@@ -64,6 +71,8 @@ interface ExistingSolutionsMatrixProps {
   discoveryQuota?: QuotaBadge | null;
   sharedDiscoveryQuota?: QuotaBadge | null;
   onUpdateQuota?: (personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) => void;
+  groundedDiscovery?: GroundedDiscoveryState | null;
+  onChangeGroundedDiscovery?: (next: GroundedDiscoveryState | null) => void;
 }
 
 export function QuotaResetTime({ resetAt }: { resetAt: string }) {
@@ -130,6 +139,8 @@ export function ExistingSolutionsMatrix({
   discoveryQuota: liftedDiscoveryQuota,
   sharedDiscoveryQuota: liftedSharedQuota,
   onUpdateQuota,
+  groundedDiscovery: liftedGroundedDiscovery,
+  onChangeGroundedDiscovery,
 }: ExistingSolutionsMatrixProps) {
   const requirements = useMemo(
     () => buildMatrixRequirementRefs(draft.requirements),
@@ -175,7 +186,11 @@ export function ExistingSolutionsMatrix({
   const discoveryQuotaExhausted = personalQuotaExhausted || sharedQuotaExhausted;
 
   // Manual candidate form state
-  const [answer, setAnswer] = useState<GroundedAnswer | null>(null);
+  const [localGroundedDiscovery, setLocalGroundedDiscovery] = useState<GroundedDiscoveryState | null>(null);
+  const groundedDiscovery = onChangeGroundedDiscovery
+    ? (liftedGroundedDiscovery ?? null)
+    : localGroundedDiscovery;
+  const setGroundedDiscovery = onChangeGroundedDiscovery ?? setLocalGroundedDiscovery;
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
@@ -232,7 +247,7 @@ export function ExistingSolutionsMatrix({
     setInternalError(null);
     setAiDiscoveryNote(null);
     try {
-      setAnswer(null);
+      setGroundedDiscovery(null);
       const res = await fetch("/api/ai/discover-solutions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -274,7 +289,10 @@ export function ExistingSolutionsMatrix({
         applyQuotaUpdate(nextPersonal, nextShared);
       }
       if (res.ok && json.groundedAnswer) {
-        setAnswer(json.groundedAnswer);
+        setGroundedDiscovery({
+          answer: json.groundedAnswer,
+          requirementsSnapshot: requirements,
+        });
         return;
       }
       if (!res.ok || !json.candidates) {
@@ -363,11 +381,30 @@ export function ExistingSolutionsMatrix({
     }
   }
 
-  function addCandidateRecord(candidate: AlternativeCandidate) {
-    if (candidates.some((c) => c.name.toLowerCase() === candidate.name.toLowerCase())) {
-      return;
+  function addCandidateRecord(candidate: AlternativeCandidate): boolean {
+    const duplicateSameVendor = candidates.some(
+      (c) =>
+        c.name.trim().toLowerCase() === candidate.name.trim().toLowerCase() &&
+        areCandidateIdentitiesCompatible(c.url, candidate.url),
+    );
+    if (duplicateSameVendor) {
+      return false;
     }
-    onChangeCandidates([...candidates, candidate]);
+    const differentDomainMatch = candidates.find(
+      (c) =>
+        c.name.trim().toLowerCase() === candidate.name.trim().toLowerCase() &&
+        !areCandidateIdentitiesCompatible(c.url, candidate.url),
+    );
+    onChangeCandidates([
+      ...candidates,
+      differentDomainMatch
+        ? {
+            ...candidate,
+            identityNote: `Kept separate from existing "${differentDomainMatch.name}" (${extractCandidateIdentityKey(differentDomainMatch.url) ?? "other source"}) because domain/store identity differs (${extractCandidateIdentityKey(candidate.url) ?? "new source"}).`,
+          }
+        : candidate,
+    ]);
+    return true;
   }
 
   function handleAddManualCandidate(e: React.FormEvent) {
@@ -384,7 +421,7 @@ export function ExistingSolutionsMatrix({
       return;
     }
     const trimmedPricing = newPricing.trim() || null;
-    addCandidateRecord({
+    const added = addCandidateRecord({
       id: `manual-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 28)}-${Date.now()}`,
       name,
       kind: "EXISTING_PRODUCT",
@@ -395,6 +432,12 @@ export function ExistingSolutionsMatrix({
       summary: newSummary.trim() || null,
       assessments: [],
     });
+    if (!added) {
+      setAddError(
+        `A candidate named "${name}" with a matching website is already in the matrix. Add a distinct https:// URL if this is a different product.`,
+      );
+      return;
+    }
     setNewName("");
     setNewUrl("");
     setNewPricing("");
@@ -690,11 +733,14 @@ export function ExistingSolutionsMatrix({
           )}
         </div>
       )}
-      {answer && (
+      {groundedDiscovery && (
         <GroundedSearchResult
-          answer={answer}
-          requirements={requirements}
-          dismiss={() => setAnswer(null)}
+          answer={groundedDiscovery.answer}
+          requirements={groundedDiscovery.requirementsSnapshot}
+          specChangedSinceSearch={
+            JSON.stringify(groundedDiscovery.requirementsSnapshot) !== JSON.stringify(requirements)
+          }
+          dismiss={() => setGroundedDiscovery(null)}
         />
       )}
 
@@ -1017,6 +1063,12 @@ export function ExistingSolutionsMatrix({
                       <strong>Partial match ({topScore.candidate.name}):</strong>{" "}
                       {topScore.verifiedMustMet + topScore.documentedMustMet}/{topScore.mustTotal} substantiated
                       ({topScore.verifiedMustMet}/{topScore.mustTotal} verified
+                      {topScore.staleMustKeys.length > 0
+                        ? ` · ${topScore.staleMustKeys.length} need re-check (${topScore.staleMustKeys.join(", ")})`
+                        : ""}
+                      {topScore.candidate.pricingConflict
+                        ? ` · price conflict to resolve`
+                        : ""}
                       {topScore.unverifiedMustMet > 0
                         ? ` · ${topScore.unverifiedMustMet} unverified claim${topScore.unverifiedMustMet === 1 ? "" : "s"}`
                         : ""}
@@ -1345,6 +1397,20 @@ export function ExistingSolutionsMatrix({
                     )}
                     <button
                       type="button"
+                      disabled={
+                        activeFlipped &&
+                        Boolean(activeAssessment.previousObservation) &&
+                        (activeAssessment.handsOnNotes?.trim() ?? "") ===
+                          activeAssessment.previousObservation!.handsOnNotes.trim()
+                      }
+                      title={
+                        activeFlipped &&
+                        Boolean(activeAssessment.previousObservation) &&
+                        (activeAssessment.handsOnNotes?.trim() ?? "") ===
+                          activeAssessment.previousObservation!.handsOnNotes.trim()
+                          ? "Update the hands-on observation below so it matches the new verdict before confirming."
+                          : undefined
+                      }
                       onClick={() =>
                         updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                           verifiedContextKey: activeContextKey,
@@ -1353,10 +1419,10 @@ export function ExistingSolutionsMatrix({
                           verifiedPlan: activeCandidate.pricing?.trim() || null,
                         })
                       }
-                      className="shrink-0 rounded-md border border-amber-400/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/30"
+                      className="shrink-0 rounded-md border border-amber-400/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/30 disabled:opacity-50"
                     >
                       {activeFlipped
-                        ? `Confirm ${STATUS_BADGE[activeAssessment.status].label} with current observation`
+                        ? `Confirm ${STATUS_BADGE[activeAssessment.status].label} with updated observation`
                         : "Re-confirm under current conditions"}
                     </button>
                   </div>
@@ -1451,7 +1517,8 @@ export function ExistingSolutionsMatrix({
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                         handsOnNotes: e.target.value || null,
                         verifiedContextKey: activeContextKey,
-                        verifiedStatus: activeAssessment.status,
+                        // Never silently confirm a flipped verdict on keystroke — require explicit Confirm click.
+                        ...(activeFlipped ? {} : { verifiedStatus: activeAssessment.status }),
                         verifiedIdentityKey: activeIdentityKey,
                         verifiedPlan: activeCandidate.pricing?.trim() || null,
                       })

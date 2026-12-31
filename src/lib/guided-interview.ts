@@ -308,7 +308,7 @@ const CATEGORY_PATTERNS: Array<{ id: IdeaCategoryId; regex: RegExp }> = [
   },
   {
     id: "creative-mobile",
-    regex: /\b(ipad|ios|android|apple\s*pencil|stylus|vector|illustrat|drawing|canvas|procreate|affinity|amadine|sketch|photo|audio)\b/i,
+    regex: /\b(ipad|ios|android|apple\s*pencil|stylus|vector|illustrat|drawing|canvas|procreate|affinity|amadine|sketch|photo)\b/i,
   },
   {
     id: "browser-ext",

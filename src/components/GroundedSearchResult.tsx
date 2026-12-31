@@ -41,10 +41,12 @@ export function GroundedSearchResult({
   answer,
   dismiss,
   requirements = [],
+  specChangedSinceSearch = false,
 }: {
   answer: GroundedAnswer;
   dismiss: () => void;
   requirements?: readonly GroundedReviewRequirementInput[];
+  specChangedSinceSearch?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const plainTextRef = useRef<HTMLTextAreaElement>(null);
@@ -147,6 +149,15 @@ export function GroundedSearchResult({
           </button>
         </div>
       </div>
+
+      {specChangedSinceSearch && (
+        <p
+          role="status"
+          className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200"
+        >
+          Your requirements changed since this search ran — keeping your result visible and reviewing REQ numbers against the criteria submitted to Google Search.
+        </p>
+      )}
 
       {copyError && (
         <p role="status" className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200">

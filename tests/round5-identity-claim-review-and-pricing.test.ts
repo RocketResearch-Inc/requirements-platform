@@ -12,10 +12,12 @@ import {
   isCellVerdictFlipped,
   isCellVerificationStale,
   mergeResearchCandidates,
+  parseAlternativesImportJson,
   rankAlternativeCandidates,
   type AlternativeCandidate,
 } from "../src/lib/existing-solutions.ts";
 import {
+  detectIdeaCategory,
   findOverlappingAiConstraints,
   mergeOverlappingAiConstraints,
 } from "../src/lib/guided-interview.ts";
@@ -267,7 +269,7 @@ test("reviewGroundedDiscoveryAnswer catches uncited passes, export-only, GPU/sta
   assert.equal(byKey.get("REQ-2")?.downgraded, true);
   // REQ-3 asks for lossless import+export, explanation cites export only -> downgraded to Unknown
   assert.equal(byKey.get("REQ-3")?.reviewedStatus, "Unknown");
-  assert.ok(byKey.get("REQ-3")?.warnings.some((w) => /export only/i.test(w)));
+  assert.ok(byKey.get("REQ-3")?.warnings.some((w) => /export(?:\/write)? only/i.test(w)));
   // REQ-4 had corrupted `(Met)` priority AND omitted undo/redo -> bound to MUST and downgraded
   assert.equal(byKey.get("REQ-4")?.specPriority, "MUST");
   assert.equal(byKey.get("REQ-4")?.reviewedStatus, "Unknown");
@@ -342,15 +344,23 @@ test("findOverlappingAiConstraints detects long custom AI bans alongside preset 
   assert.deepEqual(findOverlappingAiConstraints(distinctWithAi), []);
 });
 
-test("Round 5 UI & prompt wiring includes tab-focus quota sync, verdict-flip recovery, and review display", () => {
+test("Round 5 UI & prompt wiring includes tab-focus quota sync, verdict-flip recovery, lifted discovery result, and review display", () => {
   const matrix = readFileSync(
     path.join(process.cwd(), "src/components/ExistingSolutionsMatrix.tsx"),
     "utf8",
   );
   assert.match(matrix, /visibilitychange/);
   assert.match(matrix, /Revert to/);
-  assert.match(matrix, /requirements=\{requirements\}/);
+  assert.match(matrix, /requirements=\{groundedDiscovery\.requirementsSnapshot\}/);
   assert.match(matrix, /isCellVerdictFlipped/);
+  assert.match(matrix, /specChangedSinceSearch/);
+
+  const workbench = readFileSync(
+    path.join(process.cwd(), "src/components/SpecBuilderWorkbench.tsx"),
+    "utf8",
+  );
+  assert.match(workbench, /groundedDiscovery=\{groundedDiscovery\}/);
+  assert.match(workbench, /onChangeGroundedDiscovery=\{setGroundedDiscovery\}/);
 
   const groundedUi = readFileSync(
     path.join(process.cwd(), "src/components/GroundedSearchResult.tsx"),
@@ -366,4 +376,121 @@ test("Round 5 UI & prompt wiring includes tab-focus quota sync, verdict-flip rec
   assert.match(providers, /NEVER add guessed, uncertain, or slash-separated/);
   assert.match(providers, /NEVER duplicate 'Plan & Price:' twice/);
   assert.match(providers, /NEVER put Met, Partial, Unmet, or Unknown inside the parentheses/);
+});
+
+test("adversarial unseen-domain checks: built-in hard-ceiling chips, tax/discount/approx prices, ambiguous URL-less merges, and multi-domain claim review", () => {
+  // 1. Built-in PRICING_CHIPS used as Hard Ceilings must parse and enforce properly!
+  assert.equal(
+    evaluateCandidateBudgetFit("$120/year", "Free / open-source (hard ceiling — do not exceed)").status,
+    "EXCEEDS_CEILING",
+  );
+  assert.equal(
+    evaluateCandidateBudgetFit("Free", "Free / open-source (hard ceiling — do not exceed)").status,
+    "WITHIN_CEILING",
+  );
+  assert.equal(
+    evaluateCandidateBudgetFit("$50 one-time", "One-time purchase under $30 (hard ceiling — do not exceed)").status,
+    "EXCEEDS_CEILING",
+  );
+  assert.equal(
+    evaluateCandidateBudgetFit("$25 one-time", "One-time purchase under $30 (hard ceiling — do not exceed)").status,
+    "WITHIN_CEILING",
+  );
+
+  // 2. Unseen tax-excluded, approximate, discounted, and personal-only prices stay UNKNOWN
+  for (const tricky of [
+    "$29/year (excludes VAT)",
+    "$25/year before tax",
+    "~$20/year",
+    "Around $25/year",
+    "$20/year student discount",
+    "$19/year promo",
+    "Free for personal use; $99/year commercial",
+  ]) {
+    assert.equal(evaluateCandidateBudgetFit(tricky, HARD_CEILING).status, "UNKNOWN", tricky);
+  }
+
+  // 3. Same JSON import with two same-name products on distinct domains preserves BOTH;
+  //    subsequent URL-less import does not silently guess which one to overwrite.
+  const dualJson = parseAlternativesImportJson(
+    JSON.stringify({
+      schemaVersion: "getreqs.alternatives.v1",
+      candidates: [
+        { name: "Spark", url: "https://sparkmailapp.com", pricing: "$60/year", assessments: [] },
+        { name: "Spark", url: "https://spark.apache.org", pricing: "Free", assessments: [] },
+      ],
+    }),
+    REQS,
+  );
+  assert.equal(dualJson.ok, true);
+  if (!dualJson.ok) return;
+  assert.equal(dualJson.candidates.length, 2);
+
+  const afterAmbiguousImport = mergeResearchCandidates(dualJson.candidates, [
+    {
+      id: "import-spark-no-url",
+      name: "Spark",
+      kind: "EXISTING_PRODUCT",
+      url: null,
+      pricing: "$10/year",
+      pricingSource: "DOCUMENTED",
+      summary: "Ambiguous update without URL",
+      assessments: [],
+    },
+  ]);
+  assert.equal(afterAmbiguousImport.length, 3);
+  assert.equal(afterAmbiguousImport[0].pricing, "$60/year");
+  assert.equal(afterAmbiguousImport[1].pricing, "Free");
+  assert.match(afterAmbiguousImport[2].identityNote ?? "", /omitted a website URL/);
+
+  // 4. Unseen domain (desktop audio / academic reference manager):
+  //    - Desktop audio tool does NOT misroute to mobile/Apple Pencil category
+  assert.equal(detectIdeaCategory("Offline audio VST3 synth host for Linux desktop"), "general");
+
+  //    - Markdown-formatted Gemini answer in an unseen domain (BibTeX / CalDAV / QFX)
+  //      catches missing file extension, missing format from list, one-way read/write,
+  //      subjective "instant search", and third-party pricing source!
+  const unseenReqs = buildMatrixRequirementRefs([
+    { title: "Read and write .bib BibTeX and RIS files natively", priority: "MUST_HAVE" },
+    { title: "Import .qfx bank statements and export CSV and JSON", priority: "MUST_HAVE" },
+    { title: "Instant search across 50,000 notes with minimal UI", priority: "MUST_HAVE" },
+  ]);
+  const u1 = "1. **PaperVault**";
+  const u2 = "**Plan & Price:** $15/year";
+  const u3 = "- **REQ-1 (MUST):** Met - Official docs confirm writing BibTeX files.";
+  const u4 = "- **REQ-2 (MUST):** Met - Supports CSV export and bank imports.";
+  const u5 = "- **REQ-3 (MUST):** Met - Indexed SQLite backend designed for instant search.";
+  const uText = [u1, u2, u3, u4, u5].join("\n");
+  const uPos = (needle: string) => {
+    const start = Buffer.byteLength(uText.slice(0, uText.indexOf(needle)), "utf8");
+    return { startIndex: start, endIndex: start + Buffer.byteLength(needle, "utf8"), text: needle };
+  };
+  const uReview = reviewGroundedDiscoveryAnswer(
+    {
+      text: uText,
+      sources: [
+        { title: "papervault.app", uri: "https://papervault.app/docs" },
+        { title: "softwareblog-reviews.example", uri: "https://softwareblog-reviews.example/papervault" },
+      ],
+      supports: [
+        { ...uPos("$15/year"), sourceIndices: [1] }, // third-party blog pricing!
+        { ...uPos("Official docs confirm writing BibTeX files."), sourceIndices: [0] },
+        { ...uPos("Supports CSV export and bank imports."), sourceIndices: [0] },
+        { ...uPos("Indexed SQLite backend designed for instant search."), sourceIndices: [0] },
+      ],
+    },
+    unseenReqs,
+  );
+  assert.equal(uReview.products.length, 1);
+  assert.equal(uReview.products[0].productName, "PaperVault");
+  assert.ok(uReview.products[0].productWarnings.some((w) => /third-party source/i.test(w)));
+  const uByKey = new Map(uReview.products[0].requirements.map((r) => [r.requirementKey, r]));
+  // REQ-1: write-only (missing read) AND missing .bib extension / RIS
+  assert.equal(uByKey.get("REQ-1")?.reviewedStatus, "Unknown");
+  // REQ-2: missing .qfx extension AND missing JSON format
+  assert.equal(uByKey.get("REQ-2")?.reviewedStatus, "Unknown");
+  assert.ok(uByKey.get("REQ-2")?.warnings.some((w) => /\.qfx/i.test(w)));
+  assert.ok(uByKey.get("REQ-2")?.warnings.some((w) => /JSON/i.test(w)));
+  // REQ-3: subjective / benchmark "instant search" & "minimal UI"
+  assert.equal(uByKey.get("REQ-3")?.reviewedStatus, "Unknown");
 });

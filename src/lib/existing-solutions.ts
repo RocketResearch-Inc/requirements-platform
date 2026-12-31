@@ -326,20 +326,40 @@ function parseCurrencySymbol(raw: string): CurrencyCode | null {
   return null;
 }
 
-function extractPricePoints(text: string): ParsedPricePoint[] {
+function extractPricePoints(
+  text: string,
+  options?: { isBudgetCeiling?: boolean },
+): ParsedPricePoint[] {
   const cleaned = text.trim();
   if (!cleaned) return [];
   const points: ParsedPricePoint[] = [];
+
+  // Requester hard-ceiling chips like "Free / open-source (hard ceiling — do not exceed)"
+  // express a free-only ceiling, whereas candidate "Open source" licensing alone never proves $0.
+  if (
+    options?.isBudgetCeiling &&
+    /^(?:free(?:\s*(?:\/|or)\s*open[- ]?source)?|no\s+cost|[$€£]0(?:\.00)?)(?:[.!]|\s*\(hard ceiling[^)]*\))?$/i.test(
+      cleaned,
+    )
+  ) {
+    return [{ amount: 0, currency: null, cadence: "free" }];
+  }
 
   // Licensing, trial periods and restricted free tiers do not prove a zero price.
   if (/^(?:free(?: of charge)?|no cost|[$€£]0(?:\.00)?)(?:[.!]|\s*\(hard ceiling[^)]*\))?$/i.test(cleaned)) {
     return [{ amount: 0, currency: null, cadence: "free" }];
   }
-  // Reject unsupported dollar currencies, ranges, promotional/intro periods,
-  // unknown free-vs-paid tiers, and starting/lower-bound/incomplete totals.
+
+  // Reject unsupported dollar currencies, ranges, approximate/discounted/tax-excluded,
+  // promotional/intro periods, unknown free-vs-paid tiers, and incomplete totals.
+  const isCandidate = !options?.isBudgetCeiling;
   if (
     /\b(?:CAD|AUD|NZD|HKD|SGD|MXN|BRL|TWD)\b|\b(?!US\$|USD\$)[a-z]+\$|\d\s*(?:[-–—]|to)\s*[$€£]?\d/i.test(cleaned) ||
-    /\b(?:as low as|at least|plus\s+(?:a\s+)?(?:[a-z]+\s+){0,2}(?:fees?|tax|extras?|upgrades?|add-?ons?|required)|from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|mandatory\s+fees?|base\s+plan|required\s+upgrade|introductory|intro\s+price|(?:for\s+(?:the\s+)?)?first\s+(?:\d+\s+)?(?:days?|weeks?|months?|years?|quarter|billing\s+period)(?:\s+only)?|free\s+(?:tier|plan|version|edition))\b|\+/i.test(cleaned)
+    /\b(?:as low as|at least|plus\s+(?:a\s+)?(?:[a-z]+\s+){0,2}(?:fees?|tax|vat|extras?|upgrades?|add-?ons?|required)|from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|mandatory\s+fees?|base\s+plan|required\s+upgrade|introductory|intro\s+price|(?:for\s+(?:the\s+)?)?first\s+(?:\d+\s+)?(?:days?|weeks?|months?|years?|quarter|billing\s+period)(?:\s+only)?|free\s+(?:tier|plan|version|edition))\b|\+/i.test(cleaned) ||
+    (isCandidate &&
+      /(?:^|[\s(])~\s*[$€£]|\b(?:approx(?:\.|imately)?|around|up\s+to|excl(?:udes?|uding)?\.?\s*(?:vat|tax|fees?)|before\s+(?:vat|tax|fees?)|promo(?:tional)?|discount(?:ed)?|coupon|student|academic|education(?:al)?|early[- ]?bird|beta\s+pricing|free\s+for\s+(?:personal|non[- ]?commercial))\b/i.test(
+        cleaned,
+      ))
   ) {
     return [];
   }
@@ -350,8 +370,9 @@ function extractPricePoints(text: string): ParsedPricePoint[] {
     if (!Number.isFinite(amount)) return [];
     const before = cleaned.slice(0, match.index).trimEnd();
     const after = cleaned.slice(match.index + match[0].length).trimStart();
-    const period = after.match(/^(?:(?:\/|per\b|a\b)\s*)?(yr|year(?:ly)?|annual(?:ly)?|mo|month(?:ly)?|one[- ]?time|lifetime|once)\b/i)?.[1]
-      ?? before.match(/\b(yearly|annual(?:ly)?|monthly|one[- ]?time|lifetime|once)\s*:?$/i)?.[1];
+    const period =
+      after.match(/^(?:(?:\/|per\b|a\b)\s*)?(yr|year(?:ly)?|annual(?:ly)?|mo|month(?:ly)?|one[- ]?time|lifetime|once)\b/i)?.[1] ??
+      before.match(/\b(yearly|annual(?:ly)?|monthly|one[- ]?time|lifetime|once)(?:\s+(?:purchase|license|fee|payment|under|below|max(?:imum)?|up\s+to))*\s*:?$/i)?.[1];
     if (!period) return [];
     const cadence = /^(?:yr|year|annual)/i.test(period) ? "year" :
       /^mo/i.test(period) ? "month" : "one-time";
@@ -395,7 +416,7 @@ export function evaluateCandidateBudgetFit(
     };
   }
 
-  const ceilingPoints = extractPricePoints(budget);
+  const ceilingPoints = extractPricePoints(budget, { isBudgetCeiling: true });
   const candidatePoints = extractPricePoints(pricing);
 
   if (ceilingPoints.length === 0 || candidatePoints.length !== 1) {
@@ -955,10 +976,11 @@ export function parseAlternativesImportJson(
     const name = normalizeText(item.name, 80);
     if (!name) continue;
     const nameKey = name.toLowerCase();
-    if (seenNames.has(nameKey)) continue;
-    seenNames.add(nameKey);
-
     const url = sanitizeExternalHttpsUrl(item.url);
+    const dedupeKey = `${nameKey}|${extractCandidateIdentityKey(url) ?? ""}`;
+    if (seenNames.has(dedupeKey)) continue;
+    seenNames.add(dedupeKey);
+
     if (item.url && !url) {
       warnings.push(`Ignored invalid URL on candidate "${name}".`);
     }
@@ -1201,23 +1223,22 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
   const result = existing.slice();
   for (const next of incoming) {
     const nextName = next.name.trim().toLowerCase();
-    // Match by normalized name ONLY when vendor/store identity is compatible.
-    // Never silently merge a same-name product from an unfamiliar domain or store ID,
-    // which would transfer hands-on observations to a different vendor.
-    const compatibleIndex = result.findIndex(
-      (item) =>
-        item.name.trim().toLowerCase() === nextName &&
-        areCandidateIdentitiesCompatible(item.url, next.url),
-    );
+    const nextIdentity = extractCandidateIdentityKey(next.url);
+    const sameNameIndices = result
+      .map((item, idx) => (item.name.trim().toLowerCase() === nextName ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    // If an incoming import omits its URL while multiple same-name candidates
+    // already exist from different domains, never guess which one to overwrite.
+    const ambiguousUrlLess = !nextIdentity && sameNameIndices.length > 1;
+    const compatibleIndex = ambiguousUrlLess
+      ? -1
+      : sameNameIndices.find((idx) => areCandidateIdentitiesCompatible(result[idx].url, next.url)) ?? -1;
+
     if (compatibleIndex < 0) {
-      const sameNameDifferentVendor = result.find(
-        (item) =>
-          item.name.trim().toLowerCase() === nextName &&
-          !areCandidateIdentitiesCompatible(item.url, next.url),
-      );
+      const sameNameDifferentVendor = sameNameIndices.length > 0 ? result[sameNameIndices[0]] : null;
       let id = next.id;
       while (result.some((item) => item.id === id)) id += "-new";
-      const nextIdentity = extractCandidateIdentityKey(next.url);
       const existingIdentity = sameNameDifferentVendor
         ? extractCandidateIdentityKey(sameNameDifferentVendor.url)
         : null;
@@ -1226,9 +1247,11 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
         id,
         pricingSource: next.pricingSource ?? (next.pricing ? "DOCUMENTED" : undefined),
         pricingConflict: null,
-        identityNote: sameNameDifferentVendor
-          ? `Kept separate from existing "${sameNameDifferentVendor.name}" (${existingIdentity ?? "other source"}) because domain/store identity differs (${nextIdentity ?? "new source"}).`
-          : (next.identityNote ?? null),
+        identityNote: ambiguousUrlLess
+          ? `Kept separate because multiple "${next.name}" candidates already exist and this import omitted a website URL.`
+          : sameNameDifferentVendor
+            ? `Kept separate from existing "${sameNameDifferentVendor.name}" (${existingIdentity ?? "other source"}) because domain/store identity differs (${nextIdentity ?? "new source"}).`
+            : (next.identityNote ?? null),
       });
       continue;
     }
