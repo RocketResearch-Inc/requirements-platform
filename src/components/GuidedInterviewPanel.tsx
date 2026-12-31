@@ -29,6 +29,7 @@ import {
   applyAiQuestionValue,
   clearAiQuestionAnswer,
   createEmptyAiQuestionState,
+  currentAiQuestionState,
   isAiChipSelected,
   toggleSkipAiQuestion,
   type AiQuestionAnswerState,
@@ -37,7 +38,7 @@ import {
 
 interface GuidedInterviewPanelProps {
   answers: GuidedInterviewAnswers;
-  onChange: (next: GuidedInterviewAnswers) => void;
+  onChange: (next: GuidedInterviewAnswers) => boolean;
   onSwitchToDirectEditor: () => void;
   onJumpToSolutionsCheck: () => void;
   aiInterviewEnabled?: boolean;
@@ -79,6 +80,7 @@ export function GuidedInterviewPanel({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiQuestions, setAiQuestions] = useState<AdaptiveInterviewQuestion[]>([]);
   const [aiStates, setAiStates] = useState<Record<string, AiQuestionAnswerState>>({});
+  const [editing, setEditing] = useState<Record<string, string>>({});
   const [aiCustomDrafts, setAiCustomDrafts] = useState<Record<string, string>>({});
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
 
@@ -120,6 +122,8 @@ export function GuidedInterviewPanel({
       setAiQuestions(json.questions);
       setAiStates({});
       setAiCustomDrafts({});
+      setEditing({});
+      setPendingConflict(null);
     } catch {
       setAiError("Network error while requesting adaptive AI follow-up questions.");
     } finally {
@@ -135,6 +139,7 @@ export function GuidedInterviewPanel({
     q: AdaptiveInterviewQuestion,
     value: string,
     conflictResolution?: ConflictResolution,
+    custom = false,
   ) {
     const trimmed = value.trim();
     if (trimmed.length < 2) return;
@@ -145,6 +150,7 @@ export function GuidedInterviewPanel({
       state: currentState,
       value: trimmed,
       conflictResolution,
+      editing: custom ? editing[q.id] : undefined,
     });
     if (result.status === "conflict") {
       setPendingConflict({
@@ -155,39 +161,42 @@ export function GuidedInterviewPanel({
       });
       return;
     }
-    setPendingConflict(null);
-    setAiStates((prev) => ({ ...prev, [q.id]: result.nextState }));
-    onChange({
+    if (result.nextAnswers !== answers && !onChange({
       ...result.nextAnswers,
       skippedSteps: result.nextAnswers.skippedSteps.filter((s) => s !== currentStep.id),
-    });
-  }
-
-  function handleClearAiAnswer(q: AdaptiveInterviewQuestion) {
-    const currentState = getQuestionState(q.id);
-    const result = clearAiQuestionAnswer({ answers, question: q, state: currentState });
+    })) return;
+    setAiStates(prev => ({ ...prev, [q.id]: result.nextState }));
     setPendingConflict(null);
-    setAiStates((prev) => ({ ...prev, [q.id]: result.nextState }));
-    onChange(result.nextAnswers);
-  }
-
-  function handleToggleSkipAiQuestion(q: AdaptiveInterviewQuestion) {
-    const currentState = getQuestionState(q.id);
-    const result = toggleSkipAiQuestion({ answers, question: q, state: currentState });
-    setPendingConflict(null);
-    setAiStates((prev) => ({ ...prev, [q.id]: result.nextState }));
-    onChange(result.nextAnswers);
-  }
-
-  function handleEditAiAnswer(q: AdaptiveInterviewQuestion) {
-    const currentState = getQuestionState(q.id);
-    const existing = currentState.selectedValues.join(", ");
-    setAiCustomDrafts((prev) => ({ ...prev, [q.id]: existing }));
-    const input = document.getElementById(`ai-custom-${q.id}`);
-    if (input instanceof HTMLInputElement) {
-      input.focus();
-      input.select();
+    if (result.nextAnswers !== answers && (custom || conflictResolution || editing[q.id])) {
+      resetEditor(q.id);
     }
+  }
+
+  function resetEditor(id: string) {
+    setEditing(prev => ({ ...prev, [id]: "" }));
+    setAiCustomDrafts(prev => ({ ...prev, [id]: "" }));
+  }
+
+  function handleClearAiAnswer(q: AdaptiveInterviewQuestion, skip = false) {
+    const transition = skip ? toggleSkipAiQuestion : clearAiQuestionAnswer;
+    const result = transition({ answers, question: q, state: getQuestionState(q.id) });
+    if (result.nextAnswers !== answers && !onChange(result.nextAnswers)) return;
+    setPendingConflict(null);
+    resetEditor(q.id);
+    setAiStates(prev => ({ ...prev, [q.id]: result.nextState }));
+  }
+
+  function handleEditAiAnswer(q: AdaptiveInterviewQuestion, value: string) {
+    setPendingConflict(null);
+    setEditing(prev => ({ ...prev, [q.id]: value }));
+    setAiCustomDrafts(prev => ({ ...prev, [q.id]: value }));
+    requestAnimationFrame(() => {
+      const input = document.getElementById(`ai-custom-${q.id}`);
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+        input.select();
+      }
+    });
   }
 
   function updateField<K extends keyof GuidedInterviewAnswers>(
@@ -385,7 +394,7 @@ export function GuidedInterviewPanel({
                 {aiQuestions.length > 0 && (
                   <div className="space-y-3 pt-1">
                     {aiQuestions.map((q) => {
-                      const qState = getQuestionState(q.id);
+                      const qState = currentAiQuestionState(answers, q, getQuestionState(q.id));
                       const customText = aiCustomDrafts[q.id] ?? "";
                       const destinationLabel = AI_TARGET_FIELD_LABELS[q.targetField];
                       const hasConflict = pendingConflict?.questionId === q.id;
@@ -446,8 +455,7 @@ export function GuidedInterviewPanel({
                                 if (e.key === "Enter") {
                                   e.preventDefault();
                                   if (customText.trim().length >= 2) {
-                                    handleApplyAiValue(q, customText);
-                                    setAiCustomDrafts((prev) => ({ ...prev, [q.id]: "" }));
+                                    handleApplyAiValue(q, customText, undefined, true);
                                   }
                                 }
                               }}
@@ -458,17 +466,19 @@ export function GuidedInterviewPanel({
                               type="button"
                               disabled={customText.trim().length < 2}
                               onClick={() => {
-                                handleApplyAiValue(q, customText);
-                                setAiCustomDrafts((prev) => ({ ...prev, [q.id]: "" }));
+                                handleApplyAiValue(q, customText, undefined, true);
                               }}
                               className="rounded-lg border border-sky-400/40 bg-sky-400/15 px-2.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-400/25 disabled:opacity-40"
                             >
-                              Apply
+                              {editing[q.id] ? "Save edit" : "Apply"}
                             </button>
+                            {editing[q.id] && (
+                              <button type="button" onClick={() => resetEditor(q.id)}>Cancel edit</button>
+                            )}
                             <button
                               type="button"
                               aria-pressed={qState.skipped}
-                              onClick={() => handleToggleSkipAiQuestion(q)}
+                              onClick={() => handleClearAiAnswer(q, true)}
                               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
                                 qState.skipped
                                   ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
@@ -543,17 +553,19 @@ export function GuidedInterviewPanel({
                             </div>
 
                             {(qState.selectedValues.length > 0 || qState.skipped) && (
-                              <div className="flex items-center gap-1.5">
-                                {qState.selectedValues.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {qState.selectedValues.map(value => (
                                   <button
+                                    key={value}
                                     type="button"
-                                    onClick={() => handleEditAiAnswer(q)}
-                                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:border-sky-400/50"
+                                    aria-label={`Edit ${value}`}
+                                    onClick={() => handleEditAiAnswer(q, value)}
+                                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 hover:border-sky-400/50"
                                   >
                                     <Pencil size={10} aria-hidden="true" />
-                                    Edit
+                                    {qState.selectedValues.length > 1 ? `Edit ${value}` : "Edit"}
                                   </button>
-                                )}
+                                ))}
                                 <button
                                   type="button"
                                   onClick={() => handleClearAiAnswer(q)}

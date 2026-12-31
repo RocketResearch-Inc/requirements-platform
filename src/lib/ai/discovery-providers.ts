@@ -171,10 +171,10 @@ const SINGLE_SELECT_TARGETS = new Set<AdaptiveInterviewTargetField>([
   "deliverable",
 ]);
 
-function normalizeTargetField(raw: unknown): AdaptiveInterviewTargetField {
-  if (typeof raw !== "string") return "capabilities";
+function normalizeTargetField(raw: unknown): AdaptiveInterviewTargetField | null {
+  if (typeof raw !== "string") return null;
   const key = raw.trim().toLowerCase().replace(/[\s-]+/g, "");
-  return TARGET_FIELD_ALIASES[key] ?? "capabilities";
+  return Object.hasOwn(TARGET_FIELD_ALIASES, key) ? TARGET_FIELD_ALIASES[key] : null;
 }
 
 export function parseAdaptiveInterviewQuestions(raw: unknown): AdaptiveInterviewQuestion[] {
@@ -195,14 +195,9 @@ export function parseAdaptiveInterviewQuestions(raw: unknown): AdaptiveInterview
     const rationale =
       typeof rec.rationale === "string" ? rec.rationale.replace(/\s+/g, " ").trim().slice(0, 160) : "";
     const targetField = normalizeTargetField(rec.targetField);
-    const rawSelectionMode =
-      typeof rec.selectionMode === "string" ? rec.selectionMode.trim().toLowerCase() : "";
-    const selectionMode: "single" | "multi" =
-      rawSelectionMode === "single" || rawSelectionMode === "multi"
-        ? rawSelectionMode
-        : SINGLE_SELECT_TARGETS.has(targetField)
-          ? "single"
-          : "multi";
+    // Only suggest questions whose destination the editor can represent.
+    if (!targetField) continue;
+    const selectionMode = SINGLE_SELECT_TARGETS.has(targetField) ? "single" : "multi";
     const chips = Array.isArray(rec.suggestedChips)
       ? rec.suggestedChips
           .filter((c): c is string => typeof c === "string")
@@ -508,14 +503,22 @@ async function runGeminiGroundedDiscovery(
         searchEntryPoint?: { renderedContent?: string };
         groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
         groundingSupports?: Array<{
-          segment?: { startIndex?: number; endIndex?: number; text?: string };
+          segment?: { partIndex?: number; startIndex?: number; endIndex?: number; text?: string };
           groundingChunkIndices?: number[];
         }>;
       };
     }>;
   };
   const first = data.candidates?.[0];
-  const text = first?.content?.parts?.filter(p => !p.thought).map(p => typeof p.text === "string" ? p.text : "").join("") ?? "";
+  const parts = first?.content?.parts ?? [];
+  let byteLength = 0;
+  const offsets = parts.map(part => {
+    if (part.thought || typeof part.text !== "string") return null;
+    const start = byteLength;
+    byteLength += new TextEncoder().encode(part.text).length;
+    return { start, length: byteLength - start };
+  });
+  const text = parts.map((p, i) => offsets[i] ? p.text : "").join("");
   const meta = first?.groundingMetadata;
   const suggestions = meta?.searchEntryPoint?.renderedContent;
   const sources = (meta?.groundingChunks ?? []).map(({ web }) => {
@@ -531,10 +534,15 @@ async function runGeminiGroundedDiscovery(
         (i): i is number => Number.isInteger(i) && i >= 0 && i < sources.length,
       );
       if (sourceIndices.length === 0) return null;
+      const segment = support.segment;
+      const part = offsets[segment?.partIndex ?? 0];
+      const start = segment?.startIndex ?? 0;
+      const end = segment?.endIndex;
       return {
-        ...(typeof support.segment?.startIndex === "number" ? { startIndex: support.segment.startIndex } : {}),
-        ...(typeof support.segment?.endIndex === "number" ? { endIndex: support.segment.endIndex } : {}),
-        ...(typeof support.segment?.text === "string" ? { text: support.segment.text } : {}),
+        ...(part && typeof end === "number" && start >= 0 && end > start && end <= part.length
+          ? { startIndex: part.start + start, endIndex: part.start + end }
+          : {}),
+        ...(typeof segment?.text === "string" ? { text: segment.text } : {}),
         sourceIndices: Array.from(new Set(sourceIndices)).sort((a, b) => a - b),
       };
     })

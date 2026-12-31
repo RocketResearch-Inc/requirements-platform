@@ -108,17 +108,18 @@ export function SpecBuilderWorkbench({
   function handleInterviewChange(nextAnswers: GuidedInterviewAnswers) {
     const changedDirectly = JSON.stringify(draft) !== JSON.stringify(interviewSynthesis.draft) &&
       JSON.stringify(draft) !== JSON.stringify(EMPTY_DRAFT) &&
-      !SPEC_BUILDER_PRESETS.some(p => p.draft === draft);
+      (!SPEC_BUILDER_PRESETS.some(p => p.draft === draft) || candidates.length > 0);
     if (changedDirectly && !window.confirm(
       "Updating your interview will replace direct edits with the interview answers, including your requirement list. Continue?",
     )) {
       setMode("direct");
-      return;
+      return false;
     }
     setInterviewAnswers(nextAnswers);
     const synthesized = synthesizeInterviewSpec(nextAnswers);
     replaceRequirements(synthesized.draft);
     setHandoffNotice(null);
+    return true;
   }
 
   function handleAcceptSuggestedAddition(title: string, isDealbreaker: boolean) {
@@ -243,10 +244,10 @@ export function SpecBuilderWorkbench({
       );
       const isFreshInterview =
         JSON.stringify(interviewAnswers) === JSON.stringify(createInitialInterviewAnswers());
-      if (isUntouchedPreset && isFreshInterview) {
+      if (isUntouchedPreset && isFreshInterview && !candidates.length) {
         // Fresh guided drafts must never inherit sample preset criteria.
         setDraft(EMPTY_DRAFT);
-        setCandidates([]);
+        setResetVersion(v => v + 1);
       }
     }
     setMode(nextMode);
@@ -301,6 +302,8 @@ export function SpecBuilderWorkbench({
                 setDraft(preset.draft);
                 setCandidates([]);
                 setInterviewAnswers(createInitialInterviewAnswers());
+                setNewReqTitle("");
+                setNewReqPriority("MUST_HAVE");
                 setResetVersion((v) => v + 1);
                 setHandoffNotice(null);
               }}
@@ -315,6 +318,8 @@ export function SpecBuilderWorkbench({
               setDraft(EMPTY_DRAFT);
               setInterviewAnswers(createInitialInterviewAnswers());
               setCandidates([]);
+              setNewReqTitle("");
+              setNewReqPriority("MUST_HAVE");
               setResetVersion((v) => v + 1);
               setHandoffNotice(null);
             }}
@@ -720,7 +725,7 @@ export function SpecBuilderWorkbench({
       </div>
 
       <ExistingSolutionsMatrix
-        key={JSON.stringify(draft.requirements)}
+        key={resetVersion + JSON.stringify(draft.requirements)}
         appName={appName}
         draft={draft}
         candidates={candidates}

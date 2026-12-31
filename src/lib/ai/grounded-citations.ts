@@ -35,19 +35,17 @@ export interface GroundedCitationLayout {
   usedSourceIndices: number[];
 }
 
-function utf8ByteIndexToCharIndex(text: string, byteOffset: number): number {
-  if (byteOffset <= 0) return 0;
-  const encoder = new TextEncoder();
+function byteBoundaries(text: string) {
+  const positions = new Map([[0, 0]]);
   let bytes = 0;
-  let charIdx = 0;
+  let chars = 0;
   for (const ch of text) {
-    const chBytes = encoder.encode(ch).length;
-    if (bytes + chBytes > byteOffset) break;
-    bytes += chBytes;
-    charIdx += ch.length;
-    if (bytes === byteOffset) break;
+    const point = ch.codePointAt(0)!;
+    bytes += point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+    chars += ch.length;
+    positions.set(bytes, chars);
   }
-  return charIdx;
+  return positions;
 }
 
 interface ResolvedSpan {
@@ -73,7 +71,7 @@ export function buildGroundedCitationLayout(
   }
 
   const resolved: ResolvedSpan[] = [];
-  let searchCursor = 0;
+  const positions = byteBoundaries(text);
 
   for (const support of rawSupports) {
     const validIndices = Array.from(
@@ -88,31 +86,16 @@ export function buildGroundedCitationLayout(
     let start = -1;
     let end = -1;
 
-    if (
-      typeof support.endIndex === "number" &&
-      Number.isInteger(support.endIndex) &&
-      support.endIndex > 0
-    ) {
-      const byteStart =
-        typeof support.startIndex === "number" &&
-        Number.isInteger(support.startIndex) &&
-        support.startIndex >= 0
-          ? support.startIndex
-          : 0;
-      if (byteStart < support.endIndex) {
-        start = utf8ByteIndexToCharIndex(text, byteStart);
-        end = utf8ByteIndexToCharIndex(text, support.endIndex);
-      }
+    if (typeof support.endIndex === "number") {
+      start = positions.get(support.startIndex ?? 0) ?? -1;
+      end = positions.get(support.endIndex) ?? -1;
     }
 
-    if ((start < 0 || end <= start) && support.text && support.text.trim().length > 0) {
-      const idx = text.indexOf(support.text, searchCursor);
-      const fallbackIdx = idx >= 0 ? idx : text.indexOf(support.text);
-      if (fallbackIdx >= 0) {
-        start = fallbackIdx;
-        end = fallbackIdx + support.text.length;
-        searchCursor = end;
-      }
+    // A stale or invalid offset must never move attribution to a different claim.
+    if (support.text?.trim() && (start < 0 || end <= start || text.slice(start, end) !== support.text)) {
+      start = text.indexOf(support.text);
+      if (start < 0 || start !== text.lastIndexOf(support.text)) continue;
+      end = start + support.text.length;
     }
 
     if (start >= 0 && end > start && end <= text.length) {
