@@ -14,6 +14,7 @@ import {
   buildInternalCatalogQuery,
   buildMatrixRequirementRefs,
   evaluateCandidateBudgetFit,
+  extractDiscoveryTerms,
   isCellSubstantiated,
   isCellUntouched,
   matchInternalDiscoveryProjects,
@@ -364,5 +365,61 @@ describe("Round 3 Medium: Rejected-with-reason separation, prompt discipline, co
     const wb = readFileSync(new URL("../src/components/SpecBuilderWorkbench.tsx", import.meta.url), "utf8");
     assert.match(wb, /beforeunload/);
     assert.match(wb, /hasUnsavedUserWork/);
+  });
+});
+
+describe("Review regressions for the comparison matrix", () => {
+  const reqs = buildMatrixRequirementRefs([{ title: "Edit a path", priority: "MUST_HAVE" }]);
+  const item: AlternativeCandidate = {
+    id: "draw", name: "Draw", kind: "EXISTING_PRODUCT", pricing: null, summary: null, url: null,
+    assessments: [{
+      requirementKey: "REQ-1", status: "MET", source: "REQUESTER_CONFIRMED",
+      evidence: "Moved a control point and reopened it.", uncertainty: null, sourceUrl: null,
+    }],
+  };
+  const hard = "$30/year (hard ceiling)";
+  it("keeps a confirmed workflow pending until a hard budget is resolved", () => {
+    assert.equal(scoreAlternativeCandidate(item, reqs).outcome, "COMPLETE_MATCH");
+    assert.equal(scoreAlternativeCandidate(item, reqs, { budgetText: hard }).outcome, "NEEDS_VERIFICATION");
+    assert.equal(scoreAlternativeCandidate({ ...item, pricing: "$24/year" }, reqs, { budgetText: hard }).outcome, "COMPLETE_MATCH");
+  });
+  it("distinguishes license terms, trials, tiers, currencies and payment periods", () => {
+    for (const text of ["Open source", "CA$24/year", "$2/month or $120/year", "Free for students", "USD 5–75/year"]) {
+      assert.equal(evaluateCandidateBudgetFit(text, hard).status, "UNKNOWN", text);
+    }
+    for (const text of ["Open source, hosted plan $120/year", "$1,200/year", "7 days free then $12/month"]) {
+      assert.equal(evaluateCandidateBudgetFit(text, hard).status, "EXCEEDS_CEILING", text);
+    }
+    assert.equal(evaluateCandidateBudgetFit("$55/year", "Max $30/year (target — flexible for the right fit)").status, "ADVISORY");
+    assert.equal(evaluateCandidateBudgetFit("One-time $60", "One-time $30 (hard ceiling)").status, "EXCEEDS_CEILING");
+  });
+  it("never verifies an empty test or an unsupported optional claim", () => {
+    const blank = { ...item, assessments: [{ ...item.assessments[0], evidence: "" }] };
+    assert.equal(scoreAlternativeCandidate(blank, reqs).verifiedMustMet, 0);
+    const optional = buildMatrixRequirementRefs([{ title: "Edit a path", priority: "NICE_TO_HAVE" }]);
+    assert.equal(scoreAlternativeCandidate(blank, optional).verifiedPercent, 0);
+    const claim = { ...item.assessments[0], source: "DOCUMENTED" as const, sourceUrl: "https://example.org/doc" };
+    assert.equal(isCellSubstantiated({ ...claim, uncertainty: "Unverified for this edition" }), false);
+    assert.equal(isCellSubstantiated({ ...claim, evidence: "Unverified" }), false);
+  });
+  it("retains decisive file extensions and platform even when other terms fill the query", () => {
+    const requirements = Array.from({ length: 20 }, (_, i) => ({
+      title: "Verify ABC" + i + " controls", priority: "MUST_HAVE" as const,
+    }));
+    requirements.push({ title: "Read .kicad_pcb and .ai drawings with .afdesign", priority: "MUST_HAVE" });
+    const query = () => buildInternalCatalogQuery({
+      title: "Editable drawings", description: "- **Platform / device & input:** iPadOS with Pencil", requirements,
+    });
+    const before = query();
+    requirements.reverse();
+    assert.equal(query(), before);
+    const terms = extractDiscoveryTerms(before);
+    assert.ok(terms.length <= 16 && before.length <= 400);
+    for (const word of ["afdesign", "kicad_pcb", "ai", "ipados"]) assert.ok(terms.includes(word), word);
+    const matches = matchInternalDiscoveryProjects([{
+      slug: "legacy", title: "Specialized .afdesign importer", description: "Preserves old documents",
+      status: "OPEN", tags: [], acceptedSolution: null, voteCount: 0, requirementCount: 1,
+    }], before);
+    assert.equal(matches[0]?.slug, "legacy");
   });
 });

@@ -144,8 +144,16 @@ export function getCandidateCell(
   };
 }
 
+function hasEvidenceNote(cell: AlternativeAssessment): boolean {
+  const note = cell.evidence?.trim() ?? "";
+  const placeholder = /^(?:unverified|not (?:yet )?(?:verified|tested|confirmed)|unknown|tbd|n\/a|pending|no evidence)\b/i;
+  return cell.status !== "UNKNOWN" && note.length >= 8 &&
+    !placeholder.test(note) && !placeholder.test(cell.uncertainty?.trim() ?? "");
+}
+
 export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
-  return cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED";
+  return (cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED") &&
+    hasEvidenceNote(cell);
 }
 
 export function isCellUntouched(cell: AlternativeAssessment): boolean {
@@ -163,17 +171,8 @@ export function isCellUntouched(cell: AlternativeAssessment): boolean {
  * verified fit.
  */
 export function isCellSubstantiated(cell: AlternativeAssessment): boolean {
-  if (cell.status === "UNKNOWN") return false;
-  if (isCellHumanVerified(cell)) return true;
-  const evidence = cell.evidence?.trim() ?? "";
-  const hasEvidence = evidence.length >= 8;
-  const hasSourceUrl = Boolean(sanitizeExternalHttpsUrl(cell.sourceUrl));
-  const uncertainty = cell.uncertainty?.trim() ?? "";
-  const explicitlyUnverified = /^(?:unverified|unknown|tbd|n\/a|pending)\.?$/i.test(uncertainty);
-  if (!hasEvidence || explicitlyUnverified) return false;
-  // For positive MET claims from documentation, require a direct source URL as well.
-  if (cell.status === "MET" && !hasSourceUrl) return false;
-  return true;
+  if (cell.source !== "DOCUMENTED") return isCellHumanVerified(cell);
+  return hasEvidenceNote(cell) && Boolean(sanitizeExternalHttpsUrl(cell.sourceUrl));
 }
 
 type CurrencyCode = "USD" | "EUR" | "GBP";
@@ -197,30 +196,25 @@ function extractPricePoints(text: string): ParsedPricePoint[] {
   if (!cleaned) return [];
   const points: ParsedPricePoint[] = [];
 
-  if (/\b(?:free|open[- ]source|\$0(?:\.00)?)\b/i.test(cleaned) && !/\b(?:free\s+tier|free\s+trial|freemium|pro\s+from|paid)\b/i.test(cleaned)) {
-    points.push({ amount: 0, currency: null, cadence: "free" });
+  // Licensing, trial periods and restricted free tiers do not prove a zero price.
+  if (/^(?:free(?: of charge)?|no cost|[$€£]0(?:\.00)?)(?:[.!]|\s*\(hard ceiling[^)]*\))?$/i.test(cleaned)) {
+    return [{ amount: 0, currency: null, cadence: "free" }];
   }
-
-  const priceRegex = /(US\$|USD\s*\$?|EUR\s*€?|GBP\s*£?|[$€£])\s*(\d+(?:\.\d{1,2})?)\s*(?:\/\s*(yr|year|mo|month)|per\s+(year|month)|a\s+(year|month)|(yearly|annual(?:ly)?|monthly|one[- ]?time|lifetime|once))?/gi;
-  let match: RegExpExecArray | null;
-  while ((match = priceRegex.exec(cleaned)) !== null) {
-    const currency = parseCurrencySymbol(match[1] ?? "");
-    const amount = Number.parseFloat(match[2] ?? "");
-    if (!Number.isFinite(amount)) continue;
-    const rawPeriod = (match[3] || match[4] || match[5] || match[6] || "").toLowerCase();
-    // Look slightly ahead if period is separated by a word (e.g. "$30 per year" or "$19.99 lifetime").
-    const tail = cleaned.slice(match.index, match.index + match[0].length + 24).toLowerCase();
-    let cadence: PriceCadence | null = null;
-    if (/yr|year|annual/.test(rawPeriod) || /\/\s*(?:yr|year)\b|per\s+year|\byearly\b|\bannual/.test(tail)) {
-      cadence = "year";
-    } else if (/mo|month/.test(rawPeriod) || /\/\s*(?:mo|month)\b|per\s+month|\bmonthly\b/.test(tail)) {
-      cadence = "month";
-    } else if (/one|lifetime|once/.test(rawPeriod) || /\b(?:one[- ]?time|lifetime|once)\b/.test(tail)) {
-      cadence = "one-time";
-    }
-    if (cadence) {
-      points.push({ amount, currency, cadence });
-    }
+  // Reject unsupported dollar currencies and ranges instead of parsing a cheap prefix.
+  if (/\b(?:CAD|AUD|NZD|HKD|SGD|MXN|BRL|TWD)\b|\b(?!US\$|USD\$)[a-z]+\$|\d\s*(?:[-–—]|to)\s*[$€£]?\d/i.test(cleaned)) return [];
+  const priceRegex = /(US\$|USD\s*\$?|EUR\s*€?|GBP\s*£?|[$€£])\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.,]\d|\d)/gi;
+  for (const match of cleaned.matchAll(priceRegex)) {
+    const currency = parseCurrencySymbol(match[1]);
+    const amount = Number(match[2].replaceAll(",", ""));
+    if (!Number.isFinite(amount)) return [];
+    const before = cleaned.slice(0, match.index).trimEnd();
+    const after = cleaned.slice(match.index + match[0].length).trimStart();
+    const period = after.match(/^(?:(?:\/|per\b|a\b)\s*)?(yr|year(?:ly)?|annual(?:ly)?|mo|month(?:ly)?|one[- ]?time|lifetime|once)\b/i)?.[1]
+      ?? before.match(/\b(yearly|annual(?:ly)?|monthly|one[- ]?time|lifetime|once)\s*:?$/i)?.[1];
+    if (!period) return [];
+    const cadence = /^(?:yr|year|annual)/i.test(period) ? "year" :
+      /^mo/i.test(period) ? "month" : "one-time";
+    points.push({ amount, currency, cadence });
   }
   return points;
 }
@@ -239,7 +233,7 @@ export function evaluateCandidateBudgetFit(
   const budget = budgetText?.trim() ?? "";
   if (!budget) return { status: "NONE", note: null };
 
-  const isHardCeiling = /\b(?:hard ceiling|do not exceed|maximum|max\b)\b/i.test(budget);
+  const isHardCeiling = !/\(target\b[^)]*\)$/i.test(budget) && /\b(?:hard ceiling|do not exceed|maximum|max\b)\b/i.test(budget);
   if (!isHardCeiling) {
     return { status: "ADVISORY", note: "Flexible budget target (advisory only)." };
   }
@@ -255,7 +249,7 @@ export function evaluateCandidateBudgetFit(
   const ceilingPoints = extractPricePoints(budget);
   const candidatePoints = extractPricePoints(pricing);
 
-  if (ceilingPoints.length === 0 || candidatePoints.length === 0) {
+  if (ceilingPoints.length === 0 || candidatePoints.length !== 1) {
     return {
       status: "UNKNOWN",
       note: "Currency, billing period, or tier is ambiguous against the hard ceiling.",
@@ -333,6 +327,7 @@ export function scoreAlternativeCandidate(
   let mustUnknown = 0;
   let niceTotal = 0;
   let niceMet = 0;
+  let verifiedNiceMet = 0;
   let verifiedCellCount = 0;
   let assessedCellCount = 0;
 
@@ -369,7 +364,7 @@ export function scoreAlternativeCandidate(
       } else if (cell.status === "PARTIAL") {
         mustPartial += 1;
         remainingGapKeys.push(req.key);
-      } else if (cell.status === "UNMET") {
+      } else if (cell.status === "UNMET" && substantiated) {
         mustUnmet += 1;
         unmetMustKeys.push(req.key);
         remainingGapKeys.push(req.key);
@@ -382,6 +377,7 @@ export function scoreAlternativeCandidate(
       niceTotal += 1;
       if (cell.status === "MET") {
         niceMet += 1;
+        if (humanVerified) verifiedNiceMet += 1;
       }
     }
   }
@@ -391,7 +387,7 @@ export function scoreAlternativeCandidate(
 
   const denominator = mustTotal > 0 ? mustTotal : Math.max(1, niceTotal);
   const claimedNumerator = mustTotal > 0 ? mustMet + mustPartial * 0.5 : niceMet;
-  const verifiedNumerator = mustTotal > 0 ? verifiedMustMet : niceMet;
+  const verifiedNumerator = mustTotal > 0 ? verifiedMustMet : verifiedNiceMet;
   const matchPercent =
     requirements.length === 0 ? 0 : Math.round((claimedNumerator / denominator) * 100);
   const verifiedPercent =
@@ -400,6 +396,8 @@ export function scoreAlternativeCandidate(
   let outcome: CandidateOutcome;
   if (mustUnmet > 0 || budgetEvaluation.status === "EXCEEDS_CEILING") {
     outcome = "DEALBREAKER_FAILED";
+  } else if (budgetEvaluation.status === "UNKNOWN" && mustTotal > 0 && substantiatedMustMet === mustTotal) {
+    outcome = "NEEDS_VERIFICATION";
   } else if (mustTotal > 0 && verifiedMustMet === mustTotal) {
     outcome = "COMPLETE_MATCH";
   } else if (mustTotal > 0 && substantiatedMustMet === mustTotal) {
@@ -479,7 +477,7 @@ export function extractBudgetFromDescription(description: string): string | null
     .replace(/^[-*]\s*/gm, "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned.length > 0 ? cleaned.slice(0, 220) : null;
+  return cleaned || null;
 }
 
 const STOP_WORDS = new Set([
@@ -512,6 +510,10 @@ const UMBRELLA_CATEGORY_TAGS = new Set([
   "developer-tools",
   "privacy",
 ]);
+
+function explicitFormats(text: string): string[] {
+  return Array.from(text.matchAll(/(?:^|[\s([/"'])\.([a-z][a-z0-9_-]{1,24})\b/gi), m => m[1].toLowerCase());
+}
 
 function extractSalientTokens(text: string): string[] {
   const out: string[] = [];
@@ -580,18 +582,29 @@ export function buildInternalCatalogQuery(input: {
 
   const reqs = [...(input.requirements ?? [])]
     .filter((r) => r.title.trim().length > 0)
-    .sort((a, b) => Number(a.priority !== "MUST_HAVE") - Number(b.priority !== "MUST_HAVE"));
+    .sort((a, b) => Number(a.priority !== "MUST_HAVE") - Number(b.priority !== "MUST_HAVE") ||
+      (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
 
   const orderedTerms: string[] = [];
   const seen = new Set<string>();
   const addTerm = (term: string) => {
     const key = term.toLowerCase().trim();
-    if (!key || key.length < 2 || STOP_WORDS.has(key) || seen.has(key)) return;
+    if (!key || key.length < 2 || key.length > 48 || STOP_WORDS.has(key) || seen.has(key) || seen.has("." + key)) return;
     seen.add(key);
     orderedTerms.push(key);
   };
 
-  // Pass 1: File extensions, acronyms, and distinctive identifiers across ALL requirements & title
+  // Reserve explicit formats and platform context before a long acronym list.
+  // Keep the dot so the server can distinguish file extensions from ordinary words.
+  const critical = reqs.filter(r => r.priority === "MUST_HAVE").map(r => r.title);
+  for (const text of [...critical, input.title, ...reqs.filter(r => r.priority !== "MUST_HAVE").map(r => r.title)]) {
+    for (const ext of explicitFormats(text)) addTerm("." + ext);
+  }
+  const platform = input.description.match(/^-\s*\*\*Platform\s*\/\s*device\s*&\s*input:\*\*[ \t]*(.+)$/im)?.[1];
+  if (platform) tokenizeContentWords(platform).slice(0, 2).forEach(addTerm);
+  tokenizeContentWords(input.title).slice(0, 2).forEach(addTerm);
+
+  // Pass 1: Distinctive identifiers across all requirements and title.
   for (const tok of extractSalientTokens(input.title)) addTerm(tok);
   for (const req of reqs) {
     for (const tok of extractSalientTokens(req.title)) addTerm(tok);
@@ -863,6 +876,10 @@ export function extractDiscoveryTerms(query: string, tags: readonly string[] = [
   };
 
   // Prioritize file extensions and salient identifiers first before sequential words.
+  for (const ext of explicitFormats(query)) {
+    if (out.length >= 16) break;
+    push(ext);
+  }
   for (const tok of extractSalientTokens(query)) {
     if (out.length >= 16) break;
     push(tok);
@@ -894,6 +911,7 @@ export function matchInternalDiscoveryProjects(
   limit = 6,
 ): InternalDiscoveryMatch[] {
   const terms = extractDiscoveryTerms(query, tags);
+  const formats = new Set(explicitFormats(query));
   const tagSet = new Set(tags.map((t) => t.toLowerCase().trim()).filter(Boolean));
   if (terms.length === 0 && tagSet.size === 0) return [];
 
@@ -912,7 +930,7 @@ export function matchInternalDiscoveryProjects(
     const words = (value: string) =>
       new Set(
         value
-          .split(/[^a-z0-9-]+/)
+          .split(/[^a-z0-9_-]+/)
           .flatMap((w) => (w.includes("-") ? [w, ...w.split("-")] : [w])),
       );
     const titleWords = words(titleLower);
@@ -941,7 +959,7 @@ export function matchInternalDiscoveryProjects(
       }
       if (titleWords.has(term)) {
         score += 3;
-        if (!isUmbrella) substantiveScore += 3;
+        if (!isUmbrella) substantiveScore += formats.has(term) ? 4 : 3;
         hit = true;
       }
       if (detailWords.has(term)) {

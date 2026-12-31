@@ -487,7 +487,7 @@ export function ExistingSolutionsMatrix({
       {aiDiscoveryEnabled && (
         <div className="space-y-1.5">
           <p className="text-xs text-slate-300">
-            Web search sends the title, description, deliverable, tags, requirements, reference tools and rejected tools to {aiDiscoveryProcessor}.
+            Web search sends the title, description, deliverable, tags, requirements, reference tools, rejected tools and any rejection reasons you enter to {aiDiscoveryProcessor}.
             Keep confidential information out. {aiDiscoveryProcessor?.includes("Google Search") &&
               "Google keeps search data for 30 days. Results stay separate from your matrix."}
           </p>
@@ -680,7 +680,7 @@ export function ExistingSolutionsMatrix({
             <p className="text-[11px] text-slate-400">
               Click <strong>Copy Research Prompt</strong> above, run it in ChatGPT, Claude, or Perplexity, and
               paste the <code className="font-mono text-sky-300">getreqs.alternatives.v1</code> JSON below.
-              Imported claims start as <strong>Documented</strong> until you test or confirm them.
+              Imported claims need evidence and a source link. Only hands-on checks count toward verified fit.
             </p>
           </div>
           {importError && <p className="text-rose-300">{importError}</p>}
@@ -766,9 +766,9 @@ export function ExistingSolutionsMatrix({
                     </>
                   ) : topScore.outcome === "DOCUMENTED_MATCH" ? (
                     <>
-                      <strong>All criteria documented ({topScore.candidate.name} — needs hands-on check):</strong>{" "}
+                      <strong>Evidence supplied for {topScore.candidate.name}</strong>{" "}
                       {topScore.documentedMustMet + topScore.verifiedMustMet}/{topScore.mustTotal} Must-Haves have
-                      documented sources ({topScore.verifiedMustMet}/{topScore.mustTotal} human-verified). Verify
+                      source links or hands-on notes ({topScore.verifiedMustMet}/{topScore.mustTotal} human-verified). Verify
                       hands-on before treating as a confirmed fit.
                     </>
                   ) : topScore.outcome === "DEALBREAKER_FAILED" ? (
@@ -781,6 +781,13 @@ export function ExistingSolutionsMatrix({
                         ? `${topScore.unmetMustKeys.length > 0 ? " and" : ""} exceeds your hard budget ceiling`
                         : ""}
                       . Good signal that this spec is worth publishing!
+                    </>
+                  ) : topScore.outcome === "NEEDS_VERIFICATION" &&
+                    topScore.budgetEvaluation.status === "UNKNOWN" && topScore.mustTotal > 0 &&
+                    topScore.verifiedMustMet + topScore.documentedMustMet === topScore.mustTotal ? (
+                    <>
+                      <strong>Price check needed</strong> · {topScore.candidate.name} has evidence for all
+                      Must-Haves. Confirm the required plan fits your hard ceiling before relying on it.
                     </>
                   ) : topScore.outcome === "NEEDS_VERIFICATION" ? (
                     <>
@@ -973,15 +980,10 @@ export function ExistingSolutionsMatrix({
                       const untouched = isCellUntouched(cell);
                       const humanVerified = isCellHumanVerified(cell);
                       const substantiated = isCellSubstantiated(cell);
-                      const cellEvidenceLabel = untouched
-                        ? "—"
-                        : cell.source === "REQUESTER_CONFIRMED"
-                          ? "Confirmed"
-                          : cell.source === "COMMUNITY_TESTED"
-                            ? "Tested"
-                            : cell.status === "MET" && !substantiated
-                              ? "Unverified"
-                              : "Doc";
+                      const cellEvidenceLabel = untouched ? "—"
+                        : !substantiated ? "Unverified"
+                        : cell.source === "REQUESTER_CONFIRMED" ? "Confirmed"
+                        : cell.source === "COMMUNITY_TESTED" ? "Tested" : "Doc";
                       const isSelected =
                         selectedCell?.candidateId === entry.candidate.id &&
                         selectedCell?.requirementKey === req.key;
@@ -1081,7 +1083,7 @@ export function ExistingSolutionsMatrix({
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor="cell-evidence" className="block font-semibold text-slate-300">
-                    Evidence / Explanation
+                    Evidence / Explanation (at least 8 characters, with a source link for documentation)
                   </label>
                   <textarea
                     id="cell-evidence"

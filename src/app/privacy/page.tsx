@@ -44,7 +44,7 @@ export default function PrivacyPolicyPage() {
         <section className="space-y-2">
           <h2 className="text-lg font-semibold">Optional AI generation</h2>
           {config.aiSpecAssistEnabled && <p>Expanding a draft or requesting tailored interview follow-up questions sends your prompt, title, context, deliverable, tags, category, existing tools and checklist titles and priorities to {config.aiSpecProcessor}.</p>}
-          {config.aiDiscoveryEnabled && <p>Running optional external solution discovery sends your specification title, problem context, deliverable, tags, named alternatives, requirement titles and priorities to {config.aiDiscoveryProcessor}. {config.aiDiscoveryAllowPrivateProjects ? "This may also run on private drafts when you request it." : "External solution discovery is blocked for private specifications."}</p>}
+          {config.aiDiscoveryEnabled && <p>Running optional external solution discovery sends your specification title, problem context, deliverable, tags, named alternatives, rejected products and any reasons you provide, requirement titles and priorities to {config.aiDiscoveryProcessor}. {config.aiDiscoveryAllowPrivateProjects ? "This may also run on private drafts when you request it." : "External solution discovery is blocked for private specifications."}</p>}
           {config.aiDiscoveryEnabled && config.aiDiscoveryProcessor?.includes("Google Search") && (
             <p>Google retains search prompts, context and results for 30 days, including for debugging and testing. Grounded results and Search suggestions are shown only to you and are not saved to the project.</p>
           )}

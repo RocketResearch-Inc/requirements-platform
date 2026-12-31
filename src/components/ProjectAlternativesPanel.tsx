@@ -610,13 +610,14 @@ export function ProjectAlternativesPanel({
                 <XCircle size={14} className="shrink-0 text-sky-300" aria-hidden="true" />
               )}
               <span>
-                Top existing candidate: <strong className="text-slate-100">{top.candidate.name}</strong> (
+                <strong className="text-slate-100">{top.candidate.name}</strong> ·{" "}
                 {top.isUnassessed
-                  ? "Unassessed — missing facts are not counted as failures"
-                  : `${top.mustMet}/${top.mustTotal} Must-Haves met${
-                      top.unmetMustKeys.length > 0 ? ` · unmet: ${top.unmetMustKeys.join(", ")}` : ""
-                    }`}
-                ). Click any cell to inspect{canContribute ? " or verify" : ""} evidence.
+                  ? "Unassessed"
+                  : `${top.verifiedMustMet}/${top.mustTotal} Must-Haves verified · ${top.mustMet}/${top.mustTotal} claimed`}
+                {top.unmetMustKeys.length > 0 && ` · Unmet ${top.unmetMustKeys.join(", ")}`}
+                {top.budgetEvaluation.status === "EXCEEDS_CEILING" && " · Over hard ceiling"}
+                {top.budgetEvaluation.status === "UNKNOWN" && " · Budget fit unknown"}
+                . Click any cell to inspect{canContribute ? " or verify" : ""} evidence.
               </span>
             </div>
           )}
@@ -655,6 +656,8 @@ export function ProjectAlternativesPanel({
                                 ? "Unassessed"
                                 : `${entry.verifiedMustMet}/${entry.mustTotal} verified · ${entry.mustMet}/${entry.mustTotal} claimed`}
                             </div>
+                            {entry.budgetEvaluation.status === "EXCEEDS_CEILING" && <div>Over hard ceiling</div>}
+                            {entry.budgetEvaluation.status === "UNKNOWN" && <div>Budget fit unknown</div>}
                           </div>
                           {alt && canEditAlternative(alt) && (
                             <button
@@ -695,15 +698,10 @@ export function ProjectAlternativesPanel({
                       const badge = STATUS_BADGE[cell.status];
                       const untouched = isCellUntouched(cell);
                       const substantiated = isCellSubstantiated(cell);
-                      const cellEvidenceLabel = untouched
-                        ? "—"
-                        : cell.source === "REQUESTER_CONFIRMED"
-                          ? "Confirmed"
-                          : cell.source === "COMMUNITY_TESTED"
-                            ? "Tested"
-                            : cell.status === "MET" && !substantiated
-                              ? "Unverified"
-                              : "Doc";
+                      const cellEvidenceLabel = untouched ? "—"
+                        : !substantiated ? "Unverified"
+                        : cell.source === "REQUESTER_CONFIRMED" ? "Confirmed"
+                        : cell.source === "COMMUNITY_TESTED" ? "Tested" : "Doc";
                       const selected =
                         selectedCell?.alternativeId === entry.candidate.id &&
                         selectedCell?.requirementKey === req.key;
@@ -795,7 +793,17 @@ export function ProjectAlternativesPanel({
                         evidence: e.target.value.trim() || null,
                       })
                     }
-                    placeholder="Evidence / explanation..."
+                    placeholder="Evidence or test notes (8+ characters)"
+                    className="rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
+                  />
+                  <input
+                    aria-label="Remaining uncertainty"
+                    defaultValue={activeCell.uncertainty ?? ""}
+                    key={`${activeAlt.id}-${activeReq.key}-uncertainty`}
+                    onBlur={(e) => handleSaveCell(activeAlt.id, activeReq.key, {
+                      uncertainty: e.target.value.trim() || null,
+                    })}
+                    placeholder="Remaining uncertainty (clear once resolved)"
                     className="rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
                   />
                   <input
