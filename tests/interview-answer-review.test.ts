@@ -74,3 +74,21 @@ test("misaligned or ambiguous evidence is never attached to another claim", () =
     assert.equal(buildGroundedCitationLayout({ ...answer, supports: [{ ...segment, sourceIndices: [0] }] }).groundedRunCount, 0);
   }
 });
+
+test("every offered tool chip can be added and cleared without truncation or splitting", () => {
+  const [question] = parseAdaptiveInterviewQuestions({questions: [{
+    question: "Which tools have you tried?", targetField: "triedTools",
+    suggestedChips: ["A".repeat(64), "One, Two", "1Password", "7-Zip", "B".repeat(60), "AI"],
+  }]});
+  assert.deepEqual(question.suggestedChips, ["1Password", "7-Zip", "B".repeat(60), "AI"]);
+  const answers = createInitialInterviewAnswers();
+  for (const value of question.suggestedChips) {
+    const result = apply({answers, question, value, state: createEmptyAiQuestionState()});
+    assert.equal(result.status, "applied");
+    assert.equal(result.nextAnswers.existingToolsRaw, value);
+    assert.deepEqual(clearAiQuestionAnswer({answers: result.nextAnswers, state: result.nextState, question}).nextAnswers, answers);
+  }
+  const invalid = apply({answers, question, value: "Good, " + "C".repeat(61), state: createEmptyAiQuestionState()});
+  assert.equal(invalid.status, "applied");
+  assert.equal(invalid.nextAnswers.existingToolsRaw, "");
+});

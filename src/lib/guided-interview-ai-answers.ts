@@ -11,6 +11,8 @@ import type {
   AdaptiveInterviewTargetField,
 } from "./ai/discovery-providers.ts";
 import {
+  cleanToolName,
+  MAX_TOOL_NAME_LENGTH,
   parseExistingToolsList,
   type GuidedInterviewAnswers,
   type PricingConstraintMode,
@@ -184,8 +186,11 @@ export function applyAiQuestionValue(params: {
   const remaining = list.filter(keep);
   const tools = target === "triedTools";
   const incoming = tools ? parseExistingToolsList(value) : [value];
-  if (tools && (!incoming.length || value.split(/[,;\n]+/).filter(s => s.trim()).length > 8)) {
-    return unchanged("Enter up to eight tool names, each 2–60 characters.");
+  if (tools) {
+    const entries = value.split(/[,;\n]+/).filter(s => s.trim());
+    if (!entries.length || entries.length > 8 || entries.some(item => !cleanToolName(item))) {
+      return unchanged(`Enter up to eight tool names, each 2–${MAX_TOOL_NAME_LENGTH} characters.`);
+    }
   }
   const additions = remove && !editing ? [] : incoming.filter(v => !contains(remaining, v));
   if (!additions.length && (!remove || editing)) return unchanged("Already recorded in your interview.");

@@ -12,6 +12,7 @@
  * Uses native Node 22 fetch() with bounded responses and strict timeouts.
  */
 
+import { cleanToolName, MAX_TOOL_NAME_LENGTH } from "../guided-interview.ts";
 import {
   ALTERNATIVES_SCHEMA_VERSION,
   parseAlternativesImportJson,
@@ -91,6 +92,7 @@ const INTERVIEW_SYSTEM_PROMPT = [
   "- Hard dealbreakers or exclusions that would make them reject an otherwise good product (targetField: \"constraints\", selectionMode: \"multi\").",
   "- Core concrete capabilities or a real-world hands-on verification test (targetField: \"capabilities\" or \"deliverable\").",
   "Rules for answer options (suggestedChips):",
+  `- For triedTools, ask only which tools were used. Each option must be one tool name or category, 2 to ${MAX_TOOL_NAME_LENGTH} characters, without commas, semicolons or explanations. Ask why a tool fell short separately using shortcomings.`,
   "- Keep every option atomic and unambiguous: NEVER bundle unrelated features with 'or', NEVER mix raster and vector formats as one claim, and NEVER combine generative AI exclusions with telemetry into a single option.",
   "- Do NOT invent brand names, budgets, or AI constraints that the user did not mention or imply.",
   "- Keep questions approachable for both technical and non-technical users. Never ask for private secrets or personal data.",
@@ -201,8 +203,10 @@ export function parseAdaptiveInterviewQuestions(raw: unknown): AdaptiveInterview
     const chips = Array.isArray(rec.suggestedChips)
       ? rec.suggestedChips
           .filter((c): c is string => typeof c === "string")
-          .map((c) => c.replace(/\s+/g, " ").trim().slice(0, 100))
-          .filter((c) => c.length >= 3)
+          .map((c) => targetField === "triedTools"
+            ? cleanToolName(c)
+            : c.replace(/\s+/g, " ").trim().slice(0, 100))
+          .filter((c, index, all) => c.length >= (targetField === "triedTools" ? 2 : 3) && all.indexOf(c) === index)
           .slice(0, 4)
       : [];
     out.push({

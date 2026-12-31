@@ -329,12 +329,20 @@ export function resolveInterviewProfile(answers: GuidedInterviewAnswers): IdeaCa
   return IDEA_CATEGORY_PROFILES[id];
 }
 
+export const MAX_TOOL_NAME_LENGTH = 60;
+
+export function cleanToolName(raw: string): string {
+  // Keep real product names such as 1Password and 7-Zip intact.
+  const name = raw.trim().replace(/^(?:[-*•]+|\d+[.)]\s+)\s*/, "").trim();
+  return name.length >= 2 && name.length <= MAX_TOOL_NAME_LENGTH && !/[,;\r\n]/.test(name) ? name : "";
+}
+
 export function parseExistingToolsList(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const part of raw.split(/[\n,;]+/)) {
-    const cleaned = part.trim().replace(/^[-*•\d.)\s]+/, "").trim();
-    if (cleaned.length < 2 || cleaned.length > 60) continue;
+    const cleaned = cleanToolName(part);
+    if (!cleaned) continue;
     const key = cleaned.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
