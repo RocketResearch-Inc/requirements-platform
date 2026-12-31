@@ -24,7 +24,7 @@ export async function checkPostgresWriteRateLimit(
   if (!secret) throw new Error("The shared write limiter requires a configured HMAC key.");
 
   const { bucket, userId, clientIp, maxRequests, windowMs, maxKeys } = params;
-  const daily = bucket === "ai-spec-daily" || bucket === "ai-art-daily";
+  const daily = bucket === "ai-spec-daily" || bucket === "ai-art-daily" || bucket === "ai-discovery-daily";
   const keyHash = daily
     ? createHash("sha256").update("deployment.v1:" + bucket).digest("hex")
     : createHmac("sha256", secret)
@@ -39,7 +39,7 @@ export async function checkPostgresWriteRateLimit(
 
   const resetAtMs = Number(result.reset_at_ms);
   const nowMs = Number(result.now_ms);
-  const refundable = result.allowed && (bucket === "ai-spec-monthly" || bucket === "ai-pixel-art-monthly");
+  const refundable = result.allowed && (bucket === "ai-spec-monthly" || bucket === "ai-pixel-art-monthly" || bucket === "ai-discovery-monthly");
   return {
     ...(refundable ? { release: () => releaseMonthlyHit(bucket, keyHash, result.now_ms, windowMs) } : {}),
     allowed: result.allowed,

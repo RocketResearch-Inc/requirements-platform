@@ -1,5 +1,7 @@
 "use client";
 
+import { GroundedSearchResult } from "@/components/GroundedSearchResult";
+import type { GroundedAnswer } from "@/lib/ai/discovery-providers";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -20,6 +22,7 @@ import {
   buildAlternativesResearchPrompt,
   buildMatrixRequirementRefs,
   getCandidateCell,
+  mergeResearchCandidates,
   parseAlternativesImportJson,
   rankAlternativeCandidates,
   sanitizeExternalHttpsUrl,
@@ -103,6 +106,7 @@ export function ExistingSolutionsMatrix({
   const [aiDiscoveryNote, setAiDiscoveryNote] = useState<string | null>(null);
 
   // Manual candidate form state
+  const [answer, setAnswer] = useState<GroundedAnswer | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
@@ -142,6 +146,7 @@ export function ExistingSolutionsMatrix({
     setInternalError(null);
     setAiDiscoveryNote(null);
     try {
+      setAnswer(null);
       const res = await fetch("/api/ai/discover-solutions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -163,21 +168,21 @@ export function ExistingSolutionsMatrix({
       const json = (await res.json()) as {
         candidates?: AlternativeCandidate[];
         processorLabel?: string;
+        groundedAnswer?: GroundedAnswer;
         transientOnly?: boolean;
         error?: string;
       };
+      if (res.ok && json.groundedAnswer) {
+        setAnswer(json.groundedAnswer);
+        return;
+      }
       if (!res.ok || !json.candidates) {
         setInternalError(json.error ?? "External AI discovery scan could not complete.");
         return;
       }
-      const existingNames = new Set(candidates.map((c) => c.name.toLowerCase()));
-      const merged = [
-        ...candidates,
-        ...json.candidates.filter((c) => !existingNames.has(c.name.toLowerCase())),
-      ];
-      onChangeCandidates(merged);
+      onChangeCandidates(mergeResearchCandidates(candidates, json.candidates));
       setAiDiscoveryNote(
-        `Added ${json.candidates.length} documented candidate${json.candidates.length === 1 ? "" : "s"} via ${json.processorLabel ?? aiDiscoveryProcessor ?? "configured AI search"}. Click any cell to verify evidence or mark Requester-confirmed.`,
+        `Reviewed ${json.candidates.length} documented candidate${json.candidates.length === 1 ? "" : "s"} via ${json.processorLabel ?? aiDiscoveryProcessor ?? "configured AI search"}. Click any cell to verify evidence or mark Requester-confirmed.`,
       );
     } catch {
       setInternalError("Network error while running external AI discovery.");
@@ -191,10 +196,11 @@ export function ExistingSolutionsMatrix({
     setInternalError(null);
     try {
       const q = `${draft.title} ${draft.description.slice(0, 180)}`.trim();
-      const params = new URLSearchParams();
-      if (q) params.set("q", q);
-      if (draft.tagsText.trim()) params.set("tags", draft.tagsText.trim());
-      const res = await fetch(`/api/projects/discover?${params.toString()}`);
+      const res = await fetch("/api/projects/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ q: q.slice(0, 400), tags: draft.tagsText.trim().slice(0, 200) }),
+      });
       const json = (await res.json()) as {
         matches?: InternalDiscoveryMatch[];
         error?: string;
@@ -228,7 +234,7 @@ export function ExistingSolutionsMatrix({
     }
     const cleanUrl = newUrl.trim() ? sanitizeExternalHttpsUrl(newUrl) : null;
     if (newUrl.trim() && !cleanUrl) {
-      setAddError("URL must start with https:// or http://.");
+      setAddError("URL must start with https://.");
       return;
     }
     addCandidateRecord({
@@ -249,8 +255,8 @@ export function ExistingSolutionsMatrix({
 
   function handleAddInternalMatchToMatrix(match: InternalDiscoveryMatch) {
     const url =
-      match.acceptedSolution?.deliverableUrl ??
-      match.acceptedSolution?.repositoryUrl ??
+      sanitizeExternalHttpsUrl(match.acceptedSolution?.deliverableUrl) ??
+      sanitizeExternalHttpsUrl(match.acceptedSolution?.repositoryUrl) ??
       `/projects/${encodeURIComponent(match.slug)}`;
     addCandidateRecord({
       id: `getreqs-${match.slug}`,
@@ -313,12 +319,7 @@ export function ExistingSolutionsMatrix({
       setImportError(result.error);
       return;
     }
-    const existingNames = new Set(candidates.map((c) => c.name.toLowerCase()));
-    const merged = [
-      ...candidates,
-      ...result.candidates.filter((c) => !existingNames.has(c.name.toLowerCase())),
-    ];
-    onChangeCandidates(merged);
+    onChangeCandidates(mergeResearchCandidates(candidates, result.candidates));
     setImportWarnings(result.warnings);
     setImportText("");
     setShowImport(false);
@@ -425,6 +426,15 @@ export function ExistingSolutionsMatrix({
           </button>
         </div>
       </div>
+
+      {aiDiscoveryEnabled && (
+        <p className="text-xs text-slate-300">
+          Web search sends the title, description, deliverable, tags, requirements and tool names to {aiDiscoveryProcessor}.
+          Keep confidential information out. {aiDiscoveryProcessor?.includes("Google Search") &&
+            "Google keeps search data for 30 days. Results stay separate from your matrix."}
+        </p>
+      )}
+      {answer && <GroundedSearchResult answer={answer} dismiss={() => setAnswer(null)} />}
 
       {seededToolNames.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#0d111a] px-3.5 py-2.5 text-xs">

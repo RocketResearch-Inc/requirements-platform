@@ -95,7 +95,7 @@ export function sanitizeExternalHttpsUrl(raw: unknown): string | null {
   if (!trimmed || trimmed.length > 500) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.protocol !== "https:") return null;
     if (parsed.username || parsed.password) return null;
     return parsed.toString();
   } catch {
@@ -365,7 +365,7 @@ export function parseAlternativesImportJson(
         if (!rawCell || typeof rawCell !== "object" || Array.isArray(rawCell)) continue;
         const cell = rawCell as Record<string, unknown>;
         const key = typeof cell.requirementKey === "string" ? cell.requirementKey.trim().toUpperCase() : "";
-        if (!key || (validKeys.size > 0 && !validKeys.has(key)) || seenKeys.has(key)) continue;
+        if (!validKeys.has(key) || seenKeys.has(key)) continue;
         seenKeys.add(key);
 
         const rawStatus =
@@ -513,4 +513,45 @@ export function matchInternalDiscoveryProjects(
         a.title.localeCompare(b.title),
     )
     .slice(0, limit);
+}
+
+// REQ numbers describe positions in one revision. Never carry evidence across
+// a changed criterion or guess which of two indistinguishable rows it covered.
+export function remapAssessments(
+  assessments: AlternativeAssessment[],
+  before: readonly RequirementDraftInput[],
+  after: readonly RequirementDraftInput[],
+): AlternativeAssessment[] {
+  const identity = (r: RequirementDraftInput) => JSON.stringify([r.title.trim(), r.details?.trim() ?? ""]);
+  const previous = before.filter(r => r.title.trim()).map(identity);
+  const current = after.filter(r => r.title.trim()).map(identity);
+  if (JSON.stringify(previous) === JSON.stringify(current)) return assessments;
+  return assessments.flatMap(cell => {
+    const key = previous[Number(cell.requirementKey.slice(4)) - 1];
+    const index = current.indexOf(key);
+    if (index < 0 || previous.indexOf(key) !== previous.lastIndexOf(key) || index !== current.lastIndexOf(key)) return [];
+    return [{ ...cell, requirementKey: "REQ-" + (index + 1) }];
+  });
+}
+
+export function mergeResearchCandidates(existing: AlternativeCandidate[], incoming: AlternativeCandidate[]) {
+  const result = existing.slice();
+  for (const next of incoming) {
+    const index = result.findIndex(item => item.name.trim().toLowerCase() === next.name.trim().toLowerCase());
+    if (index < 0) {
+      let id = next.id;
+      while (result.some(item => item.id === id)) id += "-new";
+      result.push({ ...next, id });
+      continue;
+    }
+    const current = result[index];
+    const cells = new Map(current.assessments.map(cell => [cell.requirementKey, cell]));
+    for (const cell of next.assessments) {
+      const prior = cells.get(cell.requirementKey);
+      if (!prior || prior.source === "DOCUMENTED") cells.set(cell.requirementKey, cell);
+    }
+    result[index] = { ...current, url: current.url ?? next.url, pricing: current.pricing ?? next.pricing,
+      summary: current.summary ?? next.summary, assessments: [...cells.values()] };
+  }
+  return result;
 }

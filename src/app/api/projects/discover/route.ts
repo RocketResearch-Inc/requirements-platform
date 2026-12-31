@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
+import { readBoundedJsonBody } from "@/lib/request-body";
+import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { db } from "@/lib/db";
 import { canBrowsePublic } from "@/lib/entitlements";
 import {
@@ -26,6 +28,23 @@ const NO_STORE_HEADERS = {
  * or DRAFT projects.
  */
 export async function GET(request: NextRequest) {
+  return search(request.nextUrl.searchParams.get("q"), request.nextUrl.searchParams.get("tags"));
+}
+
+// Use a body for unpublished draft text so it never appears in the request URL.
+export async function POST(request: Request) {
+  if (!validateSameOriginMutation(request).allowed) {
+    return NextResponse.json({ error: "Origin rejected." }, { status: 403, headers: NO_STORE_HEADERS });
+  }
+  const body = await readBoundedJsonBody(request, { maxBytes: 4096 });
+  if (!body.ok || !body.value || typeof body.value !== "object") {
+    return NextResponse.json({ error: "Invalid search." }, { status: body.ok ? 400 : body.status, headers: NO_STORE_HEADERS });
+  }
+  const { q, tags } = body.value as Record<string, unknown>;
+  return search(typeof q === "string" ? q : null, typeof tags === "string" ? tags : null);
+}
+
+async function search(q: string | null, tagText: string | null) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
   if (!canBrowsePublic(user, config)) {
@@ -35,8 +54,8 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const rawQuery = (request.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 400);
-  const rawTags = (request.nextUrl.searchParams.get("tags") ?? "").trim().slice(0, 200);
+  const rawQuery = (q ?? "").trim().slice(0, 400);
+  const rawTags = (tagText ?? "").trim().slice(0, 200);
   const tags = parseTagsInput(rawTags);
   const terms = extractDiscoveryTerms(rawQuery, tags);
 
@@ -70,7 +89,10 @@ export async function GET(request: NextRequest) {
         },
       },
     })
-    .catch(() => []);
+    .catch(() => null);
+  if (!candidates) {
+    return NextResponse.json({ error: "Catalog search unavailable." }, { status: 503, headers: NO_STORE_HEADERS });
+  }
 
   const matches = matchInternalDiscoveryProjects(
     candidates.map((p) => ({

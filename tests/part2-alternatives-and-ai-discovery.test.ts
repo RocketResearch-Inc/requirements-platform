@@ -181,6 +181,24 @@ describe("Persisted Project Alternatives service", () => {
       assert.equal(verified.alternative.assessments[0]?.source, "REQUESTER_CONFIRMED");
     }
 
+    const unrelated = await updateProjectAlternative({
+      user: member, project: publicProject, requirementCount: 2, alternativeId: created.alternative.id,
+      config, rawBody: { assessments: [{ requirementKey: "REQ-2", status: "PARTIAL" }] }, repo,
+    });
+    assert.ok(unrelated.ok);
+    assert.equal(unrelated.alternative.assessments.find(c => c.requirementKey === "REQ-1")?.source, "REQUESTER_CONFIRMED");
+    assert.equal(unrelated.alternative.assessments.find(c => c.requirementKey === "REQ-2")?.status, "PARTIAL");
+    const swapped = await updateProjectAlternative({
+      user: member, project: publicProject, requirementCount: 2, alternativeId: created.alternative.id,
+      config, rawBody: { name: "Other product" }, repo,
+    });
+    assert.equal(swapped.statusCode, 403);
+    const stale = await updateProjectAlternative({
+      user: requester, project: publicProject, requirementCount: 2, alternativeId: created.alternative.id,
+      config, requirementIds: ["first", "second"], rawBody: { assessments: [], requirementIds: ["old"] }, repo,
+    });
+    assert.equal(stale.statusCode, 409);
+
     // Unrelated user cannot delete
     const stranger = { ...member, id: "stranger-3" };
     const blockedDel = await deleteProjectAlternative({
@@ -222,7 +240,7 @@ describe("Provider-agnostic AI discovery config, adapters, and services", () => 
     assert.equal(geminiDefault.enabled, true);
     assert.equal(geminiDefault.provider, "gemini-grounding");
     assert.equal(geminiDefault.apiKey, "gem-key");
-    assert.equal(geminiDefault.transientOnly, false);
+    assert.equal(geminiDefault.transientOnly, true);
     assert.match(discoveryProcessorName(geminiDefault.provider), /Google Gemini Developer API/);
 
     // Mock blocked in production
@@ -293,8 +311,12 @@ describe("Provider-agnostic AI discovery config, adapters, and services", () => 
         JSON.stringify({
           candidates: [
             {
-              content: { parts: [{ text: samplePayload }] },
+              finishReason: "STOP",
+              content: { parts: [{ thought: true, text: "internal" }, { text: "Amadine supports Apple Pencil." }] },
               groundingMetadata: {
+                webSearchQueries: ["Amadine Apple Pencil"],
+                groundingSupports: [{ groundingChunkIndices: [0] }],
+                searchEntryPoint: { renderedContent: '<a href="https://www.google.com/search?q=Amadine">Amadine</a>' },
                 groundingChunks: [{ web: { uri: "https://amadine.com/features" } }],
               },
             },
@@ -324,9 +346,10 @@ describe("Provider-agnostic AI discovery config, adapters, and services", () => 
       gemAi,
     );
     assert.deepEqual(seenTools, [{ google_search: {} }]);
-    assert.equal(gemRes.candidates[0]?.name, "Amadine");
-    assert.equal(gemRes.candidates[0]?.assessments[0]?.source, "DOCUMENTED");
-    assert.deepEqual(gemRes.groundingUrls, ["https://amadine.com/features"]);
+    assert.deepEqual(gemRes.candidates, []);
+    assert.equal(gemRes.groundedAnswer?.text, "Amadine supports Apple Pencil.");
+    assert.match(gemRes.groundedAnswer?.suggestions ?? "", /google.com/);
+    assert.equal(gemRes.groundedAnswer?.sources[0]?.uri, "https://amadine.com/features");
 
     // 2. Tavily + OpenAI synthesis path
     const calls: string[] = [];

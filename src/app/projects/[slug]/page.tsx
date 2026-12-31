@@ -438,6 +438,7 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
     canAccessAiPilot(user) &&
     (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
   const showAiDiscovery =
+    record.status !== "DRAFT" && record.status !== "CANCELLED" && Boolean(user) &&
     config.aiDiscoveryEnabled &&
     canAccessAiPilot(user) &&
     (!config.aiRequirePro || isProMemberActive(user) || config.proBillingEnabled || config.billingProvider === "mock");
@@ -875,6 +876,8 @@ export default async function ProjectDetailPage({ params, searchParams }: Projec
       />
 
       <ProjectAlternativesPanel
+        key={JSON.stringify([record.id, record.requirements.map(r => r.id), user?.id, record.visibility])}
+        requirementIds={record.requirements.map(r => r.id)}
         slug={record.slug}
         inviteToken={inviteToken}
         projectTitle={record.title}

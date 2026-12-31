@@ -4,6 +4,8 @@ import { loadAiDiscoveryConfig } from "@/lib/ai/discovery-config";
 import { discoverExternalAlternativeSolutions } from "@/lib/ai/discovery-service";
 import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { getCurrentEntitlementUser } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { publicFeedWhere } from "@/lib/feed-selection";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { readBoundedJsonBody } from "@/lib/request-body";
@@ -76,9 +78,28 @@ export async function POST(request: Request) {
     aiConfig,
   });
 
+  let rawBody = parsed.value;
+  if (rawBody && typeof rawBody === "object" && "projectSlug" in rawBody) {
+    // Never forward a stale client snapshot if a project became private or unpublished.
+    const slug = rawBody.projectSlug;
+    const project = typeof slug === "string" && slug.length <= 80 && slug
+      ? await db.project.findUnique({
+          where: { slug, ...publicFeedWhere },
+          select: {
+            title: true, description: true, deliverable: true, visibility: true, tags: true,
+            requirements: { orderBy: { order: "asc" }, select: { title: true, priority: true } },
+            alternatives: { take: 12, select: { name: true } },
+          },
+        })
+      : null;
+    if (!project) {
+      return NextResponse.json({ error: "Public project unavailable." }, { status: 404, headers: NO_STORE_HEADERS });
+    }
+    rawBody = { ...project, existingCandidateNames: project.alternatives.map(item => item.name) };
+  }
   const outcome = await discoverExternalAlternativeSolutions({
     user,
-    rawBody: parsed.value,
+    rawBody,
     config,
     aiConfig,
     discoveryConfig,
@@ -132,6 +153,7 @@ export async function POST(request: Request) {
     {
       candidates: outcome.candidates,
       groundingUrls: outcome.groundingUrls,
+      groundedAnswer: outcome.groundedAnswer,
       provider: outcome.provider,
       processorLabel: outcome.processorLabel,
       transientOnly: outcome.transientOnly,

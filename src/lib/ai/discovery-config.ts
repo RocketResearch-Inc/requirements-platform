@@ -137,7 +137,7 @@ export function loadAiDiscoveryConfig(
       : aiConfig.specModel || "mock-discovery-v1");
 
   const allowPrivateProjects =
-    !allowReadOnlyPreview &&
+    provider !== "gemini-grounding" && !allowReadOnlyPreview &&
     aiConfig.allowPrivateProjects &&
     parseOptInBoolean(env.AI_DISCOVERY_ALLOW_PRIVATE_PROJECTS);
 
@@ -146,13 +146,13 @@ export function loadAiDiscoveryConfig(
     provider,
     apiKey,
     model,
-    requirePro: aiConfig.requirePro,
+    requirePro: aiConfig.requirePro || (env.PLATFORM_MODE === "hosted" && provider === "gemini-grounding"),
     allowPrivateProjects,
     monthlyLimit,
     dailyAttempts,
     timeoutMs: aiConfig.timeoutMs,
     // Brave self-serve terms prohibit long-term DB caching of raw search results.
-    transientOnly: provider === "brave",
+    transientOnly: provider === "brave" || provider === "gemini-grounding",
   };
 }
 

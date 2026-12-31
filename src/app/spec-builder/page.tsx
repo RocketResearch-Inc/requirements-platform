@@ -102,7 +102,7 @@ export default async function SpecBuilderPage({ searchParams }: SpecBuilderPageP
           <strong className="text-slate-200">Must-Have</strong> and{" "}
           <strong className="text-slate-200">Nice-to-Have</strong> criteria, optional acceptance checks, and
           1-click Markdown or <code className="font-mono text-sky-300">getreqs.spec.v1</code> JSON export ready
-          for Claude Code, Codex, or human developers. Everything stays in your browser until you choose to publish.
+          for Claude Code, Codex, or human developers. Drafting is local. Catalog search sends search terms to this site. Optional AI tools send the details shown before each request.
         </p>
       </header>
 

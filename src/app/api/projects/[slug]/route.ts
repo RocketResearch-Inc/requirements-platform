@@ -5,6 +5,8 @@ import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
 import { canBrowsePublic } from "@/lib/entitlements";
+import { remapAssessments } from "@/lib/existing-solutions";
+import { parseStoredAssessmentsJson } from "@/lib/project-alternatives-service";
 import { ConflictError } from "@/lib/errors";
 import {
   resolveProjectDetailAccess,
@@ -36,6 +38,16 @@ const prismaUpdateRepo: ProjectUpdateRepository = {
       }
 
       if (data.requirements) {
+        const before = await tx.requirementItem.findMany({ where: { projectId }, orderBy: { order: "asc" } });
+        const rows = await tx.projectAlternative.findMany({ where: { projectId } });
+        for (const row of rows) {
+          const cells = remapAssessments(parseStoredAssessmentsJson(row.assessmentsJson),
+            before.map(r => ({ ...r, details: r.details ?? undefined })), data.requirements);
+          const assessmentsJson = JSON.stringify(cells);
+          if (assessmentsJson !== row.assessmentsJson) {
+            await tx.projectAlternative.update({ where: { id: row.id }, data: { assessmentsJson } });
+          }
+        }
         await tx.requirementItem.deleteMany({ where: { projectId } });
       }
       // A timestamp left on a legacy private project must not reactivate on publication.

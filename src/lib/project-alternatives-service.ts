@@ -127,7 +127,7 @@ export function sanitizeAlternativeAssessments(
     const rec = item as Record<string, unknown>;
     const key = typeof rec.requirementKey === "string" ? rec.requirementKey.trim().toUpperCase() : "";
     if (!/^REQ-[1-9]\d{0,2}$/.test(key) || seen.has(key)) continue;
-    if (options.validKeys && options.validKeys.size > 0 && !options.validKeys.has(key)) continue;
+    if (options.validKeys && !options.validKeys.has(key)) continue;
     seen.add(key);
 
     const rawStatus = typeof rec.status === "string" ? rec.status.trim().toUpperCase() : "UNKNOWN";
@@ -211,6 +211,7 @@ export async function listProjectAlternatives(params: {
 export async function createProjectAlternative(params: {
   user: EntitlementUser | null | undefined;
   project: ProjectDetailSubject | null;
+  requirementIds?: string[];
   requirementCount: number;
   config: PlatformConfig;
   inviteToken?: string | null;
@@ -236,6 +237,10 @@ export async function createProjectAlternative(params: {
   }
 
   const rec = rawBody as Record<string, unknown>;
+  if (params.requirementIds && rec.assessments !== undefined &&
+      JSON.stringify(rec.requirementIds) !== JSON.stringify(params.requirementIds)) {
+    return { ok: false, statusCode: 409, error: "The requirements changed. Refresh before saving." };
+  }
   const name = cleanText(rec.name, 80);
   if (!name || name.length < 2) {
     return { ok: false, statusCode: 400, error: "Candidate name must be between 2 and 80 characters." };
@@ -244,7 +249,7 @@ export async function createProjectAlternative(params: {
   const rawUrl = typeof rec.url === "string" ? rec.url.trim() : "";
   const url = rawUrl ? sanitizeExternalHttpsUrl(rawUrl) : null;
   if (rawUrl && !url) {
-    return { ok: false, statusCode: 400, error: "Candidate URL must be a valid https:// or http:// link." };
+    return { ok: false, statusCode: 400, error: "Candidate URL must be a valid https:// link." };
   }
 
   const count = await repo.countByProjectId(project.id);
@@ -292,6 +297,7 @@ export async function createProjectAlternative(params: {
 export async function updateProjectAlternative(params: {
   user: EntitlementUser | null | undefined;
   project: ProjectDetailSubject | null;
+  requirementIds?: string[];
   requirementCount: number;
   alternativeId: string;
   config: PlatformConfig;
@@ -333,6 +339,19 @@ export async function updateProjectAlternative(params: {
     return { ok: false, statusCode: 400, error: "Request body must be a JSON object." };
   }
   const rec = rawBody as Record<string, unknown>;
+  if (params.requirementIds && rec.assessments !== undefined &&
+      JSON.stringify(rec.requirementIds) !== JSON.stringify(params.requirementIds)) {
+    return { ok: false, statusCode: 409, error: "The requirements changed. Refresh before saving." };
+  }
+  if (rec.expectedUpdatedAt !== undefined && rec.expectedUpdatedAt !== existing.updatedAt.toISOString()) {
+    return { ok: false, statusCode: 409, error: "The candidate changed. Refresh before editing." };
+  }
+  // A contributor cannot transfer the requester’s verification to a different product.
+  const confirmed = isRequester ? [] : parseStoredAssessmentsJson(existing.assessmentsJson)
+    .filter(cell => cell.source === "REQUESTER_CONFIRMED");
+  if (confirmed.length && ["name", "url", "pricing", "summary"].some(field => field in rec)) {
+    return { ok: false, statusCode: 403, error: "Only the requester can change a confirmed candidate." };
+  }
   const updateData: Parameters<ProjectAlternativeRepo["update"]>[1] = {};
 
   if (rec.name !== undefined) {
@@ -355,7 +374,7 @@ export async function updateProjectAlternative(params: {
     const rawUrl = typeof rec.url === "string" ? rec.url.trim() : "";
     const url = rawUrl ? sanitizeExternalHttpsUrl(rawUrl) : null;
     if (rawUrl && !url) {
-      return { ok: false, statusCode: 400, error: "Candidate URL must be a valid https:// or http:// link." };
+      return { ok: false, statusCode: 400, error: "Candidate URL must be a valid https:// link." };
     }
     updateData.url = url;
   }
@@ -373,7 +392,12 @@ export async function updateProjectAlternative(params: {
       allowRequesterConfirmed: isRequester,
       validKeys,
     });
-    updateData.assessmentsJson = JSON.stringify(sanitized);
+    // A contributor may still edit unrelated cells. Restore protected cells
+    // from the locked row even if the client omitted or modified them.
+    updateData.assessmentsJson = JSON.stringify([
+      ...sanitized.filter(cell => !confirmed.some(c => c.requirementKey === cell.requirementKey)),
+      ...confirmed,
+    ]);
   }
 
   const updated = await repo.update(existing.id, updateData);

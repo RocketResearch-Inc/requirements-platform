@@ -1,6 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { GroundedSearchResult } from "@/components/GroundedSearchResult";
+import type { GroundedAnswer } from "@/lib/ai/discovery-providers";
+import { useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -36,6 +38,7 @@ interface ProjectAlternativesPanelProps {
   projectTags: string[];
   projectVisibility: "PUBLIC" | "PRIVATE";
   requirements: RequirementDraftInput[];
+  requirementIds: string[];
   initialAlternatives: PersistedProjectAlternative[];
   currentUserId: string | null;
   currentUserRole: string | null;
@@ -94,6 +97,7 @@ export function ProjectAlternativesPanel({
   projectTags,
   projectVisibility,
   requirements,
+  requirementIds,
   initialAlternatives,
   currentUserId,
   currentUserRole,
@@ -105,6 +109,7 @@ export function ProjectAlternativesPanel({
   isProActive,
 }: ProjectAlternativesPanelProps) {
   const [alternatives, setAlternatives] = useState<PersistedProjectAlternative[]>(initialAlternatives);
+  const [answer, setAnswer] = useState<GroundedAnswer | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
@@ -158,7 +163,7 @@ export function ProjectAlternativesPanel({
     const res = await fetch(`/api/projects/${encodeURIComponent(slug)}/alternatives${qs}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, requirementIds }),
     });
     const json = (await res.json()) as { alternative?: PersistedProjectAlternative; error?: string };
     if (!res.ok || !json.alternative) {
@@ -195,7 +200,11 @@ export function ProjectAlternativesPanel({
     }
   }
 
-  async function handleSaveCell(
+  // Serialize edits in input order, applying each patch to the last server
+  // response. A blur and a change may fire before React renders either edit.
+  const saves = useRef(Promise.resolve());
+  const savedRows = useRef(new Map<string, PersistedProjectAlternative>());
+  function handleSaveCell(
     alternativeId: string,
     requirementKey: string,
     patch: Partial<AlternativeAssessment>,
@@ -203,37 +212,29 @@ export function ProjectAlternativesPanel({
     const alt = altById.get(alternativeId);
     if (!alt || !canEditAlternative(alt)) return;
     setError(null);
-    const current = getCandidateCell(toCandidate(alt), requirementKey);
-    const nextCell: AlternativeAssessment = { ...current, ...patch, requirementKey };
-    const exists = alt.assessments.some((a) => a.requirementKey === requirementKey);
-    const nextAssessments = exists
-      ? alt.assessments.map((a) => (a.requirementKey === requirementKey ? nextCell : a))
-      : [...alt.assessments, nextCell];
-
-    // Optimistic update
-    setAlternatives((prev) =>
-      prev.map((item) =>
-        item.id === alternativeId ? { ...item, assessments: nextAssessments } : item,
-      ),
-    );
-
-    const res = await fetch(
-      `/api/projects/${encodeURIComponent(slug)}/alternatives/${encodeURIComponent(alternativeId)}${qs}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ assessments: nextAssessments }),
-      },
-    );
-    const json = (await res.json()) as { alternative?: PersistedProjectAlternative; error?: string };
-    if (!res.ok || !json.alternative) {
-      setAlternatives((prev) => prev.map((item) => (item.id === alternativeId ? alt : item)));
-      setError(json.error ?? "Could not update assessment.");
-      return;
-    }
-    setAlternatives((prev) =>
-      prev.map((item) => (item.id === alternativeId ? json.alternative! : item)),
-    );
+    saves.current = saves.current.then(async () => {
+      const latest = savedRows.current.get(alternativeId) ?? alt;
+      const current = getCandidateCell(toCandidate(latest), requirementKey);
+      const next = { ...current, ...patch, requirementKey };
+      if (JSON.stringify(next) === JSON.stringify(current)) return;
+      const assessments = [...latest.assessments.filter(a => a.requirementKey !== requirementKey), next];
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(slug)}/alternatives/${encodeURIComponent(alternativeId)}${qs}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ assessments, requirementIds, expectedUpdatedAt: latest.updatedAt }),
+        },
+      );
+      const json = (await res.json()) as { alternative?: PersistedProjectAlternative; error?: string };
+      if (!res.ok || !json.alternative) {
+        setError(json.error ?? "Could not update assessment.");
+        return;
+      }
+      const saved = json.alternative;
+      savedRows.current.set(alternativeId, saved);
+      setAlternatives(prev => prev.map(item => item.id === alternativeId ? saved : item));
+    }).catch(() => setError("Save interrupted. Refresh to check the latest assessment."));
   }
 
   async function handleDelete(alternativeId: string) {
@@ -310,10 +311,11 @@ export function ProjectAlternativesPanel({
     setError(null);
     setNotice(null);
     try {
+      setAnswer(null);
       const res = await fetch("/api/ai/discover-solutions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(projectVisibility === "PUBLIC" ? { projectSlug: slug } : {
           title: projectTitle,
           description: projectDescription,
           deliverable: projectDeliverable,
@@ -326,9 +328,14 @@ export function ProjectAlternativesPanel({
       const json = (await res.json()) as {
         candidates?: AlternativeCandidate[];
         processorLabel?: string;
+        groundedAnswer?: GroundedAnswer;
         transientOnly?: boolean;
         error?: string;
       };
+      if (res.ok && json.groundedAnswer) {
+        setAnswer(json.groundedAnswer);
+        return;
+      }
       if (!res.ok || !json.candidates) {
         setError(json.error ?? "External discovery scan failed.");
         return;
@@ -376,7 +383,8 @@ export function ProjectAlternativesPanel({
     : null;
   const activeCell =
     activeAlt && activeReq ? getCandidateCell(toCandidate(activeAlt), activeReq.key) : null;
-  const activeEditable = activeAlt ? canEditAlternative(activeAlt) : false;
+  const activeEditable = activeAlt && canEditAlternative(activeAlt) &&
+    (isRequester || activeCell?.source !== "REQUESTER_CONFIRMED");
 
   const top = ranked[0] ?? null;
 
@@ -452,6 +460,15 @@ export function ProjectAlternativesPanel({
           </button>
         </div>
       </div>
+
+      {canRunAiDiscovery && (
+        <p className="text-xs text-slate-300">
+          Web search sends the title, description, deliverable, tags, requirements and tool names to {aiDiscoveryProcessor}.
+          Keep confidential information out. {aiDiscoveryProcessor?.includes("Google Search") &&
+            "Google keeps search data for 30 days. Results stay separate from your matrix."}
+        </p>
+      )}
+      {answer && <GroundedSearchResult answer={answer} dismiss={() => setAnswer(null)} />}
 
       {notice && (
         <div role="status" className="rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200">

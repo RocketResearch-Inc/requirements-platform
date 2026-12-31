@@ -270,7 +270,7 @@ export function GuidedInterviewPanel({
                   <span className="text-[11px] text-slate-300">
                     Optional: ask{" "}
                     <strong>{aiSpecProcessor ?? "AI"}</strong> for 3–4 idea-specific follow-up questions (1
-                    batched call, uses Pro spec allowance).
+                    batched call, uses Pro spec allowance). This shares your idea, category, tools and confirmed criteria. Keep sensitive details out.
                   </span>
                   <button
                     type="button"

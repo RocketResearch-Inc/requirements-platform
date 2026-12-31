@@ -21,7 +21,7 @@ import {
 import { ExistingSolutionsMatrix } from "@/components/ExistingSolutionsMatrix";
 import { GuidedInterviewPanel } from "@/components/GuidedInterviewPanel";
 import { reorderRequirements, saveRequirementDraft } from "@/lib/draft-storage";
-import type { AlternativeCandidate } from "@/lib/existing-solutions";
+import { remapAssessments, type AlternativeCandidate } from "@/lib/existing-solutions";
 import {
   createInitialInterviewAnswers,
   synthesizeInterviewSpec,
@@ -96,10 +96,27 @@ export function SpecBuilderWorkbench({
   const completeness = useMemo(() => evaluateSpecCompleteness(draft), [draft]);
   const exports = useMemo(() => buildClientSpecExports(draft, appName), [draft, appName]);
 
+  function replaceRequirements(next: SpecBuilderDraft) {
+    setCandidates(prev => prev.map(candidate => ({
+      ...candidate,
+      assessments: remapAssessments(candidate.assessments, draft.requirements, next.requirements),
+    })));
+    setDraft(next);
+  }
+
   function handleInterviewChange(nextAnswers: GuidedInterviewAnswers) {
+    const changedDirectly = JSON.stringify(draft) !== JSON.stringify(interviewSynthesis.draft) &&
+      JSON.stringify(draft) !== JSON.stringify(EMPTY_DRAFT) &&
+      !SPEC_BUILDER_PRESETS.some(p => p.draft === draft);
+    if (changedDirectly && !window.confirm(
+      "Updating your interview will replace direct edits with the interview answers, including your requirement list. Continue?",
+    )) {
+      setMode("direct");
+      return;
+    }
     setInterviewAnswers(nextAnswers);
     const synthesized = synthesizeInterviewSpec(nextAnswers);
-    setDraft(synthesized.draft);
+    replaceRequirements(synthesized.draft);
     setHandoffNotice(null);
   }
 
@@ -127,17 +144,17 @@ export function SpecBuilderWorkbench({
   }
 
   function removeRequirement(index: number) {
-    setDraft((prev) => ({
-      ...prev,
-      requirements: prev.requirements.filter((_, i) => i !== index),
-    }));
+    replaceRequirements({
+      ...draft,
+      requirements: draft.requirements.filter((_, i) => i !== index),
+    });
   }
 
   function moveRequirement(index: number, direction: -1 | 1) {
-    setDraft((prev) => ({
-      ...prev,
-      requirements: reorderRequirements(prev.requirements, index, direction),
-    }));
+    replaceRequirements({
+      ...draft,
+      requirements: reorderRequirements(draft.requirements, index, direction),
+    });
   }
 
   function togglePriority(index: number) {
@@ -265,6 +282,8 @@ export function SpecBuilderWorkbench({
               onClick={() => {
                 setMode("direct");
                 setDraft(preset.draft);
+                setCandidates([]);
+                setInterviewAnswers(createInitialInterviewAnswers());
                 setHandoffNotice(null);
               }}
               className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
@@ -679,6 +698,7 @@ export function SpecBuilderWorkbench({
       </div>
 
       <ExistingSolutionsMatrix
+        key={JSON.stringify(draft.requirements)}
         appName={appName}
         draft={draft}
         candidates={candidates}

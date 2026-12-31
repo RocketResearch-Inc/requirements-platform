@@ -2,11 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
-import { db } from "@/lib/db";
+import { withAlternatives } from "@/lib/project-alternatives-repo";
 import {
   deleteProjectAlternative,
   updateProjectAlternative,
-  type ProjectAlternativeRepo,
 } from "@/lib/project-alternatives-service";
 import { readBoundedJsonBody } from "@/lib/request-body";
 import { enforceWriteRateLimit } from "@/lib/write-rate-limit";
@@ -18,75 +17,6 @@ const NO_STORE_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow, noarchive",
   Vary: "Cookie",
 };
-
-function createPrismaAlternativeRepo(): ProjectAlternativeRepo {
-  return {
-    listByProjectId: (projectId) =>
-      db.projectAlternative.findMany({
-        where: { projectId },
-        orderBy: { updatedAt: "desc" },
-        include: { author: { select: { username: true, name: true } } },
-      }),
-    findById: (id) =>
-      db.projectAlternative.findUnique({
-        where: { id },
-        include: { author: { select: { username: true, name: true } } },
-      }),
-    countByProjectId: (projectId) =>
-      db.projectAlternative.count({ where: { projectId } }),
-    findByProjectAndName: (projectId, nameNormalized) =>
-      db.projectAlternative.findUnique({
-        where: { projectId_nameNormalized: { projectId, nameNormalized } },
-        select: { id: true },
-      }),
-    create: (data) =>
-      db.projectAlternative.create({
-        data,
-        include: { author: { select: { username: true, name: true } } },
-      }),
-    update: (id, data) =>
-      db.projectAlternative.update({
-        where: { id },
-        data,
-        include: { author: { select: { username: true, name: true } } },
-      }),
-    delete: async (id) => {
-      await db.projectAlternative.delete({ where: { id } });
-    },
-  };
-}
-
-async function loadProjectForAlternativeMutation(slug: string) {
-  return db.project.findUnique({
-    where: { slug },
-    select: {
-      id: true,
-      slug: true,
-      authorId: true,
-      title: true,
-      description: true,
-      deliverable: true,
-      tags: true,
-      visibility: true,
-      status: true,
-      voteCount: true,
-      requirements: {
-        orderBy: { order: "asc" },
-        select: { order: true, title: true, details: true, priority: true },
-      },
-      acceptedSolution: { select: { authorId: true } },
-      invites: {
-        select: {
-          invitedUserId: true,
-          email: true,
-          token: true,
-          expiresAt: true,
-          revokedAt: true,
-        },
-      },
-    },
-  });
-}
 
 export async function PATCH(
   request: NextRequest,
@@ -134,20 +64,19 @@ export async function PATCH(
 
   const { slug, alternativeId } = await context.params;
   const inviteToken = request.nextUrl.searchParams.get("invite") ?? undefined;
-  const project = await loadProjectForAlternativeMutation(slug).catch(() => null);
-
-  const outcome = await updateProjectAlternative({
+  const outcome = await withAlternatives(slug, true, (project, repo) => updateProjectAlternative({
     user,
     project: project
       ? { ...project, acceptedSolutionAuthorId: project.acceptedSolution?.authorId ?? null }
       : null,
+    requirementIds: project?.requirements.map(r => r.id),
     requirementCount: project?.requirements.length ?? 0,
     alternativeId,
     config,
     inviteToken,
     rawBody: parsed.value,
-    repo: createPrismaAlternativeRepo(),
-  });
+    repo,
+  }));
 
   if (!outcome.ok) {
     return NextResponse.json(
@@ -200,9 +129,7 @@ export async function DELETE(
 
   const { slug, alternativeId } = await context.params;
   const inviteToken = request.nextUrl.searchParams.get("invite") ?? undefined;
-  const project = await loadProjectForAlternativeMutation(slug).catch(() => null);
-
-  const outcome = await deleteProjectAlternative({
+  const outcome = await withAlternatives(slug, true, (project, repo) => deleteProjectAlternative({
     user,
     project: project
       ? { ...project, acceptedSolutionAuthorId: project.acceptedSolution?.authorId ?? null }
@@ -210,8 +137,8 @@ export async function DELETE(
     alternativeId,
     config,
     inviteToken,
-    repo: createPrismaAlternativeRepo(),
-  });
+    repo,
+  }));
 
   if (!outcome.ok) {
     return NextResponse.json(

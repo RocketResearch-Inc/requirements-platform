@@ -132,3 +132,24 @@ display name or bio, edit the preview and confirm that the content is safe to se
 The server requires explicit confirmation bound to the active processor policy before
 using the preview text. Changing providers invalidates pending consent. Do not include
 personal, sensitive or confidential data. Saved avatars can appear publicly.
+
+### Optional solution discovery
+
+The guided interview, manual comparison and JSON import work without a provider.
+Catalog search sends search terms to this server. AI follow-up questions use the configured
+spec provider and share its allowance. External discovery is off by default.
+
+To opt in to Google Search, use a server-side Gemini key with billing enabled, set
+`AI_DISCOVERY_ENABLED=true` and `AI_DISCOVERY_PROVIDER=gemini-grounding`.
+Set `AI_DISCOVERY_MODEL` to a supported model or use the configured Gemini spec model.
+The adapter accepts a dedicated `AI_DISCOVERY_API_KEY`, a configured Gemini spec key,
+or `GEMINI_API_KEY`. Never put keys in browser settings. Review
+[pricing](https://ai.google.dev/gemini-api/docs/pricing) and
+[use restrictions](https://ai.google.dev/gemini-api/terms) before enabling.
+
+The defaults are 8 successful searches per account per rolling 30 days
+(`AI_DISCOVERY_MONTHLY_LIMIT`) and 12 attempts per deployment per rolling day
+(`AI_DISCOVERY_DAILY_ATTEMPTS`). These limit app requests, not provider costs.
+A request may run multiple queries. Failed searches release the monthly reservation.
+Google Search is unavailable for private projects. Show the answer, sources and Search
+suggestions together only to the requester. Do not import these results into the matrix.

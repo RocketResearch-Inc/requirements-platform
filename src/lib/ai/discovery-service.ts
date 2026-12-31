@@ -29,6 +29,7 @@ import {
   createDiscoveryProviderAdapter,
   type AdaptiveInterviewQuestion,
   type DiscoveryProviderAdapter,
+  type GroundedAnswer,
 } from "./discovery-providers.ts";
 import type { AiQuotaSnapshot, ConsumeAiQuota } from "./service.ts";
 
@@ -132,7 +133,10 @@ export async function generateAdaptiveInterviewQuestions(params: {
   }
 
   const body = rawBody as Record<string, unknown>;
-  const visibility = parseVisibility(body.visibility) ?? "PUBLIC";
+  const visibility = parseVisibility(body.visibility);
+  if (!visibility) {
+    return { ok: false, statusCode: 400, error: "Specify the visibility before sending content." };
+  }
   if (visibility === "PRIVATE" && !aiConfig.allowPrivateProjects) {
     return {
       ok: false,
@@ -242,6 +246,7 @@ export type ExternalDiscoveryOutcome =
       statusCode: 200;
       candidates: AlternativeCandidate[];
       groundingUrls: string[];
+      groundedAnswer?: GroundedAnswer;
       provider: string;
       processorLabel: string;
       transientOnly: boolean;
@@ -300,7 +305,10 @@ export async function discoverExternalAlternativeSolutions(params: {
   }
 
   const body = rawBody as Record<string, unknown>;
-  const visibility = parseVisibility(body.visibility) ?? "PUBLIC";
+  const visibility = parseVisibility(body.visibility);
+  if (!visibility) {
+    return { ok: false, statusCode: 400, error: "Specify the visibility before sending content." };
+  }
   if (visibility === "PRIVATE" && !discoveryConfig.allowPrivateProjects) {
     return {
       ok: false,
@@ -383,6 +391,7 @@ export async function discoverExternalAlternativeSolutions(params: {
       statusCode: 200,
       candidates: result.candidates,
       groundingUrls: result.groundingUrls,
+      groundedAnswer: result.groundedAnswer,
       provider: discoveryConfig.provider,
       processorLabel: discoveryProcessorName(discoveryConfig.provider, aiConfig),
       transientOnly: discoveryConfig.transientOnly,
