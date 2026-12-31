@@ -303,10 +303,12 @@ describe("Provider-agnostic AI discovery config, adapters, and services", () => 
 
     // 1. Gemini Grounding single-call path
     let seenTools: unknown = null;
+    let outbound = "";
     const gemAdapter = createDiscoveryProviderAdapter(async (url, init) => {
       assert.match(String(url), /generativelanguage\.googleapis\.com/);
       const body = JSON.parse(String(init?.body)) as { tools?: unknown };
       seenTools = body.tools;
+      outbound = String(init?.body);
       return new Response(
         JSON.stringify({
           candidates: [
@@ -350,6 +352,32 @@ describe("Provider-agnostic AI discovery config, adapters, and services", () => 
     assert.equal(gemRes.groundedAnswer?.text, "Amadine supports Apple Pencil.");
     assert.match(gemRes.groundedAnswer?.suggestions ?? "", /google.com/);
     assert.equal(gemRes.groundedAnswer?.sources[0]?.uri, "https://amadine.com/features");
+
+    // Exercise the same normalization and serialization as a real request.
+    const fromService = await discoverExternalAlternativeSolutions({
+      config: loadConfig({ PLATFORM_MODE: "self-hosted", APP_URL: "https://example.org" }),
+      user: {
+        id: "artist", role: "USER", accountTier: "PRO", hasActiveProSubscription: true,
+        hasActiveOfficialSubscription: false, email: "artist@example.org", emailVerified: new Date(),
+      },
+      rawBody: {
+        visibility: "PUBLIC", title: "Tablet drawing", requirements: reqs,
+        description: [
+          "Background ".repeat(240), "BACKGROUND_END",
+          "- **Primary task:** Draw from scratch",
+          "## Budget & Pricing Preference", "- One-time below $40",
+          "## Hands-On Verification Scenario", "Reopen the file with locked child layers.",
+        ].join("\n"),
+      },
+      adapter: gemAdapter, aiConfig: gemAi, discoveryConfig: gemDisc,
+    });
+    assert.equal(fromService.ok, true);
+    assert.match(outbound, /Primary Task: Draw from scratch/);
+    assert.match(outbound, /One-time below \$40/);
+    assert.match(outbound, /Reopen the file with locked child layers/);
+    assert.doesNotMatch(outbound, /BACKGROUND_END/);
+    assert.match(outbound, /Plan & Price: Unknown/);
+    assert.match(outbound, /exclude conversion-only tools/);
 
     // 2. Tavily + OpenAI synthesis path
     const calls: string[] = [];

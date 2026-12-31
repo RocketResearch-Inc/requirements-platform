@@ -319,7 +319,9 @@ export async function discoverExternalAlternativeSolutions(params: {
   }
 
   const title = cleanStr(body.title, 180);
-  const description = cleanStr(body.description, 2000);
+  // Inspect up to the request limit before extracting the bounded prompt sections.
+  // A short prefix can discard the entire budget and hands-on test.
+  const description = cleanStr(body.description, 24 * 1024);
   const deliverable = cleanStr(body.deliverable, 400);
   const requirements = buildMatrixRequirementRefs(parseRequirementsInput(body.requirements));
 

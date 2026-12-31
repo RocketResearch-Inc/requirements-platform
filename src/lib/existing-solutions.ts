@@ -530,13 +530,18 @@ export function matchInternalDiscoveryProjects(
     const solLower = project.acceptedSolution?.summary.toLowerCase() ?? "";
 
     let score = 0;
-    let strongHits = 0;
+    // Count distinct words, including the parts of hyphenated terms. A substring
+    // (e.g. "pen" in "open") must not supply the second match.
+    const words = (value: string) => new Set(value.split(/[^a-z0-9-]+/).flatMap(w =>
+      w.includes("-") ? [w, ...w.split("-")] : [w],
+    ));
+    const titleWords = words(titleLower);
+    const detailWords = words(descLower + " " + solLower);
     const matchedTerms: string[] = [];
 
     for (const t of tagSet) {
       if (projectTags.includes(t)) {
         score += 5;
-        strongHits += 1;
         matchedTerms.push(`#${t}`);
       }
     }
@@ -544,15 +549,13 @@ export function matchInternalDiscoveryProjects(
       let hit = false;
       if (projectTags.includes(term)) {
         score += 4;
-        strongHits += 1;
         hit = true;
       }
-      if (titleLower.includes(term)) {
+      if (titleWords.has(term)) {
         score += 3;
-        strongHits += 1;
         hit = true;
       }
-      if (descLower.includes(term) || solLower.includes(term)) {
+      if (detailWords.has(term)) {
         score += 1;
         hit = true;
       }
@@ -563,7 +566,8 @@ export function matchInternalDiscoveryProjects(
 
     // Require meaningful relevance (avoid single weak description-word coincidences).
     const hasMeaningfulOverlap =
-      strongHits >= 1 && (matchedTerms.length >= 2 || score >= 5);
+      matchedTerms.length >= 2 || score >= 5 ||
+      (terms.length === 1 && (titleWords.has(terms[0]) || projectTags.includes(terms[0])));
     if (hasMeaningfulOverlap) {
       // Slight boost for specs that already have a verified accepted solution
       if (project.status === "ACCEPTED" && project.acceptedSolution) {

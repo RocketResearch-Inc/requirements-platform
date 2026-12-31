@@ -628,3 +628,28 @@ describe("Dogfood retest fixes: prompt preservation, pricing, catalog relevance,
     assert.ok(hierarchyPrompt.suggestions.some((s) => /nested child layers/i.test(s.label)));
   });
 });
+
+describe("Dogfood review regressions", () => {
+  it("finds branded products by distinct words in the description or solution, excluding accidental substrings", () => {
+    const project = {
+      slug: "ink", title: "Inkpad", description: "Tablet vector drawing", status: "OPEN",
+      tags: [], voteCount: 0, requirementCount: 3, acceptedSolution: null,
+    };
+    const accepted = {
+      ...project, slug: "stylus", status: "ACCEPTED", description: "",
+      acceptedSolution: { summary: "Stylus drawing", deliverableUrl: "https://example.org", repositoryUrl: null, authorLabel: "@art" },
+    };
+    const matches = matchInternalDiscoveryProjects([
+      project, accepted, { ...project, slug: "wrong", description: "Drawing straws from a vectorization database" },
+      { ...project, slug: "weak", description: "drawing drawing" },
+    ], "tablet vector drawing stylus");
+    assert.deepEqual(matches.map(m => m.slug), ["stylus", "ink"]);
+  });
+
+  it("asks about nested editing for plural layers, sublayers and chapters", () => {
+    for (const noun of ["layers", "sublayers", "chapters"]) {
+      const result = synthesizeInterviewSpec({ ...createInitialInterviewAnswers(), idea: "I need to edit " + noun });
+      assert.ok(result.conditionalPrompts.some(p => p.id === "hierarchy-detail"), noun);
+    }
+  });
+});

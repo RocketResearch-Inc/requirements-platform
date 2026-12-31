@@ -447,7 +447,7 @@ function detectConditionalFollowUps(
 
   const prompts: ConditionalFollowUpPrompt[] = [];
 
-  if (/\b(import|export|file|format|legacy|migrate|open|compatib|affinity|illustrator|psd|docx|markdown|obsidian|scrivener)\b/.test(combined)) {
+  if (/\b(imports?|exports?|files?|formats?|legacy|migrate|open|compatible|compatibility|affinity|illustrator|psd|docx|markdown|obsidian|scrivener)\b/.test(combined)) {
     const suggestions = dedupeSuggestions([
       {
         label: "Open existing project files directly with editable structure preserved",
@@ -481,7 +481,7 @@ function detectConditionalFollowUps(
     }
   }
 
-  if (/\b(layer|sublayer|nested|outline|chapter|hierarchy|folder)\b/.test(combined)) {
+  if (/\b(layers?|sublayers?|nested|outlines?|chapters?|hierarch(?:y|ies)|folders?)\b/.test(combined)) {
     const suggestions = dedupeSuggestions([
       {
         label: "Support independently editable nested child layers or sub-sections (not just flat groups)",

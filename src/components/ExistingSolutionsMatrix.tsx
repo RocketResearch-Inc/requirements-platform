@@ -129,6 +129,13 @@ export function ExistingSolutionsMatrix({
     requirementKey: string;
   } | null>(null);
 
+  // The service accepts eight names. Keep rejections ahead of seeded tools.
+  const priorNames = useMemo(() => Array.from(new Set([
+    ...candidates.filter(c => c.rejected).map(c => c.name),
+    ...seededToolNames,
+    ...candidates.map(c => c.name),
+  ])), [candidates, seededToolNames]);
+
   const researchPrompt = useMemo(
     () =>
       buildAlternativesResearchPrompt({
@@ -136,11 +143,9 @@ export function ExistingSolutionsMatrix({
         description: draft.description,
         deliverable: draft.deliverable,
         requirements,
-        existingCandidateNames: Array.from(
-          new Set([...seededToolNames, ...candidates.map((c) => c.name)]),
-        ),
+        existingCandidateNames: priorNames,
       }),
-    [draft.title, draft.description, draft.deliverable, requirements, seededToolNames, candidates],
+    [draft.title, draft.description, draft.deliverable, requirements, priorNames],
   );
 
   async function handleRunAiWebDiscovery() {
@@ -162,9 +167,7 @@ export function ExistingSolutionsMatrix({
             .filter(Boolean),
           visibility: "PUBLIC",
           requirements: draft.requirements,
-          existingCandidateNames: Array.from(
-            new Set([...seededToolNames, ...candidates.map((c) => c.name)]),
-          ),
+          existingCandidateNames: priorNames,
         }),
       });
       const json = (await res.json()) as {
