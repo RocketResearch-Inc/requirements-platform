@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, X } from "lucide-react";
+import { Check, Copy, ExternalLink, FileText, X } from "lucide-react";
 import type { GroundedAnswer } from "@/lib/ai/discovery-providers";
 import {
   buildGroundedCitationLayout,
@@ -43,11 +43,14 @@ export function GroundedSearchResult({
   dismiss: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const plainTextRef = useRef<HTMLTextAreaElement>(null);
   const [ready, setReady] = useState<GroundedAnswer | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [showPlainText, setShowPlainText] = useState(false);
 
   const layout = useMemo(() => buildGroundedCitationLayout(answer), [answer]);
+  const plainTextCopy = useMemo(() => formatGroundedAnswerForCopy(answer), [answer]);
 
   useEffect(() => {
     const container = host.current;
@@ -60,18 +63,20 @@ export function GroundedSearchResult({
     }
     setCopied(false);
     setCopyError(null);
+    setShowPlainText(false);
     return () => root.replaceChildren();
   }, [answer]);
 
   async function handleCopyResult() {
     setCopyError(null);
     try {
-      await navigator.clipboard.writeText(formatGroundedAnswerForCopy(answer));
+      await navigator.clipboard.writeText(plainTextCopy);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2500);
     } catch {
+      setShowPlainText(true);
       setCopyError(
-        "Clipboard access was blocked by your browser. You can select and copy the text above, or export your own spec notes separately.",
+        "Clipboard access was blocked by your browser. Select and copy from the plain-text box below (which includes numbered sources), or export your own spec notes separately.",
       );
     }
   }
@@ -95,23 +100,34 @@ export function GroundedSearchResult({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {isReady && (
-            <button
-              type="button"
-              onClick={handleCopyResult}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
-            >
-              {copied ? (
-                <>
-                  <Check size={12} className="text-emerald-400" aria-hidden="true" />
-                  Copied with sources
-                </>
-              ) : (
-                <>
-                  <Copy size={12} aria-hidden="true" />
-                  Copy result &amp; sources
-                </>
-              )}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleCopyResult}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
+              >
+                {copied ? (
+                  <>
+                    <Check size={12} className="text-emerald-400" aria-hidden="true" />
+                    Copied with sources
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} aria-hidden="true" />
+                    Copy result &amp; sources
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                aria-expanded={showPlainText}
+                onClick={() => setShowPlainText((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:border-sky-400/50 hover:text-slate-100"
+              >
+                <FileText size={12} aria-hidden="true" />
+                {showPlainText ? "Hide plain-text view" : "Plain-text view"}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -128,6 +144,32 @@ export function GroundedSearchResult({
         <p role="status" className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200">
           {copyError}
         </p>
+      )}
+
+      {isReady && showPlainText && (
+        <div className="space-y-1.5 rounded-lg border border-slate-700 bg-[#07090e] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>Plain-text result with inline citations and numbered source URLs</span>
+            <button
+              type="button"
+              onClick={() => {
+                plainTextRef.current?.focus();
+                plainTextRef.current?.select();
+              }}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-sky-300 hover:border-sky-400/50"
+            >
+              Select all
+            </button>
+          </div>
+          <textarea
+            ref={plainTextRef}
+            readOnly
+            aria-label="Plain-text discovery result with numbered sources"
+            rows={10}
+            value={plainTextCopy}
+            className="w-full rounded-lg border border-slate-800 bg-[#0d111a] p-2.5 font-mono text-xs text-slate-200 focus:border-sky-400 focus:outline-none"
+          />
+        </div>
       )}
 
       {isReady ? (

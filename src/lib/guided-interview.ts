@@ -450,7 +450,7 @@ function detectConditionalFollowUps(
   if (/\b(imports?|exports?|files?|formats?|legacy|migrate|open|compatible|compatibility|affinity|illustrator|psd|docx|markdown|obsidian|scrivener)\b/.test(combined)) {
     const suggestions = dedupeSuggestions([
       {
-        label: "Open existing project files directly with editable structure preserved",
+        label: "Open existing project files directly with editable structure preserved (specify file extension & version)",
         target: "capabilities",
       },
       {
@@ -475,7 +475,7 @@ function detectConditionalFollowUps(
         id: "file-compat",
         title: "File compatibility detail",
         prompt:
-          "Distinguish opening originals directly vs. converting through another format, saving/reopening in the app's own format, and saving back to the original format.",
+          "Specify the exact file extension and legacy version (e.g., V1 vs. V2), and distinguish opening originals directly vs. converting, saving in the app's own format, and saving back.",
         suggestions,
       });
     }
@@ -497,29 +497,43 @@ function detectConditionalFollowUps(
         id: "hierarchy-detail",
         title: "Structure & nesting detail",
         prompt:
-          "Clarify whether flat groups suffice or whether independently editable nested layers/sections must survive save and reopen.",
+          "Clarify whether flat groups suffice or whether independently editable nested layers/sections must survive save and reopen—leave unconfirmed until you decide.",
         suggestions,
       });
     }
   }
 
   if (/\b(no ai|ai[- ]free|without ai|generative ai|telemetry|privacy|tracking)\b/.test(combined)) {
-    const suggestions = dedupeSuggestions([
-      {
+    const alreadyHasAiConstraint = answers.confirmedConstraints.some((c) =>
+      /\b(no\s+(?:generative\s+)?ai|ai[- ]free|without\s+(?:generative\s+)?ai|generative\s+ai)\b/i.test(c),
+    );
+    const alreadyHasTelemetryConstraint = answers.confirmedConstraints.some((c) =>
+      /\b(telemetry|usage\s+tracking|analytics)\b/i.test(c),
+    );
+    const rawAiSuggestions: Array<{ label: string; target: "capabilities" | "constraints" | "verification" }> = [];
+    if (!alreadyHasAiConstraint) {
+      rawAiSuggestions.push({
         label: "No generative AI features (not even optional or toggleable)",
         target: "constraints",
-      },
-      {
-        label: "No telemetry, usage tracking, or mandatory account sign-in",
+      });
+    }
+    if (!alreadyHasTelemetryConstraint) {
+      rawAiSuggestions.push({
+        label: "No telemetry or usage tracking",
         target: "constraints",
-      },
-    ]);
+      });
+    }
+    rawAiSuggestions.push({
+      label: "No mandatory account sign-in",
+      target: "constraints",
+    });
+    const suggestions = dedupeSuggestions(rawAiSuggestions);
     if (suggestions.length > 0) {
       prompts.push({
         id: "ai-vs-telemetry",
-        title: "AI policy vs. telemetry",
+        title: "AI policy, telemetry & account separation",
         prompt:
-          "Keep generative AI exclusions separate from telemetry/analytics policies, and clarify whether optional AI is acceptable or strictly excluded.",
+          "Keep generative AI exclusions, telemetry/tracking policies, and account-sign-in requirements separate so each can be evaluated cleanly.",
         suggestions,
       });
     }

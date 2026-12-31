@@ -79,6 +79,11 @@ export function GuidedInterviewPanel({
   // Optional AI follow-up state (cleared completely when parent remounts on Reset)
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiQuota, setAiQuota] = useState<{
+    remaining: number;
+    limit: number;
+    resetAt?: string;
+  } | null>(null);
   const [aiQuestions, setAiQuestions] = useState<AdaptiveInterviewQuestion[]>([]);
   const [aiStates, setAiStates] = useState<Record<string, AiQuestionAnswerState>>({});
   const [editing, setEditing] = useState<Record<string, string>>({});
@@ -114,8 +119,12 @@ export function GuidedInterviewPanel({
       });
       const json = (await res.json()) as {
         questions?: AdaptiveInterviewQuestion[];
+        quota?: { remaining: number; limit: number; resetAt?: string };
         error?: string;
       };
+      if (json.quota && typeof json.quota.remaining === "number" && typeof json.quota.limit === "number") {
+        setAiQuota(json.quota);
+      }
       if (!res.ok || !json.questions) {
         setAiError(json.error ?? "Could not generate adaptive follow-up questions.");
         return;
@@ -395,6 +404,16 @@ export function GuidedInterviewPanel({
                 {aiError && (
                   <p role="alert" className="text-[11px] text-rose-300">
                     {aiError}
+                  </p>
+                )}
+                {aiQuota && (
+                  <p role="status" className="text-[11px] text-slate-400">
+                    AI Spec Assistant allowance:{" "}
+                    <strong className="text-slate-200">
+                      {aiQuota.remaining} of {aiQuota.limit}
+                    </strong>{" "}
+                    remaining in this 30-day window
+                    {aiQuota.resetAt ? ` · Next slot resets ${new Date(aiQuota.resetAt).toLocaleString()}` : ""}.
                   </p>
                 )}
                 {aiQuestions.length > 0 && (

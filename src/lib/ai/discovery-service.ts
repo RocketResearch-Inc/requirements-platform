@@ -18,6 +18,7 @@ import {
 import {
   buildMatrixRequirementRefs,
   type AlternativeCandidate,
+  type RejectedCandidateRef,
 } from "../existing-solutions.ts";
 import type { RequirementDraftInput } from "../validation.ts";
 import type { AiAssistConfig } from "./config.ts";
@@ -51,6 +52,23 @@ function cleanStringArray(raw: unknown, maxItems: number, maxLen: number): strin
     .slice(0, maxItems);
 }
 
+function parseRejectedCandidatesInput(raw: unknown): RejectedCandidateRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RejectedCandidateRef[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 8)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = cleanStr(rec.name, 60);
+    if (name.length < 2) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const reason = cleanStr(rec.reason, 140) || null;
+    out.push({ name, reason });
+  }
+  return out;
+}
 function parseRequirementsInput(raw: unknown): RequirementDraftInput[] {
   if (!Array.isArray(raw)) return [];
   const out: RequirementDraftInput[] = [];
@@ -375,6 +393,7 @@ export async function discoverExternalAlternativeSolutions(params: {
         tags: cleanStringArray(body.tags, 6, 40),
         requirements,
         existingCandidateNames: cleanStringArray(body.existingCandidateNames, 8, 60),
+        rejectedCandidates: parseRejectedCandidatesInput(body.rejectedCandidates),
       },
       discoveryConfig,
       aiConfig,

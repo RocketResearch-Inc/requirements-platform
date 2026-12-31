@@ -3,13 +3,15 @@
  *
  * Supports:
  * 1. Dynamic scoring & ranking of existing software candidates against the
- *    current spec's Must-Have / Nice-to-Have requirements.
+ *    current spec's Must-Have / Nice-to-Have requirements, strictly separating
+ *    unverified claims, documented evidence, and human-verified fit, plus
+ *    evaluating comparable candidate prices against a hard budget ceiling.
  * 2. Clickable cell evidence with explicit provenance (`DOCUMENTED`,
  *    `COMMUNITY_TESTED`, `REQUESTER_CONFIRMED`) and uncertainty notes.
- * 3. Zero-cost BYO-AI research prompt generation + strict, XSS-safe JSON
- *    import (`getreqs.alternatives.v1`) so users can run external web research
- *    on their own AI subscription and visualize/edit the matrix at $0 cost.
- * 4. Internal GetReqs public catalog matching helpers.
+ * 3. Zero-cost BYO-AI research prompt generation (separating reference tools
+ *    from explicitly rejected candidates) + strict, XSS-safe JSON import
+ *    (`getreqs.alternatives.v1`).
+ * 4. Order-invariant, round-robin internal GetReqs public catalog matching.
  */
 
 import type { RequirementDraftInput } from "./validation.ts";
@@ -51,14 +53,30 @@ export interface AlternativeCandidate {
 
 export type CandidateOutcome =
   | "COMPLETE_MATCH"
+  | "DOCUMENTED_MATCH"
   | "PARTIAL_MATCH"
   | "DEALBREAKER_FAILED"
   | "NEEDS_VERIFICATION";
+
+export type BudgetFitStatus =
+  | "NONE"
+  | "ADVISORY"
+  | "WITHIN_CEILING"
+  | "EXCEEDS_CEILING"
+  | "UNKNOWN";
+
+export interface BudgetEvaluation {
+  status: BudgetFitStatus;
+  note: string | null;
+}
 
 export interface CandidateCoverageScore {
   candidate: AlternativeCandidate;
   mustTotal: number;
   mustMet: number;
+  verifiedMustMet: number;
+  documentedMustMet: number;
+  unverifiedMustMet: number;
   mustPartial: number;
   mustUnmet: number;
   mustUnknown: number;
@@ -69,8 +87,11 @@ export interface CandidateCoverageScore {
   totalCellCount: number;
   isUnassessed: boolean;
   matchPercent: number;
+  verifiedPercent: number;
+  budgetEvaluation: BudgetEvaluation;
   unmetMustKeys: string[];
   unknownMustKeys: string[];
+  unverifiedMustKeys: string[];
   remainingGapKeys: string[];
   outcome: CandidateOutcome;
 }
@@ -123,12 +144,190 @@ export function getCandidateCell(
   };
 }
 
+export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
+  return cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED";
+}
+
+export function isCellUntouched(cell: AlternativeAssessment): boolean {
+  return (
+    cell.status === "UNKNOWN" &&
+    !cell.evidence?.trim() &&
+    !cell.sourceUrl?.trim() &&
+    cell.source === "DOCUMENTED"
+  );
+}
+
+/**
+ * Distinguishes substantiated documented claims from blank or explicitly
+ * unverified assertions so unsupported `MET` cells never masquerade as
+ * verified fit.
+ */
+export function isCellSubstantiated(cell: AlternativeAssessment): boolean {
+  if (cell.status === "UNKNOWN") return false;
+  if (isCellHumanVerified(cell)) return true;
+  const evidence = cell.evidence?.trim() ?? "";
+  const hasEvidence = evidence.length >= 8;
+  const hasSourceUrl = Boolean(sanitizeExternalHttpsUrl(cell.sourceUrl));
+  const uncertainty = cell.uncertainty?.trim() ?? "";
+  const explicitlyUnverified = /^(?:unverified|unknown|tbd|n\/a|pending)\.?$/i.test(uncertainty);
+  if (!hasEvidence || explicitlyUnverified) return false;
+  // For positive MET claims from documentation, require a direct source URL as well.
+  if (cell.status === "MET" && !hasSourceUrl) return false;
+  return true;
+}
+
+type CurrencyCode = "USD" | "EUR" | "GBP";
+type PriceCadence = "free" | "one-time" | "year" | "month";
+
+interface ParsedPricePoint {
+  amount: number;
+  currency: CurrencyCode | null;
+  cadence: PriceCadence;
+}
+
+function parseCurrencySymbol(raw: string): CurrencyCode | null {
+  if (/\$|usd/i.test(raw)) return "USD";
+  if (/€|eur/i.test(raw)) return "EUR";
+  if (/£|gbp/i.test(raw)) return "GBP";
+  return null;
+}
+
+function extractPricePoints(text: string): ParsedPricePoint[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  const points: ParsedPricePoint[] = [];
+
+  if (/\b(?:free|open[- ]source|\$0(?:\.00)?)\b/i.test(cleaned) && !/\b(?:free\s+tier|free\s+trial|freemium|pro\s+from|paid)\b/i.test(cleaned)) {
+    points.push({ amount: 0, currency: null, cadence: "free" });
+  }
+
+  const priceRegex = /(US\$|USD\s*\$?|EUR\s*€?|GBP\s*£?|[$€£])\s*(\d+(?:\.\d{1,2})?)\s*(?:\/\s*(yr|year|mo|month)|per\s+(year|month)|a\s+(year|month)|(yearly|annual(?:ly)?|monthly|one[- ]?time|lifetime|once))?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = priceRegex.exec(cleaned)) !== null) {
+    const currency = parseCurrencySymbol(match[1] ?? "");
+    const amount = Number.parseFloat(match[2] ?? "");
+    if (!Number.isFinite(amount)) continue;
+    const rawPeriod = (match[3] || match[4] || match[5] || match[6] || "").toLowerCase();
+    // Look slightly ahead if period is separated by a word (e.g. "$30 per year" or "$19.99 lifetime").
+    const tail = cleaned.slice(match.index, match.index + match[0].length + 24).toLowerCase();
+    let cadence: PriceCadence | null = null;
+    if (/yr|year|annual/.test(rawPeriod) || /\/\s*(?:yr|year)\b|per\s+year|\byearly\b|\bannual/.test(tail)) {
+      cadence = "year";
+    } else if (/mo|month/.test(rawPeriod) || /\/\s*(?:mo|month)\b|per\s+month|\bmonthly\b/.test(tail)) {
+      cadence = "month";
+    } else if (/one|lifetime|once/.test(rawPeriod) || /\b(?:one[- ]?time|lifetime|once)\b/.test(tail)) {
+      cadence = "one-time";
+    }
+    if (cadence) {
+      points.push({ amount, currency, cadence });
+    }
+  }
+  return points;
+}
+
+/**
+ * Evaluates a candidate's stated pricing against a requester's budget line.
+ * - Flexible targets remain strictly advisory.
+ * - Hard ceilings disqualify candidates with a directly comparable price above
+ *   the ceiling (normalizing monthly <-> annual cleanly in the same currency).
+ * - Missing or ambiguous currency/cadence/tier leaves budget fit `UNKNOWN`.
+ */
+export function evaluateCandidateBudgetFit(
+  candidatePricing: string | null | undefined,
+  budgetText: string | null | undefined,
+): BudgetEvaluation {
+  const budget = budgetText?.trim() ?? "";
+  if (!budget) return { status: "NONE", note: null };
+
+  const isHardCeiling = /\b(?:hard ceiling|do not exceed|maximum|max\b)\b/i.test(budget);
+  if (!isHardCeiling) {
+    return { status: "ADVISORY", note: "Flexible budget target (advisory only)." };
+  }
+
+  const pricing = candidatePricing?.trim() ?? "";
+  if (!pricing || /\bunknown\b/i.test(pricing)) {
+    return {
+      status: "UNKNOWN",
+      note: "Candidate price is unknown; verify tier and billing period against hard ceiling.",
+    };
+  }
+
+  const ceilingPoints = extractPricePoints(budget);
+  const candidatePoints = extractPricePoints(pricing);
+
+  if (ceilingPoints.length === 0 || candidatePoints.length === 0) {
+    return {
+      status: "UNKNOWN",
+      note: "Currency, billing period, or tier is ambiguous against the hard ceiling.",
+    };
+  }
+
+  // Free candidate always satisfies any hard ceiling.
+  if (candidatePoints.some((p) => p.cadence === "free" || p.amount === 0)) {
+    return { status: "WITHIN_CEILING", note: "Within hard ceiling (free)." };
+  }
+
+  // Free-only ceiling disqualifies any paid-only candidate.
+  const freeOnlyCeiling = ceilingPoints.every((p) => p.cadence === "free" || p.amount === 0);
+  if (freeOnlyCeiling) {
+    return {
+      status: "EXCEEDS_CEILING",
+      note: `Exceeds free-only hard ceiling (${pricing}).`,
+    };
+  }
+
+  let comparedAny = false;
+  for (const cand of candidatePoints) {
+    for (const ceil of ceilingPoints) {
+      if (cand.currency && ceil.currency && cand.currency !== ceil.currency) continue;
+      if (cand.cadence === "one-time" && ceil.cadence === "one-time") {
+        comparedAny = true;
+        if (cand.amount <= ceil.amount) {
+          return {
+            status: "WITHIN_CEILING",
+            note: `Within one-time hard ceiling (${pricing}).`,
+          };
+        }
+      } else if (
+        (cand.cadence === "year" || cand.cadence === "month") &&
+        (ceil.cadence === "year" || ceil.cadence === "month")
+      ) {
+        comparedAny = true;
+        const candAnnual = cand.cadence === "month" ? cand.amount * 12 : cand.amount;
+        const ceilAnnual = ceil.cadence === "month" ? ceil.amount * 12 : ceil.amount;
+        if (candAnnual <= ceilAnnual + 0.001) {
+          return {
+            status: "WITHIN_CEILING",
+            note: `Within recurring hard ceiling (${pricing}).`,
+          };
+        }
+      }
+    }
+  }
+
+  if (comparedAny) {
+    return {
+      status: "EXCEEDS_CEILING",
+      note: `Exceeds hard ceiling (${pricing} vs. ${budget}).`,
+    };
+  }
+
+  return {
+    status: "UNKNOWN",
+    note: "Pricing cadence or currency could not be compared directly against the hard ceiling.",
+  };
+}
+
 export function scoreAlternativeCandidate(
   candidate: AlternativeCandidate,
   requirements: readonly MatrixRequirementRef[],
+  options?: { budgetText?: string | null },
 ): CandidateCoverageScore {
   let mustTotal = 0;
   let mustMet = 0;
+  let verifiedMustMet = 0;
+  let documentedMustMet = 0;
+  let unverifiedMustMet = 0;
   let mustPartial = 0;
   let mustUnmet = 0;
   let mustUnknown = 0;
@@ -139,6 +338,7 @@ export function scoreAlternativeCandidate(
 
   const unmetMustKeys: string[] = [];
   const unknownMustKeys: string[] = [];
+  const unverifiedMustKeys: string[] = [];
   const remainingGapKeys: string[] = [];
 
   for (const req of requirements) {
@@ -146,7 +346,9 @@ export function scoreAlternativeCandidate(
     if (cell.status !== "UNKNOWN") {
       assessedCellCount += 1;
     }
-    if (cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED") {
+    const humanVerified = isCellHumanVerified(cell);
+    const substantiated = isCellSubstantiated(cell);
+    if (humanVerified) {
       verifiedCellCount += 1;
     }
 
@@ -154,6 +356,16 @@ export function scoreAlternativeCandidate(
       mustTotal += 1;
       if (cell.status === "MET") {
         mustMet += 1;
+        if (humanVerified) {
+          verifiedMustMet += 1;
+        } else if (substantiated) {
+          documentedMustMet += 1;
+          remainingGapKeys.push(req.key);
+        } else {
+          unverifiedMustMet += 1;
+          unverifiedMustKeys.push(req.key);
+          remainingGapKeys.push(req.key);
+        }
       } else if (cell.status === "PARTIAL") {
         mustPartial += 1;
         remainingGapKeys.push(req.key);
@@ -174,18 +386,25 @@ export function scoreAlternativeCandidate(
     }
   }
 
+  const budgetEvaluation = evaluateCandidateBudgetFit(candidate.pricing, options?.budgetText);
+  const substantiatedMustMet = verifiedMustMet + documentedMustMet;
+
   const denominator = mustTotal > 0 ? mustTotal : Math.max(1, niceTotal);
-  const numerator =
-    mustTotal > 0 ? mustMet + mustPartial * 0.5 : niceMet;
+  const claimedNumerator = mustTotal > 0 ? mustMet + mustPartial * 0.5 : niceMet;
+  const verifiedNumerator = mustTotal > 0 ? verifiedMustMet : niceMet;
   const matchPercent =
-    requirements.length === 0 ? 0 : Math.round((numerator / denominator) * 100);
+    requirements.length === 0 ? 0 : Math.round((claimedNumerator / denominator) * 100);
+  const verifiedPercent =
+    requirements.length === 0 ? 0 : Math.round((verifiedNumerator / denominator) * 100);
 
   let outcome: CandidateOutcome;
-  if (mustTotal > 0 && mustMet === mustTotal) {
-    outcome = "COMPLETE_MATCH";
-  } else if (mustUnmet > 0) {
+  if (mustUnmet > 0 || budgetEvaluation.status === "EXCEEDS_CEILING") {
     outcome = "DEALBREAKER_FAILED";
-  } else if (mustMet > 0 || mustPartial > 0) {
+  } else if (mustTotal > 0 && verifiedMustMet === mustTotal) {
+    outcome = "COMPLETE_MATCH";
+  } else if (mustTotal > 0 && substantiatedMustMet === mustTotal) {
+    outcome = "DOCUMENTED_MATCH";
+  } else if (substantiatedMustMet > 0 || mustPartial > 0) {
     outcome = "PARTIAL_MATCH";
   } else {
     outcome = "NEEDS_VERIFICATION";
@@ -195,6 +414,9 @@ export function scoreAlternativeCandidate(
     candidate,
     mustTotal,
     mustMet,
+    verifiedMustMet,
+    documentedMustMet,
+    unverifiedMustMet,
     mustPartial,
     mustUnmet,
     mustUnknown,
@@ -205,8 +427,11 @@ export function scoreAlternativeCandidate(
     totalCellCount: requirements.length,
     isUnassessed: requirements.length > 0 && assessedCellCount === 0,
     matchPercent,
+    verifiedPercent,
+    budgetEvaluation,
     unmetMustKeys,
     unknownMustKeys,
+    unverifiedMustKeys,
     remainingGapKeys,
     outcome,
   };
@@ -215,21 +440,24 @@ export function scoreAlternativeCandidate(
 export function rankAlternativeCandidates(
   candidates: readonly AlternativeCandidate[],
   requirements: readonly MatrixRequirementRef[],
+  options?: { budgetText?: string | null },
 ): CandidateCoverageScore[] {
   const outcomePriority: Record<CandidateOutcome, number> = {
-    COMPLETE_MATCH: 4,
+    COMPLETE_MATCH: 5,
+    DOCUMENTED_MATCH: 4,
     PARTIAL_MATCH: 3,
     NEEDS_VERIFICATION: 2,
     DEALBREAKER_FAILED: 1,
   };
 
   return candidates
-    .map((c) => scoreAlternativeCandidate(c, requirements))
+    .map((c) => scoreAlternativeCandidate(c, requirements, options))
     .sort(
       (a, b) =>
         Number(Boolean(a.candidate.rejected)) - Number(Boolean(b.candidate.rejected)) ||
         outcomePriority[b.outcome] - outcomePriority[a.outcome] ||
-        b.mustMet - a.mustMet ||
+        b.verifiedMustMet - a.verifiedMustMet ||
+        b.documentedMustMet - a.documentedMustMet ||
         a.mustUnmet - b.mustUnmet ||
         b.matchPercent - a.matchPercent ||
         b.niceMet - a.niceMet ||
@@ -240,10 +468,12 @@ export function rankAlternativeCandidates(
 /**
  * Extracts a clean one-line budget/pricing summary from a spec description
  * (if present) so the manual comparison matrix can render a dedicated Budget
- * comparison row without forcing a flexible target into a hard dealbreaker.
+ * comparison row and evaluate hard price ceilings cleanly.
  */
 export function extractBudgetFromDescription(description: string): string | null {
-  const match = description.match(/##\s+Budget\s*(?:&|and)\s*Pricing Preference\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  const match = description.match(
+    /##\s+Budget\s*(?:&|and)\s*Pricing Preference\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i,
+  );
   if (!match) return null;
   const cleaned = match[1]
     .replace(/^[-*]\s*/gm, "")
@@ -252,10 +482,87 @@ export function extractBudgetFromDescription(description: string): string | null
   return cleaned.length > 0 ? cleaned.slice(0, 220) : null;
 }
 
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "your", "want",
+  "need", "have", "make", "tool", "tools", "app", "apps", "application", "software",
+  "build", "using", "without", "should", "must", "nice", "could", "would", "where",
+  "when", "what", "which", "platform", "users", "user", "problem", "existing",
+  "options", "option", "alternative", "alternatives", "project", "projects", "system",
+  "target", "work", "working", "support", "features", "feature", "requirements", "spec",
+  "clean", "fast", "smooth", "reliable", "core", "focused", "open", "edit", "editing",
+  "files", "file", "fixed", "low", "cost", "free", "simple", "good", "better",
+]);
+
 /**
- * Builds a clean internal catalog search query from user-authored spec fields,
- * stripping generated Markdown headings/labels and pulling in task/format terms
- * from requirement titles so generic headings (like "Platform") never pollute results.
+ * Broad umbrella tags that boost relevant matches but must not trigger a
+ * catalog match by themselves without substantive task/format overlap.
+ */
+const UMBRELLA_CATEGORY_TAGS = new Set([
+  "mobile-app",
+  "web-app",
+  "desktop-app",
+  "software",
+  "tools",
+  "productivity",
+  "open-source",
+  "local-first",
+  "self-hosted",
+  "general",
+  "creative-tools",
+  "developer-tools",
+  "privacy",
+]);
+
+function extractSalientTokens(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (token: string) => {
+    const clean = token.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    if (clean.length < 2 || STOP_WORDS.has(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  // 1. Any file extension token (e.g., .afdesign, .epub, .docx, .csv, .kicad_pcb)
+  for (const m of text.matchAll(/(?:^|[\s([/])\.([a-z][a-z0-9_-]{1,12})\b/gi)) {
+    if (m[1]) push(m[1]);
+  }
+
+  // 2. Technical acronyms, mixed-case ecosystem identifiers, or proper nouns inside text
+  const rawTokens = text.split(/[\s,;:()[\]{}"'/?!]+/).filter(Boolean);
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i].replace(/^\.+|\.+$/g, "");
+    if (tok.length < 2) continue;
+    const isAllCapsAcronym = /^[A-Z][A-Z0-9]{1,7}$/.test(tok);
+    const isMixedCaseId = /[a-z][A-Z]|[A-Z][a-z]+[A-Z]/.test(tok);
+    const isMidSentenceProperNoun = i > 0 && /^[A-Z][a-z0-9]{2,20}$/.test(tok);
+    if (isAllCapsAcronym || isMixedCaseId || isMidSentenceProperNoun) {
+      push(tok);
+    }
+  }
+  return out;
+}
+
+function tokenizeContentWords(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of text.toLowerCase().replace(/[^a-z0-9-]+/g, " ").split(/\s+/)) {
+    const w = raw.replace(/^-+|-+$/g, "");
+    if (w.length < 3 || STOP_WORDS.has(w) || seen.has(w)) continue;
+    seen.add(w);
+    out.push(w);
+  }
+  return out;
+}
+
+/**
+ * Builds an order-invariant internal catalog search query from user-authored
+ * spec fields:
+ * 1. Strips generated Markdown headings/boilerplate labels.
+ * 2. Reserves leading slots for file extensions and distinctive identifiers
+ *    across ALL Must-Have requirements (so REQ-5 is never starved by REQ-1).
+ * 3. Samples remaining requirement terms round-robin across every Must-Have
+ *    before filling residual budget from title and description.
  */
 export function buildInternalCatalogQuery(input: {
   title: string;
@@ -264,20 +571,61 @@ export function buildInternalCatalogQuery(input: {
 }): string {
   const strippedDescription = input.description
     .replace(/^##\s+.*$/gm, " ")
-    .replace(/-\s*\*\*(?:Platform\s*\/\s*device\s*&\s*input|Primary task|Intended users|Reviewed or tried):\*\*/gi, " ")
+    .replace(
+      /-\s*\*\*(?:Platform\s*\/\s*device\s*&\s*input|Primary task|Intended users|Reviewed or tried):\*\*/gi,
+      " ",
+    )
     .replace(/\s+/g, " ")
     .trim();
-  const reqSummary = (input.requirements ?? [])
-    .slice(0, 6)
-    .map((r) => r.title.trim())
-    .filter(Boolean)
-    .join(" ");
-  return [input.title.trim(), reqSummary, strippedDescription.slice(0, 140)]
-    .filter(Boolean)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 400);
+
+  const reqs = [...(input.requirements ?? [])]
+    .filter((r) => r.title.trim().length > 0)
+    .sort((a, b) => Number(a.priority !== "MUST_HAVE") - Number(b.priority !== "MUST_HAVE"));
+
+  const orderedTerms: string[] = [];
+  const seen = new Set<string>();
+  const addTerm = (term: string) => {
+    const key = term.toLowerCase().trim();
+    if (!key || key.length < 2 || STOP_WORDS.has(key) || seen.has(key)) return;
+    seen.add(key);
+    orderedTerms.push(key);
+  };
+
+  // Pass 1: File extensions, acronyms, and distinctive identifiers across ALL requirements & title
+  for (const tok of extractSalientTokens(input.title)) addTerm(tok);
+  for (const req of reqs) {
+    for (const tok of extractSalientTokens(req.title)) addTerm(tok);
+  }
+
+  // Pass 2: Round-robin distinctive words across title + every requirement (order-invariant coverage)
+  const reqWordBuckets = [
+    tokenizeContentWords(input.title),
+    ...reqs.map((r) => tokenizeContentWords(r.title)),
+  ];
+  for (let round = 0; round < 3 && orderedTerms.length < 24; round++) {
+    for (const bucket of reqWordBuckets) {
+      const candidate = bucket[round];
+      if (candidate) addTerm(candidate);
+      if (orderedTerms.length >= 24) break;
+    }
+  }
+
+  // Pass 3: Fill any remaining slots from clean description words
+  for (const tok of extractSalientTokens(strippedDescription)) {
+    if (orderedTerms.length >= 28) break;
+    addTerm(tok);
+  }
+  for (const tok of tokenizeContentWords(strippedDescription)) {
+    if (orderedTerms.length >= 28) break;
+    addTerm(tok);
+  }
+
+  return orderedTerms.join(" ").slice(0, 400).trim();
+}
+
+export interface RejectedCandidateRef {
+  name: string;
+  reason?: string | null;
 }
 
 export function buildAlternativesResearchPrompt(input: {
@@ -286,13 +634,26 @@ export function buildAlternativesResearchPrompt(input: {
   deliverable: string;
   requirements: readonly MatrixRequirementRef[];
   existingCandidateNames?: readonly string[];
+  rejectedCandidates?: readonly RejectedCandidateRef[];
 }): string {
   const reqLines = input.requirements.map(
     (r) => `- ${r.key} (${r.priority === "MUST_HAVE" ? "MUST" : "NICE"}): ${r.title}`,
   );
+  const rejectedNames = new Set(
+    (input.rejectedCandidates ?? []).map((r) => r.name.trim().toLowerCase()).filter(Boolean),
+  );
+  const referenceNames = (input.existingCandidateNames ?? []).filter(
+    (n) => !rejectedNames.has(n.trim().toLowerCase()),
+  );
   const seedHint =
-    input.existingCandidateNames && input.existingCandidateNames.length > 0
-      ? `\nThe requester already mentioned or tried these tools (keep them as reference context and prioritize discovering NEW alternatives that meet the hardest constraints): ${input.existingCandidateNames.join(", ")}.\n`
+    referenceNames.length > 0
+      ? `Prior reference tools already tried by requester (keep as reference context and prioritize discovering NEW alternatives that meet the hardest constraints): ${referenceNames.join(", ")}.`
+      : "";
+  const rejectedHint =
+    input.rejectedCandidates && input.rejectedCandidates.length > 0
+      ? `Explicitly rejected by requester (do NOT recommend these): ${input.rejectedCandidates
+          .map((r) => (r.reason?.trim() ? `${r.name} (${r.reason.trim()})` : r.name))
+          .join("; ")}.`
       : "";
 
   return [
@@ -300,9 +661,9 @@ export function buildAlternativesResearchPrompt(input: {
     "Be strictly honest and conservative:",
     "- Filter candidate products by the hardest technical, format, or platform constraints first—not superficial category similarity.",
     "- Assign exactly ONE status per criterion: MET, PARTIAL, UNMET, or UNKNOWN (never combined).",
-    "- Only mark a requirement MET if official documentation or verifiable evidence confirms it for the target platform and edition.",
+    "- Only mark a requirement MET if official documentation or verifiable evidence confirms it for the exact target platform and edition. Also require official evidence before marking UNMET (default unfound documentation to UNKNOWN).",
     "- Mark subjective, unverified, or ambiguous requirements (such as UX quality, startup speed, or unstated AI/telemetry policies) as UNKNOWN and note what still needs hands-on testing.",
-    "- Compare pricing/plan fit separately from AI or privacy exclusions, and include a direct https:// sourceUrl for every claim when available.",
+    "- Include exact official pricing (amount, currency, billing period, and required tier) separately from AI or privacy exclusions, and include a direct https:// sourceUrl for every claim when available.",
     "",
     `Title: ${input.title || "Untitled specification"}`,
     `Problem & Context: ${input.description || "(not provided)"}`,
@@ -310,7 +671,8 @@ export function buildAlternativesResearchPrompt(input: {
     "",
     "Requirements:",
     ...(reqLines.length > 0 ? reqLines : ["- REQ-1 (MUST): Core functionality described above"]),
-    seedHint.trim(),
+    seedHint,
+    rejectedHint,
     "",
     `Return ONLY valid JSON matching schema "${ALTERNATIVES_SCHEMA_VERSION}":`,
     "{",
@@ -334,7 +696,7 @@ export function buildAlternativesResearchPrompt(input: {
     "  ]",
     "}",
   ]
-    .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
+    .filter((line, idx, arr) => !(line === "" && (idx === 0 || arr[idx - 1] === "")))
     .join("\n");
 }
 
@@ -436,7 +798,7 @@ export function parseAlternativesImportJson(
         assessments.push({
           requirementKey: key,
           status,
-          // Imported external assessments are always treated as unverified documented claims
+          // Imported external assessments are always treated as documented claims
           // until a human tests or confirms them.
           source: "DOCUMENTED",
           evidence: normalizeText(cell.evidence, 400),
@@ -489,28 +851,41 @@ export interface InternalDiscoveryMatch extends InternalDiscoveryProject {
   matchedTerms: string[];
 }
 
-const STOP_WORDS = new Set([
-  "the", "and", "for", "with", "that", "this", "from", "into", "your", "want",
-  "need", "have", "make", "tool", "tools", "app", "apps", "application", "software",
-  "build", "using", "without", "should", "must", "nice", "could", "would", "where",
-  "when", "what", "which", "platform", "users", "user", "problem", "existing",
-  "options", "option", "alternative", "alternatives", "project", "projects", "system",
-  "target", "work", "working", "support", "features", "feature", "requirements", "spec",
-]);
-
 export function extractDiscoveryTerms(query: string, tags: readonly string[] = []): string[] {
-  const words = `${query} ${tags.join(" ")}`
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-  return Array.from(new Set(words)).slice(0, 16);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (w: string) => {
+    const clean = w.toLowerCase().replace(/^-+|-+$/g, "");
+    if (clean.length < 2 || STOP_WORDS.has(clean) || seen.has(clean)) return;
+    if (clean.length === 2 && !/^[a-z0-9]{2}$/.test(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  // Prioritize file extensions and salient identifiers first before sequential words.
+  for (const tok of extractSalientTokens(query)) {
+    if (out.length >= 16) break;
+    push(tok);
+  }
+  for (const tok of tokenizeContentWords(query)) {
+    if (out.length >= 16) break;
+    push(tok);
+  }
+  for (const tag of tags) {
+    if (out.length >= 16) break;
+    const clean = tag.toLowerCase().trim();
+    if (clean.length >= 3 && !STOP_WORDS.has(clean) && !UMBRELLA_CATEGORY_TAGS.has(clean)) {
+      push(clean);
+    }
+  }
+  return out.slice(0, 16);
 }
 
 /**
  * Pure relevance scorer over public GetReqs projects & accepted solutions.
- * Requires meaningful overlap (at least 2 matched terms or a strong tag/title
- * match) before surfacing a candidate or applying the accepted-solution bonus.
+ * Treats broad umbrella category tags (e.g., #mobile-app, #web-app) as
+ * secondary boosts only—requiring substantive task/format overlap before
+ * surfacing a candidate or applying the accepted-solution bonus.
  */
 export function matchInternalDiscoveryProjects(
   projects: readonly InternalDiscoveryProject[],
@@ -530,46 +905,64 @@ export function matchInternalDiscoveryProjects(
     const solLower = project.acceptedSolution?.summary.toLowerCase() ?? "";
 
     let score = 0;
+    let substantiveScore = 0;
+    let substantiveHits = 0;
     // Count distinct words, including the parts of hyphenated terms. A substring
     // (e.g. "pen" in "open") must not supply the second match.
-    const words = (value: string) => new Set(value.split(/[^a-z0-9-]+/).flatMap(w =>
-      w.includes("-") ? [w, ...w.split("-")] : [w],
-    ));
+    const words = (value: string) =>
+      new Set(
+        value
+          .split(/[^a-z0-9-]+/)
+          .flatMap((w) => (w.includes("-") ? [w, ...w.split("-")] : [w])),
+      );
     const titleWords = words(titleLower);
     const detailWords = words(descLower + " " + solLower);
     const matchedTerms: string[] = [];
 
     for (const t of tagSet) {
       if (projectTags.includes(t)) {
-        score += 5;
+        const isUmbrella = UMBRELLA_CATEGORY_TAGS.has(t);
+        score += isUmbrella ? 2 : 5;
+        if (!isUmbrella) {
+          substantiveScore += 5;
+          substantiveHits += 1;
+        }
         matchedTerms.push(`#${t}`);
       }
     }
     for (const term of terms) {
       let hit = false;
+      const isUmbrella = UMBRELLA_CATEGORY_TAGS.has(term);
       if (projectTags.includes(term)) {
-        score += 4;
+        const pts = isUmbrella ? 1 : 4;
+        score += pts;
+        if (!isUmbrella) substantiveScore += pts;
         hit = true;
       }
       if (titleWords.has(term)) {
         score += 3;
+        if (!isUmbrella) substantiveScore += 3;
         hit = true;
       }
       if (detailWords.has(term)) {
         score += 1;
+        if (!isUmbrella) substantiveScore += 1;
         hit = true;
       }
-      if (hit && !matchedTerms.includes(term)) {
-        matchedTerms.push(term);
+      if (hit) {
+        if (!isUmbrella) substantiveHits += 1;
+        if (!matchedTerms.includes(term)) matchedTerms.push(term);
       }
     }
 
-    // Require meaningful relevance (avoid single weak description-word coincidences).
+    // Require genuine task/format overlap beyond a single broad umbrella category tag.
     const hasMeaningfulOverlap =
-      matchedTerms.length >= 2 || score >= 5 ||
-      (terms.length === 1 && (titleWords.has(terms[0]) || projectTags.includes(terms[0])));
+      substantiveHits >= 2 ||
+      substantiveScore >= 4 ||
+      (substantiveHits === 1 &&
+        terms.length === 1 &&
+        (titleWords.has(terms[0]) || projectTags.includes(terms[0])));
     if (hasMeaningfulOverlap) {
-      // Slight boost for specs that already have a verified accepted solution
       if (project.status === "ACCEPTED" && project.acceptedSolution) {
         score += 2;
       }
@@ -622,8 +1015,13 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
       const prior = cells.get(cell.requirementKey);
       if (!prior || prior.source === "DOCUMENTED") cells.set(cell.requirementKey, cell);
     }
-    result[index] = { ...current, url: current.url ?? next.url, pricing: current.pricing ?? next.pricing,
-      summary: current.summary ?? next.summary, assessments: [...cells.values()] };
+    result[index] = {
+      ...current,
+      url: current.url ?? next.url,
+      pricing: current.pricing ?? next.pricing,
+      summary: current.summary ?? next.summary,
+      assessments: [...cells.values()],
+    };
   }
   return result;
 }

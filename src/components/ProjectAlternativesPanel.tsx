@@ -17,7 +17,10 @@ import {
 import {
   buildAlternativesResearchPrompt,
   buildMatrixRequirementRefs,
+  extractBudgetFromDescription,
   getCandidateCell,
+  isCellSubstantiated,
+  isCellUntouched,
   parseAlternativesImportJson,
   rankAlternativeCandidates,
   sanitizeExternalHttpsUrl,
@@ -132,9 +135,13 @@ export function ProjectAlternativesPanel({
   } | null>(null);
 
   const reqRefs = useMemo(() => buildMatrixRequirementRefs(requirements), [requirements]);
+  const budgetSummary = useMemo(
+    () => extractBudgetFromDescription(projectDescription),
+    [projectDescription],
+  );
   const ranked = useMemo(
-    () => rankAlternativeCandidates(alternatives.map(toCandidate), reqRefs),
-    [alternatives, reqRefs],
+    () => rankAlternativeCandidates(alternatives.map(toCandidate), reqRefs, { budgetText: budgetSummary }),
+    [alternatives, reqRefs, budgetSummary],
   );
   const altById = useMemo(
     () => new Map(alternatives.map((a) => [a.id, a])),
@@ -646,7 +653,7 @@ export function ProjectAlternativesPanel({
                             <div className="font-mono text-[10px] text-sky-300">
                               {entry.isUnassessed
                                 ? "Unassessed"
-                                : `${entry.mustMet}/${entry.mustTotal} MUST · ${entry.matchPercent}%`}
+                                : `${entry.verifiedMustMet}/${entry.mustTotal} verified · ${entry.mustMet}/${entry.mustTotal} claimed`}
                             </div>
                           </div>
                           {alt && canEditAlternative(alt) && (
@@ -686,6 +693,17 @@ export function ProjectAlternativesPanel({
                     {ranked.map((entry) => {
                       const cell = getCandidateCell(entry.candidate, req.key);
                       const badge = STATUS_BADGE[cell.status];
+                      const untouched = isCellUntouched(cell);
+                      const substantiated = isCellSubstantiated(cell);
+                      const cellEvidenceLabel = untouched
+                        ? "—"
+                        : cell.source === "REQUESTER_CONFIRMED"
+                          ? "Confirmed"
+                          : cell.source === "COMMUNITY_TESTED"
+                            ? "Tested"
+                            : cell.status === "MET" && !substantiated
+                              ? "Unverified"
+                              : "Doc";
                       const selected =
                         selectedCell?.alternativeId === entry.candidate.id &&
                         selectedCell?.requirementKey === req.key;
@@ -706,13 +724,7 @@ export function ProjectAlternativesPanel({
                             <span className="font-mono text-xs font-bold">
                               {badge.symbol} {badge.label}
                             </span>
-                            <span className="text-[10px] opacity-80">
-                              {cell.source === "REQUESTER_CONFIRMED"
-                                ? "Confirmed"
-                                : cell.source === "COMMUNITY_TESTED"
-                                  ? "Tested"
-                                  : "Doc"}
-                            </span>
+                            <span className="text-[10px] opacity-80">{cellEvidenceLabel}</span>
                           </button>
                         </td>
                       );

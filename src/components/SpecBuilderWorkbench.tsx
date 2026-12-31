@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -96,6 +96,24 @@ export function SpecBuilderWorkbench({
   );
   const completeness = useMemo(() => evaluateSpecCompleteness(draft), [draft]);
   const exports = useMemo(() => buildClientSpecExports(draft, appName), [draft, appName]);
+
+  const hasUnsavedUserWork = useMemo(() => {
+    const isUntouchedEmpty = JSON.stringify(draft) === JSON.stringify(EMPTY_DRAFT);
+    const isUntouchedPreset = SPEC_BUILDER_PRESETS.some(
+      (preset) => JSON.stringify(preset.draft) === JSON.stringify(draft),
+    );
+    return (!isUntouchedEmpty && !isUntouchedPreset) || candidates.length > 0;
+  }, [draft, candidates.length]);
+
+  useEffect(() => {
+    if (!hasUnsavedUserWork) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [hasUnsavedUserWork]);
 
   function replaceRequirements(next: SpecBuilderDraft) {
     setCandidates(prev => prev.map(candidate => ({

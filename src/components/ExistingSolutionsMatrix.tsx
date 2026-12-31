@@ -24,6 +24,9 @@ import {
   buildMatrixRequirementRefs,
   extractBudgetFromDescription,
   getCandidateCell,
+  isCellHumanVerified,
+  isCellSubstantiated,
+  isCellUntouched,
   mergeResearchCandidates,
   parseAlternativesImportJson,
   rankAlternativeCandidates,
@@ -33,6 +36,7 @@ import {
   type AlternativeCellStatus,
   type AlternativeEvidenceSource,
   type InternalDiscoveryMatch,
+  type RejectedCandidateRef,
 } from "@/lib/existing-solutions";
 import type { SpecBuilderDraft } from "@/lib/spec-builder";
 
@@ -95,9 +99,13 @@ export function ExistingSolutionsMatrix({
     () => buildMatrixRequirementRefs(draft.requirements),
     [draft.requirements],
   );
+  const budgetSummary = useMemo(
+    () => extractBudgetFromDescription(draft.description),
+    [draft.description],
+  );
   const ranked = useMemo(
-    () => rankAlternativeCandidates(candidates, requirements),
-    [candidates, requirements],
+    () => rankAlternativeCandidates(candidates, requirements, { budgetText: budgetSummary }),
+    [candidates, requirements, budgetSummary],
   );
 
   // Internal GetReqs search state
@@ -106,6 +114,11 @@ export function ExistingSolutionsMatrix({
   const [internalError, setInternalError] = useState<string | null>(null);
   const [aiDiscovering, setAiDiscovering] = useState(false);
   const [aiDiscoveryNote, setAiDiscoveryNote] = useState<string | null>(null);
+  const [discoveryQuota, setDiscoveryQuota] = useState<{
+    remaining: number;
+    limit: number;
+    resetAt?: string;
+  } | null>(null);
 
   // Manual candidate form state
   const [answer, setAnswer] = useState<GroundedAnswer | null>(null);
@@ -129,12 +142,23 @@ export function ExistingSolutionsMatrix({
     requirementKey: string;
   } | null>(null);
 
-  // The service accepts eight names. Keep rejections ahead of seeded tools.
-  const priorNames = useMemo(() => Array.from(new Set([
-    ...candidates.filter(c => c.rejected).map(c => c.name),
-    ...seededToolNames,
-    ...candidates.map(c => c.name),
-  ])), [candidates, seededToolNames]);
+  const rejectedCandidates: RejectedCandidateRef[] = useMemo(
+    () =>
+      candidates
+        .filter((c) => c.rejected)
+        .map((c) => ({ name: c.name, reason: c.rejectionReason ?? null })),
+    [candidates],
+  );
+
+  const referenceToolNames = useMemo(() => {
+    const rejectedSet = new Set(rejectedCandidates.map((r) => r.name.trim().toLowerCase()));
+    return Array.from(
+      new Set([
+        ...seededToolNames,
+        ...candidates.filter((c) => !c.rejected).map((c) => c.name),
+      ]),
+    ).filter((name) => !rejectedSet.has(name.trim().toLowerCase()));
+  }, [candidates, seededToolNames, rejectedCandidates]);
 
   const researchPrompt = useMemo(
     () =>
@@ -143,9 +167,10 @@ export function ExistingSolutionsMatrix({
         description: draft.description,
         deliverable: draft.deliverable,
         requirements,
-        existingCandidateNames: priorNames,
+        existingCandidateNames: referenceToolNames,
+        rejectedCandidates,
       }),
-    [draft.title, draft.description, draft.deliverable, requirements, priorNames],
+    [draft.title, draft.description, draft.deliverable, requirements, referenceToolNames, rejectedCandidates],
   );
 
   async function handleRunAiWebDiscovery() {
@@ -167,7 +192,8 @@ export function ExistingSolutionsMatrix({
             .filter(Boolean),
           visibility: "PUBLIC",
           requirements: draft.requirements,
-          existingCandidateNames: priorNames,
+          existingCandidateNames: referenceToolNames,
+          rejectedCandidates,
         }),
       });
       const json = (await res.json()) as {
@@ -175,8 +201,12 @@ export function ExistingSolutionsMatrix({
         processorLabel?: string;
         groundedAnswer?: GroundedAnswer;
         transientOnly?: boolean;
+        quota?: { remaining: number; limit: number; resetAt?: string };
         error?: string;
       };
+      if (json.quota && typeof json.quota.remaining === "number" && typeof json.quota.limit === "number") {
+        setDiscoveryQuota(json.quota);
+      }
       if (res.ok && json.groundedAnswer) {
         setAnswer(json.groundedAnswer);
         return;
@@ -288,7 +318,17 @@ export function ExistingSolutionsMatrix({
   function handleToggleRejectCandidate(candidateId: string) {
     onChangeCandidates(
       candidates.map((c) =>
-        c.id === candidateId ? { ...c, rejected: !c.rejected } : c,
+        c.id === candidateId
+          ? { ...c, rejected: !c.rejected, rejectionReason: c.rejected ? null : (c.rejectionReason ?? null) }
+          : c,
+      ),
+    );
+  }
+
+  function handleUpdateRejectionReason(candidateId: string, reason: string) {
+    onChangeCandidates(
+      candidates.map((c) =>
+        c.id === candidateId ? { ...c, rejectionReason: reason.slice(0, 140) || null } : c,
       ),
     );
   }
@@ -354,10 +394,6 @@ export function ExistingSolutionsMatrix({
       : null;
 
   const topScore = ranked[0] ?? null;
-  const budgetSummary = useMemo(
-    () => extractBudgetFromDescription(draft.description),
-    [draft.description],
-  );
 
   return (
     <section
@@ -449,11 +485,24 @@ export function ExistingSolutionsMatrix({
       </div>
 
       {aiDiscoveryEnabled && (
-        <p className="text-xs text-slate-300">
-          Web search sends the title, description, deliverable, tags, requirements and tool names to {aiDiscoveryProcessor}.
-          Keep confidential information out. {aiDiscoveryProcessor?.includes("Google Search") &&
-            "Google keeps search data for 30 days. Results stay separate from your matrix."}
-        </p>
+        <div className="space-y-1.5">
+          <p className="text-xs text-slate-300">
+            Web search sends the title, description, deliverable, tags, requirements, reference tools and rejected tools to {aiDiscoveryProcessor}.
+            Keep confidential information out. {aiDiscoveryProcessor?.includes("Google Search") &&
+              "Google keeps search data for 30 days. Results stay separate from your matrix."}
+          </p>
+          {discoveryQuota && (
+            <p role="status" className="text-[11px] text-slate-400">
+              External discovery allowance: <strong className="text-slate-200">{discoveryQuota.remaining} of {discoveryQuota.limit}</strong> remaining in this 30-day window
+              {discoveryQuota.resetAt
+                ? ` · Next slot resets ${new Date(discoveryQuota.resetAt).toLocaleString()}`
+                : ""}
+              {discoveryQuota.remaining === 0
+                ? " — you can still use Copy Research Prompt + Import Matrix JSON at $0 cost."
+                : "."}
+            </p>
+          )}
+        </div>
       )}
       {answer && <GroundedSearchResult answer={answer} dismiss={() => setAnswer(null)} />}
 
@@ -711,30 +760,57 @@ export function ExistingSolutionsMatrix({
                     </>
                   ) : topScore.outcome === "COMPLETE_MATCH" ? (
                     <>
-                      <strong>Complete match found:</strong> {topScore.candidate.name} satisfies all{" "}
-                      {topScore.mustTotal} Must-Have requirements ({topScore.verifiedCellCount}/
-                      {topScore.totalCellCount} human-verified). Try it before asking builders to recreate it!
+                      <strong>Verified complete match:</strong> {topScore.candidate.name} satisfies all{" "}
+                      {topScore.mustTotal} Must-Have requirements ({topScore.verifiedMustMet}/
+                      {topScore.mustTotal} human-verified). Try it before asking builders to recreate it!
+                    </>
+                  ) : topScore.outcome === "DOCUMENTED_MATCH" ? (
+                    <>
+                      <strong>All criteria documented ({topScore.candidate.name} — needs hands-on check):</strong>{" "}
+                      {topScore.documentedMustMet + topScore.verifiedMustMet}/{topScore.mustTotal} Must-Haves have
+                      documented sources ({topScore.verifiedMustMet}/{topScore.mustTotal} human-verified). Verify
+                      hands-on before treating as a confirmed fit.
                     </>
                   ) : topScore.outcome === "DEALBREAKER_FAILED" ? (
                     <>
-                      <strong>No full match yet:</strong> Even top candidate {topScore.candidate.name} misses
-                      Must-Have {topScore.unmetMustKeys.join(", ")}. Good signal that this spec is worth
-                      publishing!
+                      <strong>No full match yet:</strong> Even top candidate {topScore.candidate.name}
+                      {topScore.unmetMustKeys.length > 0
+                        ? ` misses Must-Have ${topScore.unmetMustKeys.join(", ")}`
+                        : ""}
+                      {topScore.budgetEvaluation.status === "EXCEEDS_CEILING"
+                        ? `${topScore.unmetMustKeys.length > 0 ? " and" : ""} exceeds your hard budget ceiling`
+                        : ""}
+                      . Good signal that this spec is worth publishing!
                     </>
                   ) : topScore.outcome === "NEEDS_VERIFICATION" ? (
                     <>
-                      <strong>Unassessed ({topScore.candidate.name}):</strong> None of your {topScore.mustTotal}{" "}
-                      Must-Haves have been verified for this candidate yet. Click cells below to record hands-on
-                      findings—missing facts are never counted as failures.
+                      {topScore.unverifiedMustMet > 0 ? (
+                        <>
+                          <strong>Unverified claims only ({topScore.candidate.name}):</strong>{" "}
+                          {topScore.unverifiedMustMet}/{topScore.mustTotal} Must-Haves are claimed without
+                          supporting evidence or source links ({topScore.verifiedMustMet}/{topScore.mustTotal}{" "}
+                          verified). Add official sources or hands-on checks before relying on this candidate.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Unassessed ({topScore.candidate.name}):</strong> None of your{" "}
+                          {topScore.mustTotal} Must-Haves have been verified for this candidate yet. Click cells
+                          below to record hands-on findings—missing facts are never counted as failures.
+                        </>
+                      )}
                     </>
                   ) : (
                     <>
-                      <strong>Partial match ({topScore.candidate.name}):</strong> {topScore.mustMet}/
-                      {topScore.mustTotal} Must-Haves met
-                      {topScore.unknownMustKeys.length > 0
-                        ? ` · ${topScore.unknownMustKeys.length} still need verification (${topScore.unknownMustKeys.join(", ")})`
+                      <strong>Partial match ({topScore.candidate.name}):</strong>{" "}
+                      {topScore.verifiedMustMet + topScore.documentedMustMet}/{topScore.mustTotal} substantiated
+                      ({topScore.verifiedMustMet}/{topScore.mustTotal} verified
+                      {topScore.unverifiedMustMet > 0
+                        ? ` · ${topScore.unverifiedMustMet} unverified claim${topScore.unverifiedMustMet === 1 ? "" : "s"}`
                         : ""}
-                      . Click cells below to confirm evidence or publish the remaining gap.
+                      {topScore.unknownMustKeys.length > 0
+                        ? ` · ${topScore.unknownMustKeys.length} unknown (${topScore.unknownMustKeys.join(", ")})`
+                        : ""}
+                      ). Click cells below to confirm evidence or publish the remaining gap.
                     </>
                   )}
                 </div>
@@ -792,8 +868,13 @@ export function ExistingSolutionsMatrix({
                               ? "Rejected by requester"
                               : entry.isUnassessed
                                 ? "Unassessed"
-                                : `${entry.mustMet}/${entry.mustTotal} MUST · ${entry.matchPercent}%`}
+                                : `${entry.verifiedMustMet}/${entry.mustTotal} verified · ${entry.mustMet}/${entry.mustTotal} claimed`}
                           </div>
+                          {entry.budgetEvaluation.status === "EXCEEDS_CEILING" && (
+                            <div className="text-[10px] font-semibold text-rose-300">
+                              Over hard ceiling
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleToggleRejectCandidate(entry.candidate.id)}
@@ -805,6 +886,17 @@ export function ExistingSolutionsMatrix({
                           >
                             {entry.candidate.rejected ? "Restore candidate" : "Reject candidate"}
                           </button>
+                          {entry.candidate.rejected && (
+                            <input
+                              aria-label={`Reason for rejecting ${entry.candidate.name}`}
+                              value={entry.candidate.rejectionReason ?? ""}
+                              onChange={(e) =>
+                                handleUpdateRejectionReason(entry.candidate.id, e.target.value)
+                              }
+                              placeholder="Why rejected? (optional)"
+                              className="mt-1 w-full rounded border border-slate-700 bg-[#07090e] px-1.5 py-0.5 text-[10px] font-normal text-slate-200 focus:border-amber-400 focus:outline-none"
+                            />
+                          )}
                         </div>
                         <button
                           type="button"
@@ -835,11 +927,25 @@ export function ExistingSolutionsMatrix({
                         key={`${entry.candidate.id}-budget`}
                         className="p-2 text-center align-middle text-[11px] text-slate-300"
                       >
-                        {entry.candidate.pricing ? (
-                          <span className="font-medium text-slate-200">{entry.candidate.pricing}</span>
-                        ) : (
-                          <span className="text-slate-500">Price unknown</span>
-                        )}
+                        <div className="space-y-0.5">
+                          {entry.candidate.pricing ? (
+                            <div className="font-medium text-slate-200">{entry.candidate.pricing}</div>
+                          ) : (
+                            <div className="text-slate-500">Price unknown</div>
+                          )}
+                          {entry.budgetEvaluation.status === "EXCEEDS_CEILING" && (
+                            <div className="text-[10px] font-semibold text-rose-300">Exceeds ceiling</div>
+                          )}
+                          {entry.budgetEvaluation.status === "WITHIN_CEILING" && (
+                            <div className="text-[10px] font-semibold text-emerald-300">Within ceiling</div>
+                          )}
+                          {entry.budgetEvaluation.status === "UNKNOWN" && (
+                            <div className="text-[10px] text-slate-400">Fit unknown</div>
+                          )}
+                          {entry.budgetEvaluation.status === "ADVISORY" && (
+                            <div className="text-[10px] text-slate-400">Target (advisory)</div>
+                          )}
+                        </div>
                       </td>
                     ))}
                   </tr>
@@ -864,6 +970,18 @@ export function ExistingSolutionsMatrix({
                     {ranked.map((entry) => {
                       const cell = getCandidateCell(entry.candidate, req.key);
                       const badge = STATUS_BADGE[cell.status];
+                      const untouched = isCellUntouched(cell);
+                      const humanVerified = isCellHumanVerified(cell);
+                      const substantiated = isCellSubstantiated(cell);
+                      const cellEvidenceLabel = untouched
+                        ? "—"
+                        : cell.source === "REQUESTER_CONFIRMED"
+                          ? "Confirmed"
+                          : cell.source === "COMMUNITY_TESTED"
+                            ? "Tested"
+                            : cell.status === "MET" && !substantiated
+                              ? "Unverified"
+                              : "Doc";
                       const isSelected =
                         selectedCell?.candidateId === entry.candidate.id &&
                         selectedCell?.requirementKey === req.key;
@@ -877,7 +995,7 @@ export function ExistingSolutionsMatrix({
                                 requirementKey: req.key,
                               })
                             }
-                            aria-label={`${entry.candidate.name} ${req.key}: ${badge.label} (${SOURCE_LABELS[cell.source]}). Click to inspect or edit evidence.`}
+                            aria-label={`${entry.candidate.name} ${req.key}: ${badge.label} (${untouched ? "Unassessed" : humanVerified ? SOURCE_LABELS[cell.source] : substantiated ? "Documented" : "Unverified claim"}). Click to inspect or edit evidence.`}
                             className={`inline-flex w-full flex-col items-center justify-center rounded-lg border px-2 py-1.5 transition ${badge.cellClass} ${
                               isSelected ? "ring-2 ring-sky-400" : ""
                             }`}
@@ -885,13 +1003,7 @@ export function ExistingSolutionsMatrix({
                             <span className="font-mono text-xs font-bold">
                               {badge.symbol} {badge.label}
                             </span>
-                            <span className="text-[10px] opacity-80">
-                              {cell.source === "REQUESTER_CONFIRMED"
-                                ? "Confirmed"
-                                : cell.source === "COMMUNITY_TESTED"
-                                  ? "Tested"
-                                  : "Doc"}
-                            </span>
+                            <span className="text-[10px] opacity-80">{cellEvidenceLabel}</span>
                           </button>
                         </td>
                       );
