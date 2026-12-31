@@ -52,6 +52,17 @@ export interface AlternativeAssessment {
   uncertainty: string | null;
 }
 
+export type PlanCurrencyCode = "USD" | "EUR" | "GBP";
+export type PlanCadence = "free" | "one-time" | "month" | "year";
+
+export interface StructuredCandidatePlan {
+  amount: number;
+  currency: PlanCurrencyCode | null;
+  cadence: PlanCadence;
+  tierName?: string | null;
+  isCompleteTotal: boolean;
+}
+
 export interface AlternativeCandidate {
   id: string;
   name: string;
@@ -59,6 +70,7 @@ export interface AlternativeCandidate {
   url: string | null;
   summary: string | null;
   pricing: string | null;
+  plan?: StructuredCandidatePlan | null;
   pricingSource?: "DOCUMENTED" | "MANUAL";
   pricingConflict?: string | null;
   identityNote?: string | null;
@@ -310,13 +322,62 @@ export function isCellSubstantiated(cell: AlternativeAssessment): boolean {
   return hasEvidenceNote(cell) && Boolean(sanitizeExternalHttpsUrl(cell.sourceUrl));
 }
 
-type CurrencyCode = "USD" | "EUR" | "GBP";
-type PriceCadence = "free" | "one-time" | "year" | "month";
+type CurrencyCode = PlanCurrencyCode;
+type PriceCadence = PlanCadence;
 
 interface ParsedPricePoint {
   amount: number;
   currency: CurrencyCode | null;
   cadence: PriceCadence;
+}
+
+const VALID_PLAN_CURRENCIES = new Set<PlanCurrencyCode>(["USD", "EUR", "GBP"]);
+const VALID_PLAN_CADENCES = new Set<PlanCadence>(["free", "one-time", "month", "year"]);
+
+export function parseStructuredCandidatePlan(raw: unknown): StructuredCandidatePlan | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawCadence = typeof rec.cadence === "string" ? rec.cadence.trim().toLowerCase() : "";
+  if (!VALID_PLAN_CADENCES.has(rawCadence as PlanCadence)) return null;
+  const cadence = rawCadence as PlanCadence;
+
+  const isCompleteTotal = rec.isCompleteTotal === true;
+  const tierName =
+    typeof rec.tierName === "string" ? rec.tierName.replace(/\s+/g, " ").trim().slice(0, 60) || null : null;
+
+  if (cadence === "free") {
+    return { amount: 0, currency: null, cadence: "free", tierName, isCompleteTotal };
+  }
+
+  const amount = typeof rec.amount === "number" ? rec.amount : Number.NaN;
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) return null;
+
+  const rawCurrency = typeof rec.currency === "string" ? rec.currency.trim().toUpperCase() : "";
+  const currency = VALID_PLAN_CURRENCIES.has(rawCurrency as PlanCurrencyCode)
+    ? (rawCurrency as PlanCurrencyCode)
+    : null;
+  if (amount > 0 && !currency) return null;
+
+  return {
+    amount: Math.round(amount * 100) / 100,
+    currency: amount === 0 ? null : currency,
+    cadence: amount === 0 ? "free" : cadence,
+    tierName,
+    isCompleteTotal,
+  };
+}
+
+export function formatStructuredPlan(plan: StructuredCandidatePlan): string {
+  const tierPrefix = plan.tierName ? `${plan.tierName}: ` : "";
+  const suffix = plan.isCompleteTotal ? "" : " (starting / incomplete total)";
+  if (plan.cadence === "free" || plan.amount === 0) {
+    return `${tierPrefix}Free${suffix}`;
+  }
+  const symbol = plan.currency === "EUR" ? "€" : plan.currency === "GBP" ? "£" : "$";
+  const amountText = Number.isInteger(plan.amount) ? String(plan.amount) : plan.amount.toFixed(2);
+  const cadenceLabel =
+    plan.cadence === "one-time" ? " one-time" : plan.cadence === "month" ? "/month" : "/year";
+  return `${tierPrefix}${symbol}${amountText}${cadenceLabel}${suffix}`;
 }
 
 function parseCurrencySymbol(raw: string): CurrencyCode | null {
@@ -391,7 +452,7 @@ function extractPricePoints(
 export function evaluateCandidateBudgetFit(
   candidatePricing: string | null | undefined,
   budgetText: string | null | undefined,
-  options?: { pricingConflict?: string | null },
+  options?: { pricingConflict?: string | null; plan?: StructuredCandidatePlan | null },
 ): BudgetEvaluation {
   const budget = budgetText?.trim() ?? "";
   if (!budget) return { status: "NONE", note: null };
@@ -408,18 +469,43 @@ export function evaluateCandidateBudgetFit(
     };
   }
 
-  const pricing = candidatePricing?.trim() ?? "";
-  if (!pricing || /\bunknown\b/i.test(pricing)) {
+  const ceilingPoints = extractPricePoints(budget, { isBudgetCeiling: true });
+  if (ceilingPoints.length === 0) {
     return {
       status: "UNKNOWN",
-      note: "Candidate price is unknown; verify tier and billing period against hard ceiling.",
+      note: "Hard ceiling amount or cadence could not be parsed cleanly.",
     };
   }
 
-  const ceilingPoints = extractPricePoints(budget, { isBudgetCeiling: true });
-  const candidatePoints = extractPricePoints(pricing);
+  // Prefer structured plan fields when supplied (pure numeric/currency comparison, zero prose regexes).
+  let candidatePoints: ParsedPricePoint[];
+  let displayPricing = candidatePricing?.trim() ?? "";
+  if (options?.plan) {
+    displayPricing = displayPricing || formatStructuredPlan(options.plan);
+    if (!options.plan.isCompleteTotal) {
+      return {
+        status: "UNKNOWN",
+        note: "Plan price is marked starting or incomplete — confirm total required tier cost against hard ceiling.",
+      };
+    }
+    candidatePoints = [
+      {
+        amount: options.plan.amount,
+        currency: options.plan.currency,
+        cadence: options.plan.cadence,
+      },
+    ];
+  } else {
+    if (!displayPricing || /\bunknown\b/i.test(displayPricing)) {
+      return {
+        status: "UNKNOWN",
+        note: "Candidate price is unknown; verify tier and billing period against hard ceiling.",
+      };
+    }
+    candidatePoints = extractPricePoints(displayPricing);
+  }
 
-  if (ceilingPoints.length === 0 || candidatePoints.length !== 1) {
+  if (candidatePoints.length !== 1) {
     return {
       status: "UNKNOWN",
       note: "Currency, billing period, or tier is ambiguous against the hard ceiling.",
@@ -436,7 +522,7 @@ export function evaluateCandidateBudgetFit(
   if (freeOnlyCeiling) {
     return {
       status: "EXCEEDS_CEILING",
-      note: `Exceeds free-only hard ceiling (${pricing}).`,
+      note: `Exceeds free-only hard ceiling (${displayPricing}).`,
     };
   }
 
@@ -449,7 +535,7 @@ export function evaluateCandidateBudgetFit(
         if (cand.amount <= ceil.amount) {
           return {
             status: "WITHIN_CEILING",
-            note: `Within one-time hard ceiling (${pricing}).`,
+            note: `Within one-time hard ceiling (${displayPricing}).`,
           };
         }
       } else if (
@@ -462,7 +548,7 @@ export function evaluateCandidateBudgetFit(
         if (candAnnual <= ceilAnnual + 0.001) {
           return {
             status: "WITHIN_CEILING",
-            note: `Within recurring hard ceiling (${pricing}).`,
+            note: `Within recurring hard ceiling (${displayPricing}).`,
           };
         }
       }
@@ -472,7 +558,7 @@ export function evaluateCandidateBudgetFit(
   if (comparedAny) {
     return {
       status: "EXCEEDS_CEILING",
-      note: `Exceeds hard ceiling (${pricing} vs. ${budget}).`,
+      note: `Exceeds hard ceiling (${displayPricing} vs. ${budget}).`,
     };
   }
 
@@ -576,6 +662,7 @@ export function scoreAlternativeCandidate(
 
   const budgetEvaluation = evaluateCandidateBudgetFit(candidate.pricing, options?.budgetText, {
     pricingConflict: candidate.pricingConflict,
+    plan: candidate.plan,
   });
   const substantiatedMustMet = verifiedMustMet + documentedMustMet;
 
@@ -889,7 +976,8 @@ export function buildAlternativesResearchPrompt(input: {
     "    {",
     '      "name": "Product Name",',
     '      "url": "https://example.com",',
-    '      "pricing": "One-time $29 / Open-source / Subscription",',
+    '      "pricing": "Human-readable plan summary or Unknown",',
+    '      "plan": { "amount": 29, "currency": "USD", "cadence": "one-time | month | year | free", "tierName": "Pro", "isCompleteTotal": true },',
     '      "summary": "1-sentence overview",',
     '      "assessments": [',
     "        {",
@@ -1017,6 +1105,12 @@ export function parseAlternativesImportJson(
       }
     }
 
+    const parsedPlan = parseStructuredCandidatePlan(item.plan);
+    const rawPricingText =
+      typeof item.pricing === "string" && item.pricing.trim().length > 100
+        ? "Unknown (price description too long)"
+        : normalizeText(item.pricing, 100);
+
     candidates.push({
       id: `imported-${nameKey.replace(/[^a-z0-9]+/g, "-").slice(0, 32)}-${candidates.length + 1}`,
       name,
@@ -1024,9 +1118,8 @@ export function parseAlternativesImportJson(
       url,
       summary: normalizeText(item.summary, 280),
       // Never compare a truncated prefix that might omit a required tier or fee.
-      pricing: typeof item.pricing === "string" && item.pricing.trim().length > 100
-        ? "Unknown (price description too long)"
-        : normalizeText(item.pricing, 100),
+      pricing: rawPricingText ?? (parsedPlan ? formatStructuredPlan(parsedPlan) : null),
+      plan: parsedPlan,
       pricingSource: "DOCUMENTED",
       pricingConflict: null,
       assessments,
@@ -1267,13 +1360,15 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
     // - A newer documented import supersedes an earlier documented price (fixing stale-price lock-in).
     // - A manually confirmed price is preserved and flagged with a visible conflict for resolution.
     let mergedPricing = current.pricing;
+    let mergedPlan = current.plan ?? null;
     let mergedPricingSource = current.pricingSource;
     let mergedPricingConflict = current.pricingConflict ?? null;
-    const incomingPrice = next.pricing?.trim() || null;
+    const incomingPrice = next.pricing?.trim() || (next.plan ? formatStructuredPlan(next.plan) : null);
     const currentPrice = current.pricing?.trim() || null;
     if (incomingPrice) {
       if (!currentPrice || current.pricingSource !== "MANUAL") {
         mergedPricing = incomingPrice;
+        mergedPlan = next.plan ?? null;
         mergedPricingSource = next.pricingSource ?? "DOCUMENTED";
         mergedPricingConflict = null;
       } else if (incomingPrice.toLowerCase() !== currentPrice.toLowerCase()) {
@@ -1287,6 +1382,7 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
       ...current,
       url: current.url ?? next.url,
       pricing: mergedPricing,
+      plan: mergedPlan,
       pricingSource: mergedPricingSource,
       pricingConflict: mergedPricingConflict,
       summary: next.summary ?? current.summary,

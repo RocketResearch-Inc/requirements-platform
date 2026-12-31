@@ -117,13 +117,14 @@ const DISCOVERY_SYSTEM_PROMPT = [
   "You are an objective software researcher evaluating whether existing software products or open-source tools already satisfy a user's requirements specification.",
   "Be strictly conservative and honest:",
   "- Return ONLY valid JSON matching schema \"" + ALTERNATIVES_SCHEMA_VERSION + "\" (no markdown fences, no prose).",
-  "- Reserve candidate slots for 2 to 5 genuinely NEW real products or open-source tools (keep tools the requester already tried as reference context rather than spending all slots repeating them).",
+  "- Reserve candidate slots for 2 to 5 genuinely NEW real products or open-source tools (keep tools the requester already tried as reference context rather than spending all slots repeating them; NEVER recommend explicitly rejected tools).",
   "- Filter candidates by the hardest technical, file-format, platform, or exclusion constraints first—not superficial category similarity. Never hard-code brand names or pad the list with tools that fail obvious dealbreakers.",
   "- Assign exactly ONE status per criterion: MET, PARTIAL, UNMET, or UNKNOWN (never combined).",
-  "- Only mark a requirement MET if official documentation or search evidence clearly confirms it for the required platform and edition.",
-  "- Mark subjective, hands-on, or unverified criteria (such as clean UI, startup speed, or unstated AI/telemetry policies) as UNKNOWN and explain what still needs hands-on verification in uncertainty.",
+  "- Only mark a requirement MET if official documentation or retrieved passages clearly confirm EVERY decisive clause for the required platform and edition.",
+  "- Mark subjective, hands-on, or unverified criteria (such as UI feel, startup speed, latency, or unstated AI/telemetry policies) as UNKNOWN and explain what still needs hands-on verification in uncertainty.",
+  "- Populate the structured `plan` object ONLY when retrieved official/store text establishes the currency, numeric amount, and billing cadence; set `isCompleteTotal: false` for starting/from/intro/add-on prices or when a free tier exists alongside a paid tier and it is unclear which tier is required. Set `plan: null` if pricing is unknown.",
   "- Keep pricing/plan comparison separate from AI or privacy policy decisions.",
-  "- Every url and sourceUrl MUST be a real https:// URL from search results (or null if uncertain). Never fabricate URLs.",
+  "- Every url and sourceUrl MUST be a real https:// URL copied verbatim from the retrieved search snippets (or null if uncertain). Never fabricate URLs.",
   "Exact JSON shape:",
   "{",
   `  "schemaVersion": "${ALTERNATIVES_SCHEMA_VERSION}",`,
@@ -131,13 +132,14 @@ const DISCOVERY_SYSTEM_PROMPT = [
   "    {",
   '      "name": "Product Name",',
   '      "url": "https://example.com",',
-  '      "pricing": "One-time / Open-source / Subscription / Unknown",',
+  '      "pricing": "Human-readable plan summary or Unknown",',
+  '      "plan": { "amount": 29.99, "currency": "USD", "cadence": "year", "tierName": "Pro", "isCompleteTotal": true },',
   '      "summary": "1-sentence factual overview",',
   '      "assessments": [',
   "        {",
   '          "requirementKey": "REQ-1",',
   '          "status": "MET" | "PARTIAL" | "UNMET" | "UNKNOWN",',
-  '          "evidence": "Brief factual justification grounded in search results",',
+  '          "evidence": "Brief factual justification grounded directly in the retrieved passage",',
   '          "sourceUrl": "https://example.com/docs",',
   '          "uncertainty": "What still needs hands-on testing (or null)"',
   "        }",
@@ -145,6 +147,20 @@ const DISCOVERY_SYSTEM_PROMPT = [
   "    }",
   "  ]",
   "}",
+].join("\n");
+
+const VERIFIER_SYSTEM_PROMPT = [
+  "You are a strict adversarial auditor verifying software candidate assessments against retrieved primary web passages.",
+  "Your job is to catch overclaimed MET/UNMET ratings, missing compound clauses, one-way vs. bidirectional mismatches, unverified pricing tiers, and unsupported URLs across ANY domain.",
+  "Rules:",
+  "- Return ONLY valid JSON matching schema \"" + ALTERNATIVES_SCHEMA_VERSION + "\" (no markdown fences, no commentary).",
+  "- Check EVERY candidate assessment against the retrieved web passages provided:",
+  "  1. A MET claim MUST be directly supported by a retrieved passage for EVERY decisive part of the requirement on the target platform/edition. Export-only NEVER proves bidirectional import+export or read+write; format listing NEVER proves lossless round-trip; marketing/GPU copy NEVER proves measured startup speed, low latency, or UI feel; offline/local-first/privacy-summary text NEVER proves strict absence of AI tools or telemetry.",
+  "  2. If ANY decisive part of a MET claim lacks direct proof in the retrieved passages, downgrade `status` to UNKNOWN and explain in `uncertainty` exactly what remains unverified.",
+  "  3. An UNMET claim MUST be backed by an explicit limitation/denial in a retrieved passage (omission from a brief summary is UNKNOWN, not UNMET). Conversely, if a retrieved passage explicitly denies a required capability, mark `status` UNMET with that exact passage and URL.",
+  "  4. Check `plan` and `pricing`: if pricing is missing, starting/introductory/plus-fees, sourced only from a third-party review blog rather than vendor/store text, or ambiguous between a free tier and a paid tier, set `plan.isCompleteTotal = false` (or `plan: null` and `pricing: \"Unknown\"`).",
+  "  5. Keep `url` and every `sourceUrl` strictly to real https:// URLs present in the retrieved passages (or null). Remove any fabricated URL.",
+  "- Preserve candidate names, rejected exclusions, and valid well-supported claims cleanly.",
 ].join("\n");
 
 const TARGET_FIELD_ALIASES: Record<string, AdaptiveInterviewTargetField> = {
@@ -343,20 +359,120 @@ async function callConfiguredSpecTextModel(
 }
 
 export function buildSearchQueryFromSpec(input: ExternalDiscoveryInput): string {
+  const ctx = extractStructuredSpecContext(input.description);
+  const exts = Array.from(
+    new Set(
+      [input.title, input.description, ...input.requirements.map((r) => r.title)]
+        .join(" ")
+        .match(/\.[a-z][a-z0-9]{1,9}\b/gi) ?? [],
+    ),
+  ).slice(0, 3);
   const parts = [
     input.title.trim(),
+    ctx.platform.slice(0, 50),
+    exts.join(" "),
     input.tags.slice(0, 3).join(" "),
     "alternatives existing software tools",
   ].filter(Boolean);
   return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 220);
 }
 
-async function fetchExternalSnippets(
+export function buildExaQueriesFromSpec(input: ExternalDiscoveryInput): [string, string] {
+  const primary = buildSearchQueryFromSpec(input);
+  const mustSummary = input.requirements
+    .filter((r) => r.priority === "MUST_HAVE")
+    .slice(0, 3)
+    .map((r) => r.title.slice(0, 60))
+    .join(" ");
+  const docsAndPricing = [
+    input.title.trim(),
+    mustSummary,
+    "official features documentation pricing",
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  return [primary, docsAndPricing];
+}
+
+async function fetchExaQuery(
   query: string,
+  apiKey: string,
+  signal: AbortSignal,
+  fetchImpl: typeof fetch,
+): Promise<SearchSnippet[]> {
+  const res = await fetchImpl("https://api.exa.ai/search", {
+    method: "POST",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      query,
+      type: "auto",
+      numResults: 6,
+      contents: {
+        highlights: {
+          numSentences: 4,
+          highlightsPerUrl: 3,
+        },
+      },
+    }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Exa HTTP ${res.status}`);
+  const data = JSON.parse(await readBoundedText(res, 512 * 1024)) as {
+    results?: Array<{
+      title?: string;
+      url?: string;
+      highlights?: string[];
+      text?: string;
+    }>;
+  };
+  return (data.results ?? [])
+    .map((r) => {
+      const passage = Array.isArray(r.highlights) && r.highlights.length > 0
+        ? r.highlights.join(" ... ")
+        : (r.text ?? "");
+      return {
+        title: (r.title ?? "").trim().slice(0, 140),
+        url: sanitizeExternalHttpsUrl(r.url) ?? "",
+        snippet: passage.replace(/\s+/g, " ").trim().slice(0, 1200),
+      };
+    })
+    .filter((r) => r.title && r.url && r.snippet);
+}
+
+async function fetchExternalSnippets(
+  input: ExternalDiscoveryInput,
   discoveryConfig: AiDiscoveryConfig,
   fetchImpl: typeof fetch,
 ): Promise<SearchSnippet[]> {
   const signal = AbortSignal.timeout(discoveryConfig.timeoutMs);
+
+  if (discoveryConfig.provider === "exa") {
+    const [q1, q2] = buildExaQueriesFromSpec(input);
+    const [r1, r2] = await Promise.all([
+      fetchExaQuery(q1, discoveryConfig.apiKey ?? "", signal, fetchImpl),
+      fetchExaQuery(q2, discoveryConfig.apiKey ?? "", signal, fetchImpl),
+    ]);
+    const seenUrls = new Set<string>();
+    const combined: SearchSnippet[] = [];
+    for (const item of [...r1, ...r2]) {
+      const key = item.url.toLowerCase();
+      if (seenUrls.has(key)) continue;
+      seenUrls.add(key);
+      combined.push(item);
+      if (combined.length >= 10) break;
+    }
+    return combined;
+  }
+
+  const query = buildSearchQueryFromSpec(input);
 
   if (discoveryConfig.provider === "tavily") {
     const res = await fetchImpl("https://api.tavily.com/search", {
@@ -380,7 +496,7 @@ async function fetchExternalSnippets(
       .map((r) => ({
         title: (r.title ?? "").trim().slice(0, 140),
         url: sanitizeExternalHttpsUrl(r.url) ?? "",
-        snippet: (r.content ?? "").replace(/\s+/g, " ").trim().slice(0, 320),
+        snippet: (r.content ?? "").replace(/\s+/g, " ").trim().slice(0, 1200),
       }))
       .filter((r) => r.title && r.url);
   }
@@ -404,7 +520,7 @@ async function fetchExternalSnippets(
       .map((r) => ({
         title: (r.title ?? "").trim().slice(0, 140),
         url: sanitizeExternalHttpsUrl(r.url) ?? "",
-        snippet: (r.description ?? "").replace(/\s+/g, " ").trim().slice(0, 320),
+        snippet: (r.description ?? "").replace(/\s+/g, " ").trim().slice(0, 1200),
       }))
       .filter((r) => r.title && r.url);
   }
@@ -428,12 +544,97 @@ async function fetchExternalSnippets(
       .map((r) => ({
         title: (r.title ?? "").trim().slice(0, 140),
         url: sanitizeExternalHttpsUrl(r.link) ?? "",
-        snippet: (r.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 320),
+        snippet: (r.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 1200),
       }))
       .filter((r) => r.title && r.url);
   }
 
   throw new Error(`Unsupported snippet provider: ${String(discoveryConfig.provider)}`);
+}
+
+/**
+ * Pure structural provenance filter: ensures every assessment `sourceUrl`
+ * returned by a search-backed pipeline actually appeared in the retrieved
+ * search results (or shares an exact origin with a retrieved result).
+ */
+export function enforceRetrievedSourceUrls(
+  candidates: AlternativeCandidate[],
+  snippets: readonly SearchSnippet[],
+): AlternativeCandidate[] {
+  if (snippets.length === 0) return candidates;
+  const allowedUrls = new Set(snippets.map((s) => s.url.toLowerCase()));
+  const allowedOrigins = new Set(
+    snippets
+      .map((s) => {
+        try {
+          return new URL(s.url).origin.toLowerCase();
+        } catch {
+          return null;
+        }
+      })
+      .filter((o): o is string => Boolean(o)),
+  );
+
+  const isAllowedUrl = (raw: string | null): boolean => {
+    if (!raw) return false;
+    const lower = raw.toLowerCase();
+    if (allowedUrls.has(lower)) return true;
+    try {
+      return allowedOrigins.has(new URL(raw).origin.toLowerCase());
+    } catch {
+      return false;
+    }
+  };
+
+  return candidates.map((cand) => ({
+    ...cand,
+    url: isAllowedUrl(cand.url) ? cand.url : null,
+    assessments: cand.assessments.map((cell) => {
+      if (!cell.sourceUrl) return cell;
+      if (isAllowedUrl(cell.sourceUrl)) return cell;
+      return {
+        ...cell,
+        sourceUrl: null,
+        uncertainty:
+          cell.uncertainty ?? "Cited source URL was not present in retrieved search results; verify directly.",
+      };
+    }),
+  }));
+}
+
+export function buildVerifierUserPrompt(
+  input: ExternalDiscoveryInput,
+  draftCandidates: readonly AlternativeCandidate[],
+  snippets: readonly SearchSnippet[],
+): string {
+  const specPrompt = buildDiscoveryUserPrompt(input, snippets);
+  const draftJson = JSON.stringify(
+    {
+      schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+      candidates: draftCandidates.map((c) => ({
+        name: c.name,
+        url: c.url,
+        pricing: c.pricing,
+        plan: c.plan ?? null,
+        summary: c.summary,
+        assessments: c.assessments.map((a) => ({
+          requirementKey: a.requirementKey,
+          status: a.status,
+          evidence: a.evidence,
+          sourceUrl: a.sourceUrl,
+          uncertainty: a.uncertainty,
+        })),
+      })),
+    },
+    null,
+    2,
+  );
+  return [
+    specPrompt,
+    "",
+    "Draft Pass-1 candidate assessments to audit strictly against the retrieved passages above:",
+    draftJson,
+  ].join("\n");
 }
 
 function extractMarkdownSection(text: string, headingRegex: RegExp): { body: string; rest: string } {
@@ -789,25 +990,51 @@ export function createDiscoveryProviderAdapter(
         // Keep the complete response separate from editable, exportable matrix data.
         const groundedAnswer = await runGeminiGroundedDiscovery(input, discoveryConfig, fetchImpl);
         return { candidates: [], groundingUrls: [], groundedAnswer };
-      } else {
-        const query = buildSearchQueryFromSpec(input);
-        const snippets = await fetchExternalSnippets(query, discoveryConfig, fetchImpl);
-        groundingUrls = snippets.map((s) => s.url).slice(0, 12);
-        rawText = await callConfiguredSpecTextModel(
-          DISCOVERY_SYSTEM_PROMPT,
-          buildDiscoveryUserPrompt(input, snippets),
+      }
+
+      const snippets = await fetchExternalSnippets(input, discoveryConfig, fetchImpl);
+      groundingUrls = snippets.map((s) => s.url).slice(0, 12);
+
+      // Pass 1: structured extraction from retrieved passages
+      rawText = await callConfiguredSpecTextModel(
+        DISCOVERY_SYSTEM_PROMPT,
+        buildDiscoveryUserPrompt(input, snippets),
+        aiConfig,
+        fetchImpl,
+      );
+      const pass1Parsed = extractJsonObjectFromText(rawText);
+      const pass1Validated = parseAlternativesImportJson(
+        JSON.stringify(pass1Parsed),
+        input.requirements,
+      );
+      if (!pass1Validated.ok) {
+        throw new Error(`Invalid discovery JSON: ${pass1Validated.error}`);
+      }
+
+      let finalCandidates = pass1Validated.candidates;
+
+      // Pass 2 (Path B): adversarial semantic verifier checking every claim & plan
+      // directly against the retrieved passages — zero domain-specific regex lists.
+      if (discoveryConfig.verifyClaims) {
+        const verifiedRaw = await callConfiguredSpecTextModel(
+          VERIFIER_SYSTEM_PROMPT,
+          buildVerifierUserPrompt(input, pass1Validated.candidates, snippets),
           aiConfig,
           fetchImpl,
         );
+        const pass2Parsed = extractJsonObjectFromText(verifiedRaw);
+        const pass2Validated = parseAlternativesImportJson(
+          JSON.stringify(pass2Parsed),
+          input.requirements,
+        );
+        if (!pass2Validated.ok) {
+          throw new Error(`Invalid discovery JSON: ${pass2Validated.error}`);
+        }
+        finalCandidates = pass2Validated.candidates;
       }
 
-      const parsedObj = extractJsonObjectFromText(rawText);
-      const validated = parseAlternativesImportJson(JSON.stringify(parsedObj), input.requirements);
-      if (!validated.ok) {
-        throw new Error(`Invalid discovery JSON: ${validated.error}`);
-      }
       return {
-        candidates: validated.candidates,
+        candidates: enforceRetrievedSourceUrls(finalCandidates, snippets),
         groundingUrls,
       };
     },

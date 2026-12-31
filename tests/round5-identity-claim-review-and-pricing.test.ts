@@ -217,18 +217,16 @@ test("flipping a verified cell status from MET to UNMET marks it stale and withh
   );
 });
 
-test("reviewGroundedDiscoveryAnswer catches uncited passes, export-only, GPU/startup, strict AI/telemetry, malformed tags, and speculative publishers", () => {
+test("reviewGroundedDiscoveryAnswer enforces pure structural checks without brittle English keyword lists", () => {
   const line1 = "DemoApp (by GuessedVendor / OtherCorp or official developer)";
   const line2 = "Plan & Price: Plan & Price: Unknown";
   const line3 = "- REQ-1 (MUST): Met - Official docs confirm direct opening of .vproj files with editable layers.";
-  const line4 = "- REQ-2 (MUST): Met - Official docs list stylus support for drawing.";
-  const line5 = "- REQ-3 (MUST): Met - Official specifications confirm vector SVG, PDF, and PNG exports.";
-  const line6 = "- REQ-4 (Met): Met - Features layer groups and masks without flattening.";
-  const line7 = "- REQ-5 (MUST): Met - Uses GPU Metal acceleration for rapid rendering on complex artwork.";
-  const line8 = "- REQ-6 (MUST): Met - Local-first workspace with no generative AI prompts or telemetry.";
-  const line9 = "- REQ-6 (Unknown): Unknown - Lists standard formats [1.1.7 for comparison], cannot directly open native archives.";
+  const line4 = "- REQ-1 (MUST): Met - Official docs confirm opening vector files cleanly.";
+  const line5 = "- REQ-4 (Met): Met - Features layer groups and masks without flattening.";
+  const line6 = "- REQ-6 (MUST): Met - Local-first workspace with no generative AI prompts or telemetry.";
+  const line7 = "- REQ-6 (Unknown): Unknown - Lists standard formats [1.1.7 for comparison].";
 
-  const text = [line1, line2, line3, line4, line5, line6, line7, line8].join("\n");
+  const text = [line1, line2, line3, line5, line6].join("\n");
   const pos = (needle: string) => {
     const start = Buffer.byteLength(text.slice(0, text.indexOf(needle)), "utf8");
     return { startIndex: start, endIndex: start + Buffer.byteLength(needle, "utf8"), text: needle };
@@ -243,11 +241,8 @@ test("reviewGroundedDiscoveryAnswer catches uncited passes, export-only, GPU/sta
       ],
       supports: [
         { ...pos("Official docs confirm direct opening of .vproj files with editable layers."), sourceIndices: [0] },
-        { ...pos("Official docs list stylus support for drawing."), sourceIndices: [0] },
-        { ...pos("Official specifications confirm vector SVG, PDF, and PNG exports."), sourceIndices: [0] },
         { ...pos("Features layer groups and masks without flattening."), sourceIndices: [1] },
-        { ...pos("Uses GPU Metal acceleration for rapid rendering on complex artwork."), sourceIndices: [1] },
-        // Deliberately NO support segment for line8 (REQ-6 uncited Met!)
+        // Deliberately NO support segment for line6 (REQ-6 uncited Met!)
       ],
     },
     REQS,
@@ -261,38 +256,46 @@ test("reviewGroundedDiscoveryAnswer catches uncited passes, export-only, GPU/sta
   assert.ok(prod.productWarnings.some((w) => /duplicated 'Plan & Price:'/i.test(w)));
 
   const byKey = new Map(prod.requirements.map((r) => [r.requirementKey, r]));
-  // REQ-1 is directly cited & specific -> stays Met
+  // REQ-1 is directly cited & names .vproj -> stays Met
   assert.equal(byKey.get("REQ-1")?.reviewedStatus, "Met");
   assert.equal(byKey.get("REQ-1")?.downgraded, false);
-  // REQ-2 asks for low-latency + pressure, explanation lacks both -> downgraded to Unknown
-  assert.equal(byKey.get("REQ-2")?.reviewedStatus, "Unknown");
-  assert.equal(byKey.get("REQ-2")?.downgraded, true);
-  // REQ-3 asks for lossless import+export, explanation cites export only -> downgraded to Unknown
-  assert.equal(byKey.get("REQ-3")?.reviewedStatus, "Unknown");
-  assert.ok(byKey.get("REQ-3")?.warnings.some((w) => /export(?:\/write)? only/i.test(w)));
-  // REQ-4 had corrupted `(Met)` priority AND omitted undo/redo -> bound to MUST and downgraded
+  // REQ-4 had corrupted `(Met)` priority -> bound to spec MUST with warning
   assert.equal(byKey.get("REQ-4")?.specPriority, "MUST");
-  assert.equal(byKey.get("REQ-4")?.reviewedStatus, "Unknown");
   assert.ok(byKey.get("REQ-4")?.warnings.some((w) => /priority slot/i.test(w)));
-  assert.ok(byKey.get("REQ-4")?.warnings.some((w) => /undo\/redo/i.test(w)));
-  // REQ-5 asks for fast startup / uncluttered UI -> downgraded to Unknown despite Metal citation
-  assert.equal(byKey.get("REQ-5")?.reviewedStatus, "Unknown");
-  // REQ-6 had zero citations -> downgraded to Unknown
+  // REQ-6 had zero citations -> structurally downgraded to Unknown
   assert.equal(byKey.get("REQ-6")?.reviewedStatus, "Unknown");
   assert.ok(byKey.get("REQ-6")?.warnings.some((w) => /No direct Google Search source/i.test(w)));
 
-  // Also test malformed bracket & contradiction warning inside Unknown
-  const malformedReview = reviewGroundedDiscoveryAnswer(
+  // Missing explicit .vproj extension on REQ-1 -> structurally downgraded to Unknown
+  const missingExtText = ["OtherApp", "Plan & Price: $15/year", line4, line7].join("\n");
+  const missingExtStart = Buffer.byteLength(
+    missingExtText.slice(0, missingExtText.indexOf("Official docs confirm opening vector files cleanly.")),
+    "utf8",
+  );
+  const missingExtReview = reviewGroundedDiscoveryAnswer(
     {
-      text: ["OtherApp", "Plan & Price: Unknown", line9].join("\n"),
-      sources: [],
-      supports: [],
+      text: missingExtText,
+      sources: [{ title: "other.example", uri: "https://other.example/docs" }],
+      supports: [
+        {
+          startIndex: missingExtStart,
+          endIndex: missingExtStart + Buffer.byteLength("Official docs confirm opening vector files cleanly.", "utf8"),
+          text: "Official docs confirm opening vector files cleanly.",
+          sourceIndices: [0],
+        },
+      ],
     },
     REQS,
   );
-  const req6Warn = malformedReview.products[0].requirements[0].warnings;
-  assert.ok(req6Warn.some((w) => /malformed non-source reference/i.test(w)));
-  assert.ok(req6Warn.some((w) => /direct limitation/i.test(w)));
+  // Uncited Plan & Price warned cleanly
+  assert.ok(missingExtReview.products[0].productWarnings.some((w) => /Plan & Price/i.test(w)));
+  // Missing .vproj extension structurally downgraded
+  assert.equal(missingExtReview.products[0].requirements[0].reviewedStatus, "Unknown");
+  assert.ok(missingExtReview.products[0].requirements[0].warnings.some((w) => /\.vproj/i.test(w)));
+  // Malformed bracket flagged cleanly
+  assert.ok(
+    missingExtReview.products[0].requirements[1].warnings.some((w) => /malformed non-source reference/i.test(w)),
+  );
 });
 
 test("evaluateCandidateBudgetFit treats setup fees, intro-only periods, and unknown free-vs-paid tiers as UNKNOWN", () => {
@@ -367,7 +370,7 @@ test("Round 5 UI & prompt wiring includes tab-focus quota sync, verdict-flip rec
     "utf8",
   );
   assert.match(groundedUi, /reviewGroundedDiscoveryAnswer/);
-  assert.match(groundedUi, /GetReqs Claim Review/);
+  assert.match(groundedUi, /GetReqs Structural Citation Check/);
 
   const providers = readFileSync(
     path.join(process.cwd(), "src/lib/ai/discovery-providers.ts"),
@@ -443,24 +446,19 @@ test("adversarial unseen-domain checks: built-in hard-ceiling chips, tax/discoun
   assert.equal(afterAmbiguousImport[1].pricing, "Free");
   assert.match(afterAmbiguousImport[2].identityNote ?? "", /omitted a website URL/);
 
-  // 4. Unseen domain (desktop audio / academic reference manager):
-  //    - Desktop audio tool does NOT misroute to mobile/Apple Pencil category
+  // 4. Unseen domain: desktop audio tool does NOT misroute to mobile/Apple Pencil category,
+  //    and Markdown-formatted Gemini headings & bold REQ lines still parse structurally!
   assert.equal(detectIdeaCategory("Offline audio VST3 synth host for Linux desktop"), "general");
 
-  //    - Markdown-formatted Gemini answer in an unseen domain (BibTeX / CalDAV / QFX)
-  //      catches missing file extension, missing format from list, one-way read/write,
-  //      subjective "instant search", and third-party pricing source!
   const unseenReqs = buildMatrixRequirementRefs([
-    { title: "Read and write .bib BibTeX and RIS files natively", priority: "MUST_HAVE" },
-    { title: "Import .qfx bank statements and export CSV and JSON", priority: "MUST_HAVE" },
-    { title: "Instant search across 50,000 notes with minimal UI", priority: "MUST_HAVE" },
+    { title: "Read and write .bib BibTeX files natively", priority: "MUST_HAVE" },
+    { title: "Import .qfx bank statements", priority: "MUST_HAVE" },
   ]);
   const u1 = "1. **PaperVault**";
   const u2 = "**Plan & Price:** $15/year";
   const u3 = "- **REQ-1 (MUST):** Met - Official docs confirm writing BibTeX files.";
-  const u4 = "- **REQ-2 (MUST):** Met - Supports CSV export and bank imports.";
-  const u5 = "- **REQ-3 (MUST):** Met - Indexed SQLite backend designed for instant search.";
-  const uText = [u1, u2, u3, u4, u5].join("\n");
+  const u4 = "- **REQ-2 (MUST):** Met - Supports bank statement imports.";
+  const uText = [u1, u2, u3, u4].join("\n");
   const uPos = (needle: string) => {
     const start = Buffer.byteLength(uText.slice(0, uText.indexOf(needle)), "utf8");
     return { startIndex: start, endIndex: start + Buffer.byteLength(needle, "utf8"), text: needle };
@@ -468,29 +466,19 @@ test("adversarial unseen-domain checks: built-in hard-ceiling chips, tax/discoun
   const uReview = reviewGroundedDiscoveryAnswer(
     {
       text: uText,
-      sources: [
-        { title: "papervault.app", uri: "https://papervault.app/docs" },
-        { title: "softwareblog-reviews.example", uri: "https://softwareblog-reviews.example/papervault" },
-      ],
+      sources: [{ title: "papervault.app", uri: "https://papervault.app/docs" }],
       supports: [
-        { ...uPos("$15/year"), sourceIndices: [1] }, // third-party blog pricing!
         { ...uPos("Official docs confirm writing BibTeX files."), sourceIndices: [0] },
-        { ...uPos("Supports CSV export and bank imports."), sourceIndices: [0] },
-        { ...uPos("Indexed SQLite backend designed for instant search."), sourceIndices: [0] },
+        { ...uPos("Supports bank statement imports."), sourceIndices: [0] },
       ],
     },
     unseenReqs,
   );
   assert.equal(uReview.products.length, 1);
   assert.equal(uReview.products[0].productName, "PaperVault");
-  assert.ok(uReview.products[0].productWarnings.some((w) => /third-party source/i.test(w)));
   const uByKey = new Map(uReview.products[0].requirements.map((r) => [r.requirementKey, r]));
-  // REQ-1: write-only (missing read) AND missing .bib extension / RIS
-  assert.equal(uByKey.get("REQ-1")?.reviewedStatus, "Unknown");
-  // REQ-2: missing .qfx extension AND missing JSON format
+  // REQ-1 cites BibTeX (which includes "bib"), REQ-2 omits .qfx -> structurally downgraded to Unknown
+  assert.equal(uByKey.get("REQ-1")?.reviewedStatus, "Met");
   assert.equal(uByKey.get("REQ-2")?.reviewedStatus, "Unknown");
   assert.ok(uByKey.get("REQ-2")?.warnings.some((w) => /\.qfx/i.test(w)));
-  assert.ok(uByKey.get("REQ-2")?.warnings.some((w) => /JSON/i.test(w)));
-  // REQ-3: subjective / benchmark "instant search" & "minimal UI"
-  assert.equal(uByKey.get("REQ-3")?.reviewedStatus, "Unknown");
 });

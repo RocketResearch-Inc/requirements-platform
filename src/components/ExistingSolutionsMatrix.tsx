@@ -494,6 +494,8 @@ export function ExistingSolutionsMatrix({
           ? {
               ...c,
               pricing: trimmed ? pricingText : null,
+              // Clear imported structured plan when user overrides price text manually.
+              plan: null,
               pricingSource: trimmed ? "MANUAL" : undefined,
               pricingConflict: null,
             }
@@ -510,6 +512,7 @@ export function ExistingSolutionsMatrix({
           return {
             ...c,
             pricing: c.pricingConflict,
+            plan: null,
             pricingSource: "DOCUMENTED",
             pricingConflict: null,
           };
@@ -1143,6 +1146,13 @@ export function ExistingSolutionsMatrix({
                                 ? "Unassessed"
                                 : `${entry.verifiedMustMet}/${entry.mustTotal} verified · ${entry.mustMet}/${entry.mustTotal} claimed`}
                           </div>
+                          {entry.candidate.plan && (
+                            <div className="text-[10px] text-slate-400">
+                              {entry.candidate.plan.isCompleteTotal
+                                ? "Structured plan"
+                                : "Incomplete / starting tier"}
+                            </div>
+                          )}
                           {entry.budgetEvaluation.status === "EXCEEDS_CEILING" && (
                             <div className="text-[10px] font-semibold text-rose-300">
                               Over hard ceiling
@@ -1233,6 +1243,13 @@ export function ExistingSolutionsMatrix({
                                   Use imported
                                 </button>
                               </div>
+                            </div>
+                          )}
+                          {entry.candidate.plan && (
+                            <div className="text-[10px] text-slate-400">
+                              {entry.candidate.plan.isCompleteTotal
+                                ? "Structured plan"
+                                : "Incomplete / starting tier"}
                             </div>
                           )}
                           {entry.budgetEvaluation.status === "EXCEEDS_CEILING" && (

@@ -242,10 +242,6 @@ export interface GroundedDiscoveryReview {
 const SPECULATIVE_PUBLISHER_REGEX =
   /\s*\((?:by\s+)?[^)]*(?:\/|or\s+official|possibly|likely|uncertain|unknown\s+(?:developer|publisher))[^)]*\)\s*$/i;
 const MALFORMED_BRACKET_REGEX = /\[(?![\d]+\])[^\]]{2,40}\]/g;
-const OFFICIAL_STORE_HOST_REGEX =
-  /(?:^|\.)(?:apple\.com|play\.google\.com|github\.com|gitlab\.com|microsoft\.com|flathub\.org|steampowered\.com|brew\.sh|f-droid\.org|chromewebstore\.google\.com|addons\.mozilla\.org)$/i;
-const NAMED_FORMAT_REGEX =
-  /\b(SVG|PDF|PNG|JPEG|JPG|WEBP|TIFF|PSD|EPS|DXF|DWG|STEP|STL|OBJ|FBX|GLTF|WAV|FLAC|MP3|MIDI|VST3|AU|CLAP|CSV|TSV|JSON|YAML|TOML|XML|SQLITE|OFX|QFX|QIF|BIBTEX|LATEX|MARKDOWN|EPUB|DOCX|ODT|OPML|CALDAV|CARDDAV|WEBDAV|IMAP|SMTP|S3)\b/gi;
 
 function stripMarkdownDecorators(line: string): string {
   return line
@@ -253,17 +249,6 @@ function stripMarkdownDecorators(line: string): string {
     .replace(/^#{1,4}\s+/, "")
     .replace(/^\*{1,2}([^*]+)\*{1,2}(?=\s*(?::|$))/, "$1")
     .trim();
-}
-
-function sourceHostLooksOfficialForProduct(sourceTitle: string, productName: string): boolean {
-  const lowerTitle = sourceTitle.trim().toLowerCase();
-  if (OFFICIAL_STORE_HOST_REGEX.test(lowerTitle)) return true;
-  const slugTokens = productName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .split(" ")
-    .filter((t) => t.length >= 4);
-  return slugTokens.some((tok) => lowerTitle.includes(tok));
 }
 
 function normalizeClaimStatus(raw: string): GroundedClaimStatus {
@@ -324,105 +309,25 @@ function reviewRequirementClaim(params: {
     warnings.push(`Ignored malformed non-source reference ${malformed[0]}.`);
   }
 
-  const reqText = (req?.title ?? "").toLowerCase();
   const expText = explanation.toLowerCase();
 
-  // 1. Any decisive Met/Unmet claim without an attached Google Search citation stays Unknown.
+  // Structural check 1: any decisive Met/Unmet claim without an attached Google Search citation stays Unknown.
   if ((claimedStatus === "Met" || claimedStatus === "Unmet") && sourceIndices.length === 0) {
     reviewedStatus = "Unknown";
     warnings.push("No direct Google Search source attached — treat as Unknown until verified.");
     return { reviewedStatus, warnings };
   }
 
-  if (claimedStatus === "Met") {
-    // 2. Subjective UX & hardware benchmark criteria cannot be settled from marketing copy or GPU mentions.
-    const asksPerformanceOrSubjective =
-      /\b(startup|launch\s+(?:time|speed)|low[- ]?latency|latency|responsiveness|fast\s+(?:startup|search)|instant\s+search|snappy|lightweight|minimal(?:ist)?\s+(?:ui|interface)|intuitive\s+(?:ui|interface)|uncluttered|clean\s+ui|drawing\s+feel|smooth\s+(?:scrolling|playback|canvas)|sub-\d+\s*ms|real[- ]?time\s+latency)\b/i.test(
-        reqText,
-      );
-    if (asksPerformanceOrSubjective) {
-      reviewedStatus = "Unknown";
-      warnings.push(
-        "Startup speed, latency, and UI feel require hands-on testing on target hardware (GPU/marketing mentions do not prove them).",
-      );
-    }
-
-    // 3. Strict AI / telemetry / tracking exclusions cannot pass from silence, offline claims, or store summaries.
-    const asksNoAi = /\b(no\s+(?:generative\s+)?ai|ai[- ]free|zero[- ]ai)\b/i.test(reqText);
-    const asksNoTelemetry = /\b(no\s+telemetry|usage\s+tracking|no\s+tracking|no\s+ads|zero[- ]knowledge)\b/i.test(reqText);
-    if (asksNoAi || asksNoTelemetry) {
-      const hasExplicitZeroPolicy =
-        /\b(?:explicitly\s+(?:states?|confirms?|declares?)\s+(?:no|zero)|zero\s+telemetry\s+policy|strictly\s+no\s+(?:generative\s+)?ai\s+(?:policy|statement))\b/i.test(
-          expText,
-        );
-      if (!hasExplicitZeroPolicy) {
-        reviewedStatus = "Unknown";
-        warnings.push(
-          "Local-first claims or general store listings do not prove strict absence of AI features or telemetry — verify vendor policy directly.",
-        );
-      } else if (asksNoAi && asksNoTelemetry && (!/\bai\b/i.test(expText) || !/\b(telemetry|track|analytics|data)\b/i.test(expText))) {
-        reviewedStatus = "Unknown";
-        warnings.push("Combined AI and telemetry exclusion was only partially addressed.");
-      }
-    }
-
-    // 4. Bidirectional read/write, import+export, or lossless round-trip cannot pass from one-way export listings.
-    const asksBidirectional =
-      /\b(?:import\s+(?:and|&|\/)\s+export|export\s+(?:and|&|\/)\s+import|read\s+(?:and|&|\/)\s+write|two[- ]?way|bidirectional|round[- ]?trip|lossless|reopen\s+.*without\s+flattening)\b/i.test(
-        reqText,
-      );
-    if (asksBidirectional) {
-      const mentionsExport = /\b(?:exports?|writes?|writing)\b/i.test(expText);
-      const mentionsImport = /\b(?:imports?|opens?|opening|reads?|reading|two[- ]?way|bidirectional|round[- ]?trip|reopen)\b/i.test(expText);
-      const mentionsLosslessProof = /\b(?:verified\s+lossless|tested\s+round[- ]?trip)\b/i.test(expText);
-      if (mentionsExport && !mentionsImport) {
-        reviewedStatus = "Unknown";
-        warnings.push(
-          "Cited text establishes export/write only — bidirectional import/read is not proven.",
-        );
-      } else if (/\b(?:lossless|without\s+flattening|round[- ]?trip)\b/i.test(reqText) && !mentionsLosslessProof) {
-        reviewedStatus = "Unknown";
-        warnings.push(
-          "Format listing or native saving alone does not prove lossless round-trip fidelity — verify on a real sample file.",
-        );
-      }
-    }
-
-    // 5. Domain-agnostic compound checks: explicit file extensions & multi-format lists.
+  // Structural check 2: if the requirement explicitly names a dot-prefixed file extension
+  // (e.g., .afdesign, .bib, .dwg, .qfx), a Met claim must actually address that extension.
+  if (claimedStatus === "Met" && req?.title) {
     const requiredExts = Array.from(
-      new Set((req?.title.match(/\.[a-z][a-z0-9]{1,9}\b/gi) ?? []).map((e) => e.toLowerCase())),
+      new Set((req.title.match(/\.[a-z][a-z0-9]{1,9}\b/gi) ?? []).map((e) => e.toLowerCase())),
     );
     const missingExts = requiredExts.filter((ext) => !expText.includes(ext) && !expText.includes(ext.slice(1)));
     if (missingExts.length > 0) {
       reviewedStatus = "Unknown";
       warnings.push(`Explanation does not confirm required format ${missingExts.join(", ")}.`);
-    }
-
-    const requiredFormats = Array.from(
-      new Set((req?.title.match(NAMED_FORMAT_REGEX) ?? []).map((f) => f.toUpperCase())),
-    );
-    if (requiredFormats.length >= 2) {
-      const missingFormats = requiredFormats.filter((fmt) => !new RegExp(`\\b${fmt}\\b`, "i").test(explanation));
-      if (missingFormats.length > 0) {
-        reviewedStatus = "Unknown";
-        warnings.push(`Explanation omits required format${missingFormats.length === 1 ? "" : "s"} ${missingFormats.join(", ")}.`);
-      }
-    }
-
-    // Secondary decisive workflow pairs.
-    if (/\bundo\s*\/?\s*redo\b/i.test(reqText) && !/\bundo\b/i.test(expText)) {
-      reviewedStatus = "Unknown";
-      warnings.push("Explanation omits undo/redo — compound requirement is not fully established.");
-    }
-    if (/\bpressure\b/i.test(reqText) && !/\bpressure\b/i.test(expText)) {
-      reviewedStatus = "Unknown";
-      warnings.push("Explanation mentions stylus/Pencil without establishing pressure sensitivity.");
-    }
-  } else if (claimedStatus === "Unknown") {
-    if (/\b(?:cannot\s+directly\s+open|does\s+not\s+support|explicitly\s+excludes?|not\s+supported)\b/i.test(expText)) {
-      warnings.push(
-        "Explanation describes a direct limitation — verify whether conversion is acceptable or treat as Unmet.",
-      );
     }
   }
 
@@ -443,8 +348,6 @@ export function reviewGroundedDiscoveryAnswer(
   const reqMap = new Map(requirements.map((r) => [r.key.toUpperCase(), r]));
 
   const products: ReviewedGroundedProduct[] = [];
-  const productPlanSources = new Map<ReviewedGroundedProduct, number[]>();
-  const productAllSources = new Map<ReviewedGroundedProduct, Set<number>>();
   let current: ReviewedGroundedProduct | null = null;
   let downgradedCount = 0;
   let hygieneWarningCount = 0;
@@ -462,9 +365,6 @@ export function reviewGroundedDiscoveryAnswer(
       const duplicated = /^Plan\s*&\s*Price:\s*Plan\s*&\s*Price:/i.test(normalizedPlanLine);
       const cleanedPlan = planMatch[1].trim();
       current.planAndPrice = cleanedPlan;
-      productPlanSources.set(current, line.sourceIndices);
-      const srcSet = productAllSources.get(current);
-      if (srcSet) line.sourceIndices.forEach((idx) => srcSet.add(idx));
       if (duplicated) {
         current.productWarnings.push("Normalized duplicated 'Plan & Price:' heading from raw output.");
         hygieneWarningCount += 1;
@@ -498,8 +398,6 @@ export function reviewGroundedDiscoveryAnswer(
       const claimedStatus = normalizeClaimStatus(reqMatch[3]);
       const explanation = reqMatch[4].trim();
       const specReq = reqMap.get(reqKey);
-      const srcSet = productAllSources.get(current);
-      if (srcSet) line.sourceIndices.forEach((idx) => srcSet.add(idx));
       const { reviewedStatus, warnings } = reviewRequirementClaim({
         req: specReq,
         claimedStatus,
@@ -553,25 +451,7 @@ export function reviewGroundedDiscoveryAnswer(
         productWarnings,
         requirements: [],
       };
-      productAllSources.set(current, new Set());
       products.push(current);
-    }
-  }
-
-  // Flag third-party pricing citations when official vendor/store sources are absent on the Plan & Price line.
-  for (const prod of products) {
-    if (!prod.planAndPrice || /^unknown\b/i.test(prod.planAndPrice)) continue;
-    const planIndices = productPlanSources.get(prod) ?? [];
-    if (planIndices.length === 0) continue;
-    const planTitles = planIndices.map((idx) => answer.sources[idx]?.title ?? "").filter(Boolean);
-    const hasOfficialPlanSource = planTitles.some((t) =>
-      sourceHostLooksOfficialForProduct(t, prod.productName),
-    );
-    if (!hasOfficialPlanSource && planTitles.length > 0) {
-      prod.productWarnings.push(
-        `Plan & Price cites a third-party source (${planTitles[0]}) rather than the official vendor or app store — verify pricing directly.`,
-      );
-      hygieneWarningCount += 1;
     }
   }
 

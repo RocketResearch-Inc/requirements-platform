@@ -200,12 +200,12 @@ export function GroundedSearchResult({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-amber-200">
-                  GetReqs Claim Review (deterministic check before hands-on testing)
+                  GetReqs Structural Citation Check (verify hands-on before relying on prose leads)
                 </span>
                 <span className="font-mono text-[10px] text-amber-300/90">
                   {review.downgradedCount > 0
-                    ? `${review.downgradedCount} claim${review.downgradedCount === 1 ? "" : "s"} downgraded to Unknown`
-                    : "No unsupported Met claims flagged"}
+                    ? `${review.downgradedCount} uncited/incomplete claim${review.downgradedCount === 1 ? "" : "s"} downgraded to Unknown`
+                    : "All Met/Unmet rows carry source links"}
                 </span>
               </div>
               <div className="space-y-2">

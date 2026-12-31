@@ -1,12 +1,14 @@
 /**
  * Provider-agnostic, deploy-configurable, strictly opt-in configuration for
- * external existing-solution discovery (`gemini-grounding` | `tavily` | `brave`
- * | `serper` | `mock`).
+ * external existing-solution discovery (`gemini-grounding` | `exa` | `tavily`
+ * | `brave` | `serper` | `mock`).
  *
  * Defaults completely OFF unless `AI_DISCOVERY_ENABLED=true`.
- * When enabled with `AI_DISCOVERY_PROVIDER=gemini-grounding` (or omitted while
- * `AI_SPEC_PROVIDER=gemini`), reuses the configured Gemini API key with zero
- * additional subprocessor or key required.
+ * When enabled with `AI_DISCOVERY_PROVIDER=exa`, runs multi-query passage
+ * retrieval + 2-pass structured extraction & adversarial claim verification
+ * by default (`verifyClaims: true`). Any structured search provider (`tavily`,
+ * `brave`, `serper`) can also enable the 2-pass verifier via
+ * `AI_DISCOVERY_VERIFY_CLAIMS=true`.
  */
 
 import {
@@ -17,6 +19,7 @@ import {
 
 export type AiDiscoveryProvider =
   | "gemini-grounding"
+  | "exa"
   | "tavily"
   | "brave"
   | "serper"
@@ -33,10 +36,12 @@ export interface AiDiscoveryConfig {
   dailyAttempts: number;
   timeoutMs: number;
   transientOnly: boolean;
+  verifyClaims: boolean;
 }
 
 const VALID_DISCOVERY_PROVIDERS = new Set<AiDiscoveryProvider>([
   "gemini-grounding",
+  "exa",
   "tavily",
   "brave",
   "serper",
@@ -102,6 +107,8 @@ export function loadAiDiscoveryConfig(
       aiConfig.specProvider === "gemini" ? (aiConfig.specApiKey ?? undefined) : undefined,
       env.GEMINI_API_KEY,
     );
+  } else if (provider === "exa") {
+    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.EXA_API_KEY);
   } else if (provider === "tavily") {
     apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.TAVILY_API_KEY);
   } else if (provider === "brave") {
@@ -111,7 +118,7 @@ export function loadAiDiscoveryConfig(
   }
 
   const needsSpecSynthesizer =
-    provider === "tavily" || provider === "brave" || provider === "serper";
+    provider === "exa" || provider === "tavily" || provider === "brave" || provider === "serper";
   const specSynthReady = Boolean(
     aiConfig.specProvider &&
       (aiConfig.specProvider === "mock" ? !isProd : Boolean(aiConfig.specApiKey)),
@@ -141,6 +148,13 @@ export function loadAiDiscoveryConfig(
     aiConfig.allowPrivateProjects &&
     parseOptInBoolean(env.AI_DISCOVERY_ALLOW_PRIVATE_PROJECTS);
 
+  const explicitVerify = env.AI_DISCOVERY_VERIFY_CLAIMS;
+  const verifyClaims =
+    needsSpecSynthesizer &&
+    (explicitVerify !== undefined
+      ? parseOptInBoolean(explicitVerify)
+      : provider === "exa");
+
   return {
     enabled: requested && credentialsReady && dailyAttempts > 0,
     provider,
@@ -153,6 +167,7 @@ export function loadAiDiscoveryConfig(
     timeoutMs: aiConfig.timeoutMs,
     // Brave self-serve terms prohibit long-term DB caching of raw search results.
     transientOnly: provider === "brave" || provider === "gemini-grounding",
+    verifyClaims,
   };
 }
 
@@ -163,6 +178,10 @@ export function discoveryProcessorName(
   switch (provider) {
     case "gemini-grounding":
       return "Google Gemini Developer API (with Google Search grounding)";
+    case "exa":
+      return aiConfig?.specProvider
+        ? `Exa Search and ${processorName(aiConfig.specProvider)}`
+        : "Exa Search";
     case "tavily":
       return aiConfig?.specProvider
         ? `Tavily Search and ${processorName(aiConfig.specProvider)}`
