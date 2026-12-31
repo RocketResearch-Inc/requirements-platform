@@ -479,7 +479,13 @@ export function ProjectAlternativesPanel({
             "Google keeps search data for 30 days. Results stay separate from your matrix."}
         </p>
       )}
-      {answer && <GroundedSearchResult answer={answer} dismiss={() => setAnswer(null)} />}
+      {answer && (
+        <GroundedSearchResult
+          answer={answer}
+          requirements={reqRefs}
+          dismiss={() => setAnswer(null)}
+        />
+      )}
 
       {notice && (
         <div role="status" className="rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200">

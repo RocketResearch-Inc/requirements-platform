@@ -30,6 +30,13 @@ export type AlternativeCandidateKind =
   | "GETREQS_SPEC"
   | "GETREQS_SOLUTION";
 
+export interface AlternativeObservationRecord {
+  status: AlternativeCellStatus;
+  handsOnNotes: string;
+  verifiedContextKey: string | null;
+  recordedAt?: string;
+}
+
 export interface AlternativeAssessment {
   requirementKey: string;
   status: AlternativeCellStatus;
@@ -37,6 +44,10 @@ export interface AlternativeAssessment {
   evidence: string | null;
   handsOnNotes?: string | null;
   verifiedContextKey?: string | null;
+  verifiedStatus?: AlternativeCellStatus | null;
+  verifiedIdentityKey?: string | null;
+  verifiedPlan?: string | null;
+  previousObservation?: AlternativeObservationRecord | null;
   sourceUrl: string | null;
   uncertainty: string | null;
 }
@@ -50,6 +61,7 @@ export interface AlternativeCandidate {
   pricing: string | null;
   pricingSource?: "DOCUMENTED" | "MANUAL";
   pricingConflict?: string | null;
+  identityNote?: string | null;
   rejected?: boolean;
   rejectionReason?: string | null;
   assessments: AlternativeAssessment[];
@@ -172,6 +184,45 @@ function hasEvidenceNote(cell: AlternativeAssessment): boolean {
 }
 
 /**
+ * Extracts a normalized vendor/store identity key from an https:// URL so
+ * same-name candidates from different domains or app store listings are never
+ * silently merged together.
+ */
+export function extractCandidateIdentityKey(rawUrl: string | null | undefined): string | null {
+  const clean = sanitizeExternalHttpsUrl(rawUrl);
+  if (!clean) return null;
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "apps.apple.com" || host === "itunes.apple.com") {
+      const idMatch = parsed.pathname.match(/\/id(\d+)\b/i);
+      if (idMatch) return `appstore:${idMatch[1]}`;
+    }
+    if (host === "play.google.com") {
+      const pkg = parsed.searchParams.get("id")?.trim().toLowerCase();
+      if (pkg) return `playstore:${pkg}`;
+    }
+    if (host === "github.com" || host === "gitlab.com") {
+      const parts = parsed.pathname.split("/").filter(Boolean).slice(0, 2);
+      if (parts.length === 2) return `${host}:${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
+    }
+    return `host:${host}`;
+  } catch {
+    return null;
+  }
+}
+
+export function areCandidateIdentitiesCompatible(
+  existingUrl: string | null | undefined,
+  incomingUrl: string | null | undefined,
+): boolean {
+  const a = extractCandidateIdentityKey(existingUrl);
+  const b = extractCandidateIdentityKey(incomingUrl);
+  if (!a || !b) return true;
+  return a === b;
+}
+
+/**
  * Computes a deterministic fingerprint of test conditions (platform, primary
  * task, hands-on verification scenario, and requirement text) so cosmetic
  * title edits preserve verified checks while device/version/scenario changes
@@ -203,6 +254,14 @@ export function computeVerificationContextKey(input: {
   ]);
 }
 
+export function isCellVerdictFlipped(cell: AlternativeAssessment): boolean {
+  return Boolean(
+    (cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED") &&
+    cell.verifiedStatus &&
+    cell.verifiedStatus !== cell.status,
+  );
+}
+
 export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
   if (cell.source !== "REQUESTER_CONFIRMED" && cell.source !== "COMMUNITY_TESTED") {
     return false;
@@ -219,8 +278,14 @@ export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
 export function isCellVerificationStale(
   cell: AlternativeAssessment,
   currentContextKey?: string | null,
+  options?: { candidateUrl?: string | null },
 ): boolean {
   if (!isCellHumanVerified(cell)) return false;
+  if (isCellVerdictFlipped(cell)) return true;
+  if (cell.verifiedIdentityKey && options?.candidateUrl) {
+    const currentId = extractCandidateIdentityKey(options.candidateUrl);
+    if (currentId && currentId !== cell.verifiedIdentityKey) return true;
+  }
   if (!cell.verifiedContextKey || !currentContextKey) return false;
   return cell.verifiedContextKey !== currentContextKey;
 }
@@ -270,10 +335,11 @@ function extractPricePoints(text: string): ParsedPricePoint[] {
   if (/^(?:free(?: of charge)?|no cost|[$€£]0(?:\.00)?)(?:[.!]|\s*\(hard ceiling[^)]*\))?$/i.test(cleaned)) {
     return [{ amount: 0, currency: null, cadence: "free" }];
   }
-  // Reject unsupported dollar currencies, ranges, and starting/lower-bound/incomplete totals.
+  // Reject unsupported dollar currencies, ranges, promotional/intro periods,
+  // unknown free-vs-paid tiers, and starting/lower-bound/incomplete totals.
   if (
     /\b(?:CAD|AUD|NZD|HKD|SGD|MXN|BRL|TWD)\b|\b(?!US\$|USD\$)[a-z]+\$|\d\s*(?:[-–—]|to)\s*[$€£]?\d/i.test(cleaned) ||
-    /\b(?:as low as|at least|plus required|plus tax|from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|plus\s+(?:mandatory\s+)?fees?|mandatory\s+fees?|base\s+plan|required\s+upgrade)\b|\+/i.test(cleaned)
+    /\b(?:as low as|at least|plus\s+(?:a\s+)?(?:[a-z]+\s+){0,2}(?:fees?|tax|extras?|upgrades?|add-?ons?|required)|from|starting(?:\s+at)?|starts?\s+at|pro\s+tier\s+extra|tier\s+extra|extra\s+for|add-?ons?\s+(?:extra|required)|mandatory\s+fees?|base\s+plan|required\s+upgrade|introductory|intro\s+price|(?:for\s+(?:the\s+)?)?first\s+(?:\d+\s+)?(?:days?|weeks?|months?|years?|quarter|billing\s+period)(?:\s+only)?|free\s+(?:tier|plan|version|edition))\b|\+/i.test(cleaned)
   ) {
     return [];
   }
@@ -433,7 +499,9 @@ export function scoreAlternativeCandidate(
           })
         : null;
     const rawHumanVerified = isCellHumanVerified(cell);
-    const stale = rawHumanVerified && isCellVerificationStale(cell, ctxKey);
+    const stale =
+      rawHumanVerified &&
+      isCellVerificationStale(cell, ctxKey, { candidateUrl: candidate.url });
     const humanVerified = rawHumanVerified && !stale;
     const substantiated = isCellSubstantiated(cell) && !stale;
     if (humanVerified) {
@@ -459,6 +527,10 @@ export function scoreAlternativeCandidate(
         }
       } else if (cell.status === "PARTIAL") {
         mustPartial += 1;
+        if (stale) staleMustKeys.push(req.key);
+        remainingGapKeys.push(req.key);
+      } else if (cell.status === "UNMET" && stale) {
+        staleMustKeys.push(req.key);
         remainingGapKeys.push(req.key);
       } else if (cell.status === "UNMET" && substantiated) {
         mustUnmet += 1;
@@ -1128,20 +1200,40 @@ export function remapAssessments(
 export function mergeResearchCandidates(existing: AlternativeCandidate[], incoming: AlternativeCandidate[]) {
   const result = existing.slice();
   for (const next of incoming) {
-    const index = result.findIndex(item => item.name.trim().toLowerCase() === next.name.trim().toLowerCase());
-    if (index < 0) {
+    const nextName = next.name.trim().toLowerCase();
+    // Match by normalized name ONLY when vendor/store identity is compatible.
+    // Never silently merge a same-name product from an unfamiliar domain or store ID,
+    // which would transfer hands-on observations to a different vendor.
+    const compatibleIndex = result.findIndex(
+      (item) =>
+        item.name.trim().toLowerCase() === nextName &&
+        areCandidateIdentitiesCompatible(item.url, next.url),
+    );
+    if (compatibleIndex < 0) {
+      const sameNameDifferentVendor = result.find(
+        (item) =>
+          item.name.trim().toLowerCase() === nextName &&
+          !areCandidateIdentitiesCompatible(item.url, next.url),
+      );
       let id = next.id;
-      while (result.some(item => item.id === id)) id += "-new";
+      while (result.some((item) => item.id === id)) id += "-new";
+      const nextIdentity = extractCandidateIdentityKey(next.url);
+      const existingIdentity = sameNameDifferentVendor
+        ? extractCandidateIdentityKey(sameNameDifferentVendor.url)
+        : null;
       result.push({
         ...next,
         id,
         pricingSource: next.pricingSource ?? (next.pricing ? "DOCUMENTED" : undefined),
         pricingConflict: null,
+        identityNote: sameNameDifferentVendor
+          ? `Kept separate from existing "${sameNameDifferentVendor.name}" (${existingIdentity ?? "other source"}) because domain/store identity differs (${nextIdentity ?? "new source"}).`
+          : (next.identityNote ?? null),
       });
       continue;
     }
-    const current = result[index];
-    const cells = new Map(current.assessments.map(cell => [cell.requirementKey, cell]));
+    const current = result[compatibleIndex];
+    const cells = new Map(current.assessments.map((cell) => [cell.requirementKey, cell]));
     for (const cell of next.assessments) {
       const prior = cells.get(cell.requirementKey);
       if (!prior || prior.source === "DOCUMENTED") cells.set(cell.requirementKey, cell);
@@ -1168,9 +1260,9 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
       }
     }
 
-    result[index] = {
+    result[compatibleIndex] = {
       ...current,
-      url: next.url ?? current.url,
+      url: current.url ?? next.url,
       pricing: mergedPricing,
       pricingSource: mergedPricingSource,
       pricingConflict: mergedPricingConflict,

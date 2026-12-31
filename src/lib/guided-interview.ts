@@ -333,13 +333,45 @@ export function detectIdeaCategory(ideaText: string): IdeaCategoryId {
   return "general";
 }
 
-// Only collapse complete, known exclusions. Compound and custom requirements
-// can contain independent obligations even when they mention the same topic.
+// Only collapse pure AI exclusions where one rule clearly implies the other.
+// Never merge rules that carry independent obligations (telemetry, training,
+// account sign-in, cloud/offline, pricing, or positive AI requirements).
+const INDEPENDENT_CONSTRAINT_TOPIC =
+  /\b(telemetry|tracking|analytics|training|train\s+on|account|sign[- ]?in|login|cloud|offline|local[- ]first|subscription|pricing|price|open[- ]source|privacy|data\s+collection|require(?:s|d)?\s+(?:generative\s+)?ai|must\s+(?:include|have|support)\s+(?:generative\s+)?ai)\b/i;
+
 function aiExclusion(rule: string): "all" | "generative" | "mandatory" | null {
   const text = rule.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!]$/, "");
-  if (/^(?:ai[- ]free|(?:no|zero|without) ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(strict zero-ai\))?)$/.test(text)) return "all";
-  if (/^(?:no|zero|without) generative ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(not even optional(?: or toggleable)?\))?$/.test(text)) return "generative";
+  if (INDEPENDENT_CONSTRAINT_TOPIC.test(text)) return null;
+  if (
+    /^(?:ai[- ]free|(?:no|zero|without) ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(strict zero-ai\))?)$/.test(text)
+  ) {
+    return "all";
+  }
+  if (
+    /^(?:no|zero|without) generative ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(not even optional(?: or toggleable)?\))?$/.test(text)
+  ) {
+    return "generative";
+  }
   if (text === "no mandatory ai features, prompts, or bundled ai tools") return "mandatory";
+
+  // Longer custom pure-AI bans (no independent non-AI topic):
+  // e.g. "No AI drawing assistants or prompts. No generative AI anywhere in the app, including optional features and paid add-ons."
+  const forbidsAi =
+    /\b(?:no|zero|without|never\s+(?:include|add|have|use)|strict(?:ly)?\s+(?:no|zero[- ]ai))\b[^.;]*\b(?:generative\s+)?ai\b/.test(
+      text,
+    ) || /\b(?:ai[- ]free|zero[- ]ai)\b/.test(text);
+  if (!forbidsAi) return null;
+
+  const bansOptionalOrEverywhere =
+    /\b(?:anywhere|including\s+optional|not\s+even\s+optional|toggleable|paid\s+add-?ons?|strict\s+zero[- ]ai)\b/.test(
+      text,
+    );
+  const mentionsGeneralAi = /\b(?:no|zero|without)\s+ai\b/.test(text);
+  const mentionsGenerativeAi = /\bgenerative\s+ai\b/.test(text);
+
+  if (mentionsGeneralAi && bansOptionalOrEverywhere) return "all";
+  if (mentionsGenerativeAi) return "generative";
+  if (mentionsGeneralAi) return "all";
   return null;
 }
 
@@ -357,7 +389,16 @@ export function findOverlappingAiConstraints(constraints: readonly string[]): st
 
 export function mergeOverlappingAiConstraints(constraints: readonly string[]): string[] {
   const group = findOverlappingAiConstraints(constraints);
-  const keep = group.find((item) => aiExclusion(item) === "all") ?? group[0];
+  if (group.length < 2) return [...constraints];
+  const scoreRule = (rule: string) => {
+    const kind = aiExclusion(rule);
+    const kindScore = kind === "all" ? 1000 : kind === "generative" ? 500 : 100;
+    const scopeScore = /\b(?:anywhere|including\s+optional|not\s+even\s+optional|paid\s+add-?ons?)\b/i.test(rule)
+      ? 200
+      : 0;
+    return kindScore + scopeScore + rule.length;
+  };
+  const keep = [...group].sort((a, b) => scoreRule(b) - scoreRule(a))[0];
   return constraints.filter((item, i) =>
     !group.includes(item) || (item === keep && i === constraints.indexOf(keep)),
   );

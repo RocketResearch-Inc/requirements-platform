@@ -2,7 +2,7 @@
 
 import { GroundedSearchResult } from "@/components/GroundedSearchResult";
 import type { GroundedAnswer } from "@/lib/ai/discovery-providers";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -25,10 +25,12 @@ import {
   buildMatrixRequirementRefs,
   computeVerificationContextKey,
   extractBudgetFromDescription,
+  extractCandidateIdentityKey,
   getCandidateCell,
   isCellHumanVerified,
   isCellSubstantiated,
   isCellUntouched,
+  isCellVerdictFlipped,
   isCellVerificationStale,
   mergeResearchCandidates,
   parseAlternativesImportJson,
@@ -290,8 +292,11 @@ export function ExistingSolutionsMatrix({
     }
   }
 
-  async function handleRefreshQuota() {
+  const lastAutoRefreshRef = useRef(0);
+
+  const handleRefreshQuota = useCallback(async () => {
     setRefreshingQuota(true);
+    lastAutoRefreshRef.current = Date.now();
     try {
       const res = await fetch("/api/ai/discover-solutions", { method: "GET" });
       if (!res.ok) return;
@@ -299,13 +304,34 @@ export function ExistingSolutionsMatrix({
         quota?: QuotaBadge | null;
         sharedQuota?: QuotaBadge | null;
       };
-      applyQuotaUpdate(json.quota ?? null, json.sharedQuota ?? null);
+      if (onUpdateQuota) {
+        onUpdateQuota(json.quota ?? null, json.sharedQuota ?? null);
+      } else {
+        setLocalDiscoveryQuota(json.quota ?? null);
+        setLocalSharedQuota(json.sharedQuota ?? null);
+      }
     } catch {
       // Non-fatal read-only balance refresh
     } finally {
       setRefreshingQuota(false);
     }
-  }
+  }, [onUpdateQuota]);
+
+  useEffect(() => {
+    if (!aiDiscoveryEnabled || (!discoveryQuota && !sharedDiscoveryQuota)) return;
+    const syncOnFocus = () => {
+      if (document.visibilityState === "hidden") return;
+      if (aiDiscovering || refreshingQuota) return;
+      if (Date.now() - lastAutoRefreshRef.current < 10_000) return;
+      void handleRefreshQuota();
+    };
+    window.addEventListener("focus", syncOnFocus);
+    document.addEventListener("visibilitychange", syncOnFocus);
+    return () => {
+      window.removeEventListener("focus", syncOnFocus);
+      document.removeEventListener("visibilitychange", syncOnFocus);
+    };
+  }, [aiDiscoveryEnabled, discoveryQuota, sharedDiscoveryQuota, aiDiscovering, refreshingQuota, handleRefreshQuota]);
 
   async function handleSearchInternal() {
     setSearchingInternal(true);
@@ -664,7 +690,13 @@ export function ExistingSolutionsMatrix({
           )}
         </div>
       )}
-      {answer && <GroundedSearchResult answer={answer} dismiss={() => setAnswer(null)} />}
+      {answer && (
+        <GroundedSearchResult
+          answer={answer}
+          requirements={requirements}
+          dismiss={() => setAnswer(null)}
+        />
+      )}
 
       {seededToolNames.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#0d111a] px-3.5 py-2.5 text-xs">
@@ -1044,6 +1076,14 @@ export function ExistingSolutionsMatrix({
                               {entry.candidate.pricing}
                             </div>
                           )}
+                          {entry.candidate.identityNote && (
+                            <div
+                              role="status"
+                              className="rounded border border-amber-400/35 bg-amber-400/10 px-1.5 py-0.5 text-[10px] font-normal text-amber-200"
+                            >
+                              {entry.candidate.identityNote}
+                            </div>
+                          )}
                           <div className="font-mono text-[10px] text-sky-300">
                             {entry.candidate.rejected
                               ? "Rejected by requester"
@@ -1187,7 +1227,9 @@ export function ExistingSolutionsMatrix({
                         description: draft.description,
                         requirementTitle: req.title,
                       });
-                      const stale = isCellVerificationStale(cell, currentContextKey);
+                      const stale = isCellVerificationStale(cell, currentContextKey, {
+                        candidateUrl: entry.candidate.url,
+                      });
                       const humanVerified = isCellHumanVerified(cell) && !stale;
                       const substantiated = isCellSubstantiated(cell);
                       const cellEvidenceLabel = untouched ? "—"
@@ -1236,7 +1278,11 @@ export function ExistingSolutionsMatrix({
               description: draft.description,
               requirementTitle: activeRequirement.title,
             });
-            const activeStale = isCellVerificationStale(activeAssessment, activeContextKey);
+            const activeIdentityKey = extractCandidateIdentityKey(activeCandidate.url);
+            const activeFlipped = isCellVerdictFlipped(activeAssessment);
+            const activeStale = isCellVerificationStale(activeAssessment, activeContextKey, {
+              candidateUrl: activeCandidate.url,
+            });
             const activeHumanSource =
               activeAssessment.source === "REQUESTER_CONFIRMED" ||
               activeAssessment.source === "COMMUNITY_TESTED";
@@ -1268,20 +1314,52 @@ export function ExistingSolutionsMatrix({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-100"
                 >
                   <span>
-                    <strong>Needs re-check:</strong> Spec platform, tasks, verification scenario, or requirement
-                    changed since this hands-on check was recorded.
+                    {activeFlipped && activeAssessment.verifiedStatus ? (
+                      <>
+                        <strong>Needs re-check:</strong> Verdict changed from{" "}
+                        <strong>{STATUS_BADGE[activeAssessment.verifiedStatus].label}</strong> to{" "}
+                        <strong>{STATUS_BADGE[activeAssessment.status].label}</strong>. Your prior hands-on
+                        observation was recorded for {STATUS_BADGE[activeAssessment.verifiedStatus].label} — update
+                        your observation and confirm, or revert the dropdown.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Needs re-check:</strong> Spec platform, tasks, verification scenario, product
+                        identity, or requirement changed since this hands-on check was recorded.
+                      </>
+                    )}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateCellAssessment(activeCandidate.id, activeRequirement.key, {
-                        verifiedContextKey: activeContextKey,
-                      })
-                    }
-                    className="shrink-0 rounded-md border border-amber-400/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/30"
-                  >
-                    Re-confirm under current conditions
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeFlipped && activeAssessment.verifiedStatus && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                            status: activeAssessment.verifiedStatus!,
+                          })
+                        }
+                        className="shrink-0 rounded-md border border-slate-600 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-sky-400/50"
+                      >
+                        Revert to {STATUS_BADGE[activeAssessment.verifiedStatus].label}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCellAssessment(activeCandidate.id, activeRequirement.key, {
+                          verifiedContextKey: activeContextKey,
+                          verifiedStatus: activeAssessment.status,
+                          verifiedIdentityKey: activeIdentityKey,
+                          verifiedPlan: activeCandidate.pricing?.trim() || null,
+                        })
+                      }
+                      className="shrink-0 rounded-md border border-amber-400/50 bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/30"
+                    >
+                      {activeFlipped
+                        ? `Confirm ${STATUS_BADGE[activeAssessment.status].label} with current observation`
+                        : "Re-confirm under current conditions"}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1293,11 +1371,31 @@ export function ExistingSolutionsMatrix({
                   <select
                     id="cell-status"
                     value={activeAssessment.status}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as AlternativeCellStatus;
+                      const wasVerified = isCellHumanVerified(activeAssessment);
+                      const priorVerifiedStatus =
+                        activeAssessment.verifiedStatus ??
+                        (wasVerified ? activeAssessment.status : null);
+                      const priorNotes = activeAssessment.handsOnNotes?.trim() || activeAssessment.evidence?.trim();
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
-                        status: e.target.value as AlternativeCellStatus,
-                      })
-                    }
+                        status: nextStatus,
+                        ...(priorVerifiedStatus ? { verifiedStatus: priorVerifiedStatus } : {}),
+                        ...(wasVerified &&
+                        priorVerifiedStatus &&
+                        priorVerifiedStatus !== nextStatus &&
+                        priorNotes &&
+                        !activeAssessment.previousObservation
+                          ? {
+                              previousObservation: {
+                                status: priorVerifiedStatus,
+                                handsOnNotes: priorNotes,
+                                verifiedContextKey: activeAssessment.verifiedContextKey ?? null,
+                              },
+                            }
+                          : {}),
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
                   >
                     <option value="MET">✓ Met</option>
@@ -1320,6 +1418,14 @@ export function ExistingSolutionsMatrix({
                         source: nextSource,
                         verifiedContextKey:
                           activeAssessment.verifiedContextKey ?? (nextSource !== "DOCUMENTED" ? activeContextKey : null),
+                        verifiedStatus:
+                          nextSource !== "DOCUMENTED"
+                            ? (activeAssessment.verifiedStatus ?? activeAssessment.status)
+                            : null,
+                        verifiedIdentityKey:
+                          nextSource !== "DOCUMENTED"
+                            ? (activeAssessment.verifiedIdentityKey ?? activeIdentityKey)
+                            : null,
                         handsOnNotes: activeAssessment.handsOnNotes ?? null,
                       });
                     }}
@@ -1345,11 +1451,20 @@ export function ExistingSolutionsMatrix({
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                         handsOnNotes: e.target.value || null,
                         verifiedContextKey: activeContextKey,
+                        verifiedStatus: activeAssessment.status,
+                        verifiedIdentityKey: activeIdentityKey,
+                        verifiedPlan: activeCandidate.pricing?.trim() || null,
                       })
                     }
                     placeholder="Record what you actually observed in hands-on testing (e.g., opened sample file, verified layer tree editable, exported cleanly)..."
                     className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-slate-100"
                   />
+                  {activeAssessment.previousObservation && (
+                    <p className="text-[10px] text-slate-400">
+                      Previous recorded check ({STATUS_BADGE[activeAssessment.previousObservation.status].label}):{" "}
+                      {activeAssessment.previousObservation.handsOnNotes}
+                    </p>
+                  )}
                   {!activeHumanVerified && !activeStale && (
                     <p className="text-[11px] text-amber-200">
                       To count as verified fit, record a specific hands-on observation above (not a generic link note)
