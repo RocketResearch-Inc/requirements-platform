@@ -5,19 +5,35 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Pencil,
   Plus,
   SkipForward,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
+import type { AdaptiveInterviewQuestion } from "@/lib/ai/discovery-providers";
 import {
   IDEA_CATEGORY_PROFILES,
   INTERVIEW_STEPS,
+  buildSuggestedRevisedTitle,
   resolveInterviewProfile,
+  synthesizeInterviewSpec,
   type GuidedInterviewAnswers,
   type IdeaCategoryId,
   type InterviewStepId,
+  type PricingConstraintMode,
 } from "@/lib/guided-interview";
+import {
+  AI_TARGET_FIELD_LABELS,
+  applyAiQuestionValue,
+  clearAiQuestionAnswer,
+  createEmptyAiQuestionState,
+  isAiChipSelected,
+  toggleSkipAiQuestion,
+  type AiQuestionAnswerState,
+  type ConflictResolution,
+} from "@/lib/guided-interview-ai-answers";
 
 interface GuidedInterviewPanelProps {
   answers: GuidedInterviewAnswers;
@@ -29,20 +45,19 @@ interface GuidedInterviewPanelProps {
   isProActive?: boolean;
 }
 
-interface AiFollowUpQuestion {
-  id: string;
-  question: string;
-  rationale: string;
-  targetField: "users" | "existing" | "capabilities" | "constraints" | "deliverable";
-  suggestedChips: string[];
-}
-
 const PRICING_CHIPS = [
   "Free / open-source",
-  "One-time purchase (no subscription)",
-  "Under $10/month",
+  "One-time purchase under $30",
+  "Up to $30/year subscription",
   "Self-hostable",
 ];
+
+interface PendingConflict {
+  questionId: string;
+  existingValue: string;
+  incomingValue: string;
+  destinationLabel: string;
+}
 
 export function GuidedInterviewPanel({
   answers,
@@ -57,16 +72,25 @@ export function GuidedInterviewPanel({
   const [customCap, setCustomCap] = useState("");
   const [customConstraint, setCustomConstraint] = useState("");
   const [customNice, setCustomNice] = useState("");
+  const [customTagInput, setCustomTagInput] = useState("");
+
+  // Optional AI follow-up state (cleared completely when parent remounts on Reset)
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [aiQuestions, setAiQuestions] = useState<AiFollowUpQuestion[]>([]);
+  const [aiQuestions, setAiQuestions] = useState<AdaptiveInterviewQuestion[]>([]);
+  const [aiStates, setAiStates] = useState<Record<string, AiQuestionAnswerState>>({});
+  const [aiCustomDrafts, setAiCustomDrafts] = useState<Record<string, string>>({});
+  const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
 
   const currentStep = INTERVIEW_STEPS[stepIndex] ?? INTERVIEW_STEPS[0];
   const profile = resolveInterviewProfile(answers);
+  const synthesis = synthesizeInterviewSpec(answers);
+  const suggestedTitle = buildSuggestedRevisedTitle(answers);
 
   async function handleRequestAiQuestions() {
     setAiLoading(true);
     setAiError(null);
+    setPendingConflict(null);
     try {
       const res = await fetch("/api/ai/interview-questions", {
         method: "POST",
@@ -86,7 +110,7 @@ export function GuidedInterviewPanel({
         }),
       });
       const json = (await res.json()) as {
-        questions?: AiFollowUpQuestion[];
+        questions?: AdaptiveInterviewQuestion[];
         error?: string;
       };
       if (!res.ok || !json.questions) {
@@ -94,6 +118,8 @@ export function GuidedInterviewPanel({
         return;
       }
       setAiQuestions(json.questions);
+      setAiStates({});
+      setAiCustomDrafts({});
     } catch {
       setAiError("Network error while requesting adaptive AI follow-up questions.");
     } finally {
@@ -101,20 +127,66 @@ export function GuidedInterviewPanel({
     }
   }
 
-  function applyAiChip(q: AiFollowUpQuestion, chip: string) {
-    if (q.targetField === "constraints") {
-      toggleStringItem("confirmedConstraints", chip);
-    } else if (q.targetField === "deliverable") {
-      updateField("deliverableFormat", chip);
-    } else if (q.targetField === "users") {
-      updateField("targetUsers", chip);
-    } else if (q.targetField === "existing") {
-      updateField(
-        "existingShortcomings",
-        answers.existingShortcomings ? `${answers.existingShortcomings}\n${chip}` : chip,
-      );
-    } else {
-      toggleStringItem("confirmedCapabilities", chip);
+  function getQuestionState(questionId: string): AiQuestionAnswerState {
+    return aiStates[questionId] ?? createEmptyAiQuestionState();
+  }
+
+  function handleApplyAiValue(
+    q: AdaptiveInterviewQuestion,
+    value: string,
+    conflictResolution?: ConflictResolution,
+  ) {
+    const trimmed = value.trim();
+    if (trimmed.length < 2) return;
+    const currentState = getQuestionState(q.id);
+    const result = applyAiQuestionValue({
+      answers,
+      question: q,
+      state: currentState,
+      value: trimmed,
+      conflictResolution,
+    });
+    if (result.status === "conflict") {
+      setPendingConflict({
+        questionId: q.id,
+        existingValue: result.existingValue,
+        incomingValue: result.incomingValue,
+        destinationLabel: result.destinationLabel,
+      });
+      return;
+    }
+    setPendingConflict(null);
+    setAiStates((prev) => ({ ...prev, [q.id]: result.nextState }));
+    onChange({
+      ...result.nextAnswers,
+      skippedSteps: result.nextAnswers.skippedSteps.filter((s) => s !== currentStep.id),
+    });
+  }
+
+  function handleClearAiAnswer(q: AdaptiveInterviewQuestion) {
+    const currentState = getQuestionState(q.id);
+    const result = clearAiQuestionAnswer({ answers, question: q, state: currentState });
+    setPendingConflict(null);
+    setAiStates((prev) => ({ ...prev, [q.id]: result.nextState }));
+    onChange(result.nextAnswers);
+  }
+
+  function handleToggleSkipAiQuestion(q: AdaptiveInterviewQuestion) {
+    const currentState = getQuestionState(q.id);
+    const result = toggleSkipAiQuestion({ answers, question: q, state: currentState });
+    setPendingConflict(null);
+    setAiStates((prev) => ({ ...prev, [q.id]: result.nextState }));
+    onChange(result.nextAnswers);
+  }
+
+  function handleEditAiAnswer(q: AdaptiveInterviewQuestion) {
+    const currentState = getQuestionState(q.id);
+    const existing = currentState.selectedValues.join(", ");
+    setAiCustomDrafts((prev) => ({ ...prev, [q.id]: existing }));
+    const input = document.getElementById(`ai-custom-${q.id}`);
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      input.select();
     }
   }
 
@@ -143,6 +215,17 @@ export function GuidedInterviewPanel({
     updateField(key, next);
   }
 
+  function toggleReviewedTag(tag: string) {
+    const normalized = tag.trim().toLowerCase();
+    if (!normalized) return;
+    const active = answers.selectedTags ?? synthesis.suggestedTags;
+    const exists = active.some((t) => t.toLowerCase() === normalized);
+    const next = exists
+      ? active.filter((t) => t.toLowerCase() !== normalized)
+      : [...active, normalized].slice(0, 5);
+    updateField("selectedTags", next);
+  }
+
   function handleSkipStep() {
     const skipped: InterviewStepId[] = answers.skippedSteps.includes(currentStep.id)
       ? answers.skippedSteps
@@ -158,7 +241,11 @@ export function GuidedInterviewPanel({
       case "idea":
         return answers.idea.trim().length > 0;
       case "users":
-        return answers.targetUsers.trim().length > 0 || answers.problemContext.trim().length > 0;
+        return (
+          answers.platformContext.trim().length > 0 ||
+          answers.targetUsers.trim().length > 0 ||
+          answers.problemContext.trim().length > 0
+        );
       case "existing":
         return (
           answers.existingToolsRaw.trim().length > 0 ||
@@ -172,10 +259,13 @@ export function GuidedInterviewPanel({
         return (
           answers.deliverableFormat.trim().length > 0 ||
           answers.pricingPreference.trim().length > 0 ||
+          answers.manualVerificationScenario.trim().length > 0 ||
           answers.customNiceToHaves.length > 0
         );
     }
   }
+
+  const activeTags = answers.selectedTags ?? synthesis.suggestedTags;
 
   return (
     <section
@@ -248,7 +338,7 @@ export function GuidedInterviewPanel({
         </div>
 
         {currentStep.id === "idea" && (
-          <div className="space-y-2">
+          <div className="space-y-3">
             <label htmlFor="gi-idea" className="sr-only">
               Plain-language idea description
             </label>
@@ -257,7 +347,7 @@ export function GuidedInterviewPanel({
               rows={4}
               value={answers.idea}
               onChange={(e) => updateField("idea", e.target.value)}
-              placeholder="e.g., An iPad vector illustration app with smooth Apple Pencil support, Affinity file import, and no AI or subscription..."
+              placeholder="e.g., A quiet offline writing workspace to organize long chapters, research notes, and outlines without AI features..."
               className="w-full rounded-xl border border-slate-700 bg-[#07090e] px-3.5 py-2.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
             />
             <p className="text-[11px] text-slate-500">
@@ -265,12 +355,13 @@ export function GuidedInterviewPanel({
               change this above at any time).
             </p>
             {aiInterviewEnabled && (
-              <div className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-400/5 p-3">
+              <div className="space-y-3 rounded-xl border border-sky-400/25 bg-sky-400/5 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-300">
+                  <span className="text-[11px] leading-relaxed text-slate-300">
                     Optional: ask{" "}
-                    <strong>{aiSpecProcessor ?? "AI"}</strong> for 3–4 idea-specific follow-up questions (1
-                    batched call, uses Pro spec allowance). This shares your idea, category, tools and confirmed criteria. Keep sensitive details out.
+                    <strong>{aiSpecProcessor ?? "AI"}</strong> for 3–4 requester-focused follow-up questions
+                    (1 batched call, uses Pro spec allowance). Shares your idea, category, tools, and confirmed
+                    criteria. Keep sensitive details out.
                   </span>
                   <button
                     type="button"
@@ -286,27 +377,197 @@ export function GuidedInterviewPanel({
                         : "Tailored AI Follow-Ups (Pro)"}
                   </button>
                 </div>
-                {aiError && <p className="text-[11px] text-rose-300">{aiError}</p>}
+                {aiError && (
+                  <p role="alert" className="text-[11px] text-rose-300">
+                    {aiError}
+                  </p>
+                )}
                 {aiQuestions.length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    {aiQuestions.map((q) => (
-                      <div key={q.id} className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0d111a] p-2.5 text-xs">
-                        <div className="font-semibold text-slate-100">{q.question}</div>
-                        <p className="text-[11px] text-slate-400">{q.rationale}</p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {q.suggestedChips.map((chip) => (
+                  <div className="space-y-3 pt-1">
+                    {aiQuestions.map((q) => {
+                      const qState = getQuestionState(q.id);
+                      const customText = aiCustomDrafts[q.id] ?? "";
+                      const destinationLabel = AI_TARGET_FIELD_LABELS[q.targetField];
+                      const hasConflict = pendingConflict?.questionId === q.id;
+                      return (
+                        <div
+                          key={q.id}
+                          className="space-y-2.5 rounded-xl border border-slate-800 bg-[#0d111a] p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="font-semibold text-slate-100">{q.question}</div>
+                              <p className="text-[11px] text-slate-400">{q.rationale}</p>
+                            </div>
+                            <span className="shrink-0 rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                              {destinationLabel} · {q.selectionMode === "single" ? "Single choice" : "Multi-select"}
+                            </span>
+                          </div>
+
+                          <div
+                            role="group"
+                            aria-label={`Options for ${q.question}`}
+                            className="flex flex-wrap gap-1.5"
+                          >
+                            {q.suggestedChips.map((chip) => {
+                              const selected = isAiChipSelected(answers, q, qState, chip);
+                              return (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  aria-pressed={selected}
+                                  onClick={() => handleApplyAiValue(q, chip)}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                                    selected
+                                      ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-emerald-200"
+                                      : "border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/50 hover:text-sky-200"
+                                  }`}
+                                >
+                                  {selected ? (
+                                    <Check size={12} className="shrink-0" aria-hidden="true" />
+                                  ) : (
+                                    <Plus size={12} className="shrink-0 text-slate-400" aria-hidden="true" />
+                                  )}
+                                  <span>{chip}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              id={`ai-custom-${q.id}`}
+                              aria-label={`Custom answer for ${q.question}`}
+                              value={customText}
+                              onChange={(e) =>
+                                setAiCustomDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  if (customText.trim().length >= 2) {
+                                    handleApplyAiValue(q, customText);
+                                    setAiCustomDrafts((prev) => ({ ...prev, [q.id]: "" }));
+                                  }
+                                }
+                              }}
+                              placeholder={`Write your own ${destinationLabel.toLowerCase()} answer...`}
+                              className="min-w-[180px] flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                            />
                             <button
-                              key={chip}
                               type="button"
-                              onClick={() => applyAiChip(q, chip)}
-                              className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] text-sky-200 hover:border-sky-400/50"
+                              disabled={customText.trim().length < 2}
+                              onClick={() => {
+                                handleApplyAiValue(q, customText);
+                                setAiCustomDrafts((prev) => ({ ...prev, [q.id]: "" }));
+                              }}
+                              className="rounded-lg border border-sky-400/40 bg-sky-400/15 px-2.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-400/25 disabled:opacity-40"
                             >
-                              + {chip}
+                              Apply
                             </button>
-                          ))}
+                            <button
+                              type="button"
+                              aria-pressed={qState.skipped}
+                              onClick={() => handleToggleSkipAiQuestion(q)}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                                qState.skipped
+                                  ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
+                                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600"
+                              }`}
+                            >
+                              <SkipForward size={11} aria-hidden="true" />
+                              {qState.skipped ? "Skipped / Unsure" : "Skip / Unsure"}
+                            </button>
+                          </div>
+
+                          {hasConflict && pendingConflict && (
+                            <div
+                              role="alert"
+                              className="space-y-2 rounded-lg border border-amber-400/45 bg-amber-400/10 p-2.5 text-xs text-amber-200"
+                            >
+                              <p>
+                                <strong>{pendingConflict.destinationLabel}</strong> already contains:{" "}
+                                <em>&ldquo;{pendingConflict.existingValue}&rdquo;</em>. Replace with{" "}
+                                <em>&ldquo;{pendingConflict.incomingValue}&rdquo;</em>?
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleApplyAiValue(q, pendingConflict.incomingValue, "replace")
+                                  }
+                                  className="rounded-md bg-sky-400 px-2.5 py-1 text-xs font-bold text-slate-950"
+                                >
+                                  Replace
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleApplyAiValue(q, pendingConflict.incomingValue, "append")
+                                  }
+                                  className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-200"
+                                >
+                                  Append
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingConflict(null)}
+                                  className="rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-300"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          <div
+                            aria-live="polite"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#07090e] px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="space-y-0.5">
+                              <div>
+                                <span className="font-semibold text-slate-400">Current answer: </span>
+                                {qState.skipped ? (
+                                  <span className="font-medium text-amber-200">Skipped / Unsure</span>
+                                ) : qState.selectedValues.length > 0 ? (
+                                  <span className="font-medium text-emerald-200">
+                                    {qState.selectedValues.join(" · ")}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">Not answered yet</span>
+                                )}
+                              </div>
+                              {qState.lastEffect && (
+                                <div className="text-sky-300">Spec update: {qState.lastEffect}</div>
+                              )}
+                            </div>
+
+                            {(qState.selectedValues.length > 0 || qState.skipped) && (
+                              <div className="flex items-center gap-1.5">
+                                {qState.selectedValues.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditAiAnswer(q)}
+                                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:border-sky-400/50"
+                                  >
+                                    <Pencil size={10} aria-hidden="true" />
+                                    Edit
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearAiAnswer(q)}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-rose-300 hover:border-rose-400/50"
+                                >
+                                  <Trash2 size={10} aria-hidden="true" />
+                                  Clear
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -316,6 +577,19 @@ export function GuidedInterviewPanel({
 
         {currentStep.id === "users" && (
           <div className="space-y-3">
+            <div className="space-y-1">
+              <label htmlFor="gi-platform" className="block text-xs font-semibold text-slate-200">
+                Where will you use this, and what device or input matters?
+              </label>
+              <input
+                id="gi-platform"
+                value={answers.platformContext}
+                onChange={(e) => updateField("platformContext", e.target.value)}
+                placeholder="e.g., iPad with Apple Pencil, macOS desktop with keyboard, or mobile web browser"
+                className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+
             <div className="space-y-1.5">
               <label htmlFor="gi-users" className="block text-xs font-semibold text-slate-200">
                 Intended users
@@ -328,16 +602,26 @@ export function GuidedInterviewPanel({
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
               <div className="flex flex-wrap gap-1.5">
-                {profile.suggestedUsers.map((suggestion) => (
-                  <button
-                    key={suggestion}
-                    type="button"
-                    onClick={() => updateField("targetUsers", suggestion)}
-                    className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:border-sky-400/50 hover:text-sky-200"
-                  >
-                    + {suggestion}
-                  </button>
-                ))}
+                {profile.suggestedUsers.map((suggestion) => {
+                  const selected =
+                    answers.targetUsers.trim().toLowerCase() === suggestion.toLowerCase();
+                  return (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => updateField("targetUsers", selected ? "" : suggestion)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition ${
+                        selected
+                          ? "border-emerald-400/50 bg-emerald-400/15 font-semibold text-emerald-200"
+                          : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400/50 hover:text-sky-200"
+                      }`}
+                    >
+                      {selected ? <Check size={10} aria-hidden="true" /> : <Plus size={10} aria-hidden="true" />}
+                      <span>{suggestion}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -367,24 +651,25 @@ export function GuidedInterviewPanel({
                 id="gi-existing-tools"
                 value={answers.existingToolsRaw}
                 onChange={(e) => updateField("existingToolsRaw", e.target.value)}
-                placeholder="e.g., Graphic, Amadine, Affinity Designer V2"
+                placeholder="e.g., Scrivener, Obsidian, Apple Notes"
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
               <p className="text-[11px] text-slate-500">
-                Any tools listed here are automatically available to compare in the Existing Solutions Matrix below.
+                Any tools listed here are seeded as references in the Existing Solutions Matrix below, and web
+                discovery prioritizes finding genuinely new leads outside this list.
               </p>
             </div>
 
             <div className="space-y-1">
               <label htmlFor="gi-shortcomings" className="block text-xs font-semibold text-slate-200">
-                Why didn&apos;t they solve the problem?
+                What changed, where did they fall short, or what old projects do you need to keep editing?
               </label>
               <textarea
                 id="gi-shortcomings"
                 rows={3}
                 value={answers.existingShortcomings}
                 onChange={(e) => updateField("existingShortcomings", e.target.value)}
-                placeholder="e.g., Missing native file import, bloated UX, forced subscription, or requires cloud login..."
+                placeholder="e.g., Need to reopen legacy files with editable structure, avoid subscription lock-in, or simplify a cluttered workspace..."
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
             </div>
@@ -428,6 +713,43 @@ export function GuidedInterviewPanel({
                 })}
               </div>
             </div>
+
+            {synthesis.conditionalPrompts
+              .filter((p) => p.suggestions.some((s) => s.target === "capabilities"))
+              .map((cp) => (
+                <div
+                  key={cp.id}
+                  className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-400/5 p-3 text-xs"
+                >
+                  <div className="font-semibold text-sky-200">{cp.title}</div>
+                  <p className="text-[11px] text-slate-400">{cp.prompt}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {cp.suggestions
+                      .filter((s) => s.target === "capabilities")
+                      .map((s) => {
+                        const selected = answers.confirmedCapabilities.some(
+                          (c) => c.toLowerCase() === s.label.toLowerCase(),
+                        );
+                        return (
+                          <button
+                            key={s.label}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => toggleStringItem("confirmedCapabilities", s.label)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-left text-[11px] ${
+                              selected
+                                ? "border-emerald-400/50 bg-emerald-400/15 font-semibold text-emerald-200"
+                                : "border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/50"
+                            }`}
+                          >
+                            {selected ? <Check size={11} aria-hidden="true" /> : <Plus size={11} aria-hidden="true" />}
+                            <span>{s.label}</span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              ))}
 
             <div className="flex gap-2">
               <input
@@ -523,6 +845,43 @@ export function GuidedInterviewPanel({
               </div>
             </div>
 
+            {synthesis.conditionalPrompts
+              .filter((p) => p.suggestions.some((s) => s.target === "constraints"))
+              .map((cp) => (
+                <div
+                  key={cp.id}
+                  className="space-y-2 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-xs"
+                >
+                  <div className="font-semibold text-amber-200">{cp.title}</div>
+                  <p className="text-[11px] text-slate-400">{cp.prompt}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {cp.suggestions
+                      .filter((s) => s.target === "constraints")
+                      .map((s) => {
+                        const selected = answers.confirmedConstraints.some(
+                          (c) => c.toLowerCase() === s.label.toLowerCase(),
+                        );
+                        return (
+                          <button
+                            key={s.label}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => toggleStringItem("confirmedConstraints", s.label)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-left text-[11px] ${
+                              selected
+                                ? "border-amber-400/50 bg-amber-400/15 font-semibold text-amber-200"
+                                : "border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-400/50"
+                            }`}
+                          >
+                            {selected ? <Check size={11} aria-hidden="true" /> : <Plus size={11} aria-hidden="true" />}
+                            <span>{s.label}</span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              ))}
+
             <div className="flex gap-2">
               <input
                 aria-label="Add custom constraint or dealbreaker"
@@ -537,7 +896,7 @@ export function GuidedInterviewPanel({
                     }
                   }
                 }}
-                placeholder="Add a custom dealbreaker (e.g., Native Affinity file import)..."
+                placeholder="Add a custom dealbreaker (e.g., Must open legacy files without cloud sync)..."
                 className="flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
               <button
@@ -583,7 +942,7 @@ export function GuidedInterviewPanel({
         )}
 
         {currentStep.id === "deliverable" && (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="space-y-1.5">
               <label htmlFor="gi-deliverable" className="block text-xs font-semibold text-slate-200">
                 Expected deliverable
@@ -592,45 +951,181 @@ export function GuidedInterviewPanel({
                 id="gi-deliverable"
                 value={answers.deliverableFormat}
                 onChange={(e) => updateField("deliverableFormat", e.target.value)}
-                placeholder="e.g., Working web app with live demo link, or open-source CLI with tests"
+                placeholder="e.g., Working web app with live demo link, native tablet app, or open-source CLI"
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
               <div className="flex flex-wrap gap-1.5">
-                {profile.suggestedDeliverables.map((deliv) => (
-                  <button
-                    key={deliv}
-                    type="button"
-                    onClick={() => updateField("deliverableFormat", deliv)}
-                    className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:border-sky-400/50 hover:text-sky-200"
-                  >
-                    + {deliv}
-                  </button>
-                ))}
+                {profile.suggestedDeliverables.map((deliv) => {
+                  const selected =
+                    answers.deliverableFormat.trim().toLowerCase() === deliv.toLowerCase();
+                  return (
+                    <button
+                      key={deliv}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => updateField("deliverableFormat", selected ? "" : deliv)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition ${
+                        selected
+                          ? "border-emerald-400/50 bg-emerald-400/15 font-semibold text-emerald-200"
+                          : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400/50 hover:text-sky-200"
+                      }`}
+                    >
+                      {selected ? <Check size={10} aria-hidden="true" /> : <Plus size={10} aria-hidden="true" />}
+                      <span>{deliv}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="gi-pricing" className="block text-xs font-semibold text-slate-200">
-                Budget / pricing preference (optional)
+                Budget / willing-to-pay preference (optional — recorded once, separate from deliverable)
               </label>
-              <input
-                id="gi-pricing"
-                value={answers.pricingPreference}
-                onChange={(e) => updateField("pricingPreference", e.target.value)}
-                placeholder="e.g., One-time purchase under $30 or free open-source"
+              <div className="grid gap-2 sm:grid-cols-3">
+                <input
+                  id="gi-pricing"
+                  value={answers.pricingPreference}
+                  onChange={(e) => updateField("pricingPreference", e.target.value)}
+                  placeholder="e.g., One-time under $30 or ~$30/year"
+                  className="rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-xs text-slate-100 focus:border-sky-400 focus:outline-none sm:col-span-2"
+                />
+                <select
+                  aria-label="Whether budget is a target or a hard ceiling"
+                  value={answers.pricingMode}
+                  onChange={(e) => updateField("pricingMode", e.target.value as PricingConstraintMode)}
+                  className="rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="">Preference type…</option>
+                  <option value="target">Target (flexible)</option>
+                  <option value="ceiling">Hard ceiling</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {PRICING_CHIPS.map((chip) => {
+                  const selected =
+                    answers.pricingPreference.trim().toLowerCase() === chip.toLowerCase();
+                  return (
+                    <button
+                      key={chip}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => updateField("pricingPreference", selected ? "" : chip)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                        selected
+                          ? "border-emerald-400/50 bg-emerald-400/15 font-semibold text-emerald-200"
+                          : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400/50"
+                      }`}
+                    >
+                      {selected && <Check size={10} aria-hidden="true" />}
+                      <span>{chip}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="gi-manual-verify" className="block text-xs font-semibold text-slate-200">
+                How would you test a replacement on one real task? (optional, non-technical friendly)
+              </label>
+              <textarea
+                id="gi-manual-verify"
+                rows={2}
+                value={answers.manualVerificationScenario}
+                onChange={(e) => updateField("manualVerificationScenario", e.target.value)}
+                placeholder="e.g., Open a copy of an old project file, edit content, save, and reopen cleanly without losing structure."
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
-              <div className="flex flex-wrap gap-1.5">
-                {PRICING_CHIPS.map((chip) => (
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0d111a] p-3">
+              <div className="space-y-1">
+                <label htmlFor="gi-title-review" className="block text-xs font-semibold text-slate-200">
+                  Review specification title
+                </label>
+                <input
+                  id="gi-title-review"
+                  value={answers.customTitle || synthesis.draft.title}
+                  onChange={(e) => updateField("customTitle", e.target.value)}
+                  placeholder="Clear, capability-focused title"
+                  className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-1.5 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+                {suggestedTitle &&
+                  suggestedTitle.toLowerCase() !== (answers.customTitle || synthesis.draft.title).toLowerCase() && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-400">
+                      <span>
+                        Suggested capability-focused title:{" "}
+                        <strong className="text-slate-200">{suggestedTitle}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateField("customTitle", suggestedTitle)}
+                        className="rounded border border-sky-400/40 bg-sky-400/10 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-400/20"
+                      >
+                        Use suggestion
+                      </button>
+                    </div>
+                  )}
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                  <span className="font-semibold text-slate-200">
+                    Review topic tags (discovery only — never treated as hard exclusions)
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Array.from(new Set([...synthesis.suggestedTags, ...activeTags])).map((tag) => {
+                    const selected = activeTags.some((t) => t.toLowerCase() === tag.toLowerCase());
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggleReviewedTag(tag)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                          selected
+                            ? "border-sky-400/50 bg-sky-400/15 font-semibold text-sky-200"
+                            : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {selected ? <Check size={10} aria-hidden="true" /> : <Plus size={10} aria-hidden="true" />}
+                        <span>#{tag}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    aria-label="Add custom topic tag"
+                    value={customTagInput}
+                    onChange={(e) => setCustomTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (customTagInput.trim().length >= 2) {
+                          toggleReviewedTag(customTagInput.trim().replace(/^#/, ""));
+                          setCustomTagInput("");
+                        }
+                      }
+                    }}
+                    placeholder="Add custom tag..."
+                    className="flex-1 rounded-lg border border-slate-700 bg-[#07090e] px-2.5 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                  />
                   <button
-                    key={chip}
                     type="button"
-                    onClick={() => updateField("pricingPreference", chip)}
-                    className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] text-slate-300 hover:border-sky-400/50"
+                    onClick={() => {
+                      if (customTagInput.trim().length >= 2) {
+                        toggleReviewedTag(customTagInput.trim().replace(/^#/, ""));
+                        setCustomTagInput("");
+                      }
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-sky-400/50"
                   >
-                    {chip}
+                    Add Tag
                   </button>
-                ))}
+                </div>
               </div>
             </div>
 
@@ -692,7 +1187,7 @@ export function GuidedInterviewPanel({
 
             <div className="space-y-1">
               <label htmlFor="gi-checks" className="block text-xs font-semibold text-slate-200">
-                Optional acceptance check commands (one per line)
+                Optional developer acceptance check commands (one per line — no penalty if omitted)
               </label>
               <textarea
                 id="gi-checks"

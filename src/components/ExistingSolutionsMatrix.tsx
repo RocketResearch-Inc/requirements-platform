@@ -693,6 +693,12 @@ export function ExistingSolutionsMatrix({
                       Must-Have {topScore.unmetMustKeys.join(", ")}. Good signal that this spec is worth
                       publishing!
                     </>
+                  ) : topScore.outcome === "NEEDS_VERIFICATION" ? (
+                    <>
+                      <strong>Unassessed ({topScore.candidate.name}):</strong> None of your {topScore.mustTotal}{" "}
+                      Must-Haves have been verified for this candidate yet. Click cells below to record hands-on
+                      findings—missing facts are never counted as failures.
+                    </>
                   ) : (
                     <>
                       <strong>Partial match ({topScore.candidate.name}):</strong> {topScore.mustMet}/
@@ -754,7 +760,9 @@ export function ExistingSolutionsMatrix({
                             </div>
                           )}
                           <div className="font-mono text-[10px] text-sky-300">
-                            {entry.mustMet}/{entry.mustTotal} MUST · {entry.matchPercent}%
+                            {entry.isUnassessed
+                              ? "Unassessed"
+                              : `${entry.mustMet}/${entry.mustTotal} MUST · ${entry.matchPercent}%`}
                           </div>
                         </div>
                         <button

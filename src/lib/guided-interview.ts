@@ -100,14 +100,19 @@ export const IDEA_CATEGORY_PROFILES: Record<IdeaCategoryId, IdeaCategoryProfile>
     ],
     suggestedCapabilities: [
       "Smooth low-latency stylus / Apple Pencil input with pressure sensitivity",
-      "Clean vector or layer editing with non-destructive undo/redo",
-      "Import and export open standard formats (SVG, PNG, PDF) without quality loss",
-      "Fast startup and uncluttered workspace focused on core drawing workflows",
+      "Precision vector pen, path, and shape editing tools",
+      "Non-destructive layer management with reliable undo/redo",
+      "Open and edit existing project files directly while preserving paths, layers, and text",
+      "Export editable vector formats (SVG, PDF)",
+      "Export high-resolution raster images (PNG)",
+      "Fast startup and responsive canvas on target hardware",
+      "Uncluttered workspace focused on core drawing tools",
     ],
     suggestedConstraints: [
       "Works 100% offline with local file storage",
       "No mandatory subscription (one-time purchase or free/open-source)",
-      "AI-free workspace with no generative AI prompts or telemetry",
+      "No generative AI features (not even optional)",
+      "No telemetry or usage tracking",
       "Zero cloud lock-in—files remain directly accessible on device",
     ],
     suggestedDeliverables: [
@@ -241,9 +246,13 @@ export const IDEA_CATEGORY_PROFILES: Record<IdeaCategoryId, IdeaCategoryProfile>
   },
 };
 
+export type PricingConstraintMode = "" | "target" | "ceiling";
+
 export interface GuidedInterviewAnswers {
   idea: string;
+  customTitle: string;
   categoryOverride: IdeaCategoryId | null;
+  platformContext: string;
   targetUsers: string;
   problemContext: string;
   existingToolsRaw: string;
@@ -253,14 +262,19 @@ export interface GuidedInterviewAnswers {
   customNiceToHaves: string[];
   deliverableFormat: string;
   pricingPreference: string;
+  pricingMode: PricingConstraintMode;
+  manualVerificationScenario: string;
   acceptanceChecks: string;
+  selectedTags: string[] | null;
   skippedSteps: InterviewStepId[];
 }
 
 export function createInitialInterviewAnswers(): GuidedInterviewAnswers {
   return {
     idea: "",
+    customTitle: "",
     categoryOverride: null,
+    platformContext: "",
     targetUsers: "",
     problemContext: "",
     existingToolsRaw: "",
@@ -270,7 +284,10 @@ export function createInitialInterviewAnswers(): GuidedInterviewAnswers {
     customNiceToHaves: [],
     deliverableFormat: "",
     pricingPreference: "",
+    pricingMode: "",
+    manualVerificationScenario: "",
     acceptanceChecks: "",
+    selectedTags: null,
     skippedSteps: [],
   };
 }
@@ -332,12 +349,22 @@ export interface SynthesizedRequirementItem extends RequirementDraftInput {
   isDealbreaker: boolean;
 }
 
+export interface ConditionalFollowUpPrompt {
+  id: string;
+  title: string;
+  prompt: string;
+  suggestions: Array<{ label: string; target: "capabilities" | "constraints" | "verification" }>;
+}
+
 export interface SynthesizedInterviewResult {
   category: IdeaCategoryProfile;
   draft: SpecBuilderDraft;
   items: SynthesizedRequirementItem[];
   suggestedAdditions: SynthesizedRequirementItem[];
   seededToolNames: string[];
+  suggestedTitle: string;
+  suggestedTags: string[];
+  conditionalPrompts: ConditionalFollowUpPrompt[];
 }
 
 function buildTitleFromIdea(idea: string): string {
@@ -351,6 +378,103 @@ function buildTitleFromIdea(idea: string): string {
 }
 
 /**
+ * Generates a clean, capability-focused title suggestion when the opening idea
+ * names an incumbent product ("alternative to X" / "replacement for X"),
+ * without silently replacing what the user typed.
+ */
+export function buildSuggestedRevisedTitle(answers: GuidedInterviewAnswers): string {
+  const base = buildTitleFromIdea(answers.idea);
+  if (!base) return "";
+  const stripped = base
+    .replace(/\b(?:alternative|replacement|substitute)\s+(?:to|for)\s+[^,;()]+/i, "")
+    .replace(/\binstead\s+of\s+[^,;()]+/i, "")
+    .replace(/\s+/g, " ")
+    .replace(/[\s,;:–—-]+$/, "")
+    .trim();
+  const platform = answers.platformContext.trim();
+  const hasPlatformInBase =
+    platform.length >= 2 &&
+    stripped.toLowerCase().includes(platform.split(/[\s,/]+/)[0]?.toLowerCase() ?? "");
+  const core = stripped.length >= 10 ? stripped : base;
+  const candidate =
+    platform && !hasPlatformInBase && core.length + platform.length + 5 <= 96
+      ? `${core} for ${platform}`
+      : core;
+  return candidate.length > 96 ? `${candidate.slice(0, 93).trimEnd()}...` : candidate;
+}
+
+function detectConditionalFollowUps(answers: GuidedInterviewAnswers): ConditionalFollowUpPrompt[] {
+  const combined = [
+    answers.idea,
+    answers.problemContext,
+    answers.existingToolsRaw,
+    answers.existingShortcomings,
+    ...answers.confirmedCapabilities,
+    ...answers.confirmedConstraints,
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const prompts: ConditionalFollowUpPrompt[] = [];
+
+  if (/\b(import|export|file|format|legacy|migrate|open|compatib|affinity|illustrator|psd|docx|markdown|obsidian|scrivener)\b/.test(combined)) {
+    prompts.push({
+      id: "file-compat",
+      title: "File compatibility detail",
+      prompt:
+        "When existing files matter, distinguish opening originals directly vs. converting through another app, retaining editability, and saving back.",
+      suggestions: [
+        {
+          label: "Open existing project files directly with editable structure preserved",
+          target: "capabilities",
+        },
+        {
+          label: "Save and reopen edited files without flattening or losing editable elements",
+          target: "capabilities",
+        },
+        {
+          label: "Hands-on test: open a copy of an old project file, edit content, save, and reopen cleanly",
+          target: "verification",
+        },
+      ],
+    });
+  }
+
+  if (/\b(no ai|ai[- ]free|without ai|generative ai|telemetry|privacy|tracking)\b/.test(combined)) {
+    prompts.push({
+      id: "ai-vs-telemetry",
+      title: "AI policy vs. telemetry",
+      prompt:
+        "Keep generative AI exclusions separate from telemetry/analytics policies, and clarify whether optional AI is acceptable or strictly excluded.",
+      suggestions: [
+        {
+          label: "No generative AI features (not even optional or toggleable)",
+          target: "constraints",
+        },
+        {
+          label: "No telemetry, usage tracking, or mandatory account sign-in",
+          target: "constraints",
+        },
+      ],
+    });
+  }
+
+  return prompts;
+}
+
+function formatPricingLine(pricingPreference: string, pricingMode: PricingConstraintMode): string {
+  const clean = pricingPreference.trim().replace(/\.+$/, "");
+  if (!clean) return "";
+  if (pricingMode === "ceiling") {
+    return `${clean} (hard ceiling — do not exceed)`;
+  }
+  if (pricingMode === "target") {
+    return `${clean} (target — flexible for the right fit)`;
+  }
+  return clean;
+}
+
+/**
  * Pure synthesizer that converts the user's interview answers into a clean
  * SpecBuilderDraft while strictly keeping confirmed requirements separate from
  * unconfirmed suggested additions.
@@ -360,14 +484,18 @@ export function synthesizeInterviewSpec(
 ): SynthesizedInterviewResult {
   const category = resolveInterviewProfile(answers);
   const seededToolNames = parseExistingToolsList(answers.existingToolsRaw);
-  const title = buildTitleFromIdea(answers.idea);
+  const suggestedTitle = buildSuggestedRevisedTitle(answers);
+  const title = answers.customTitle.trim() || buildTitleFromIdea(answers.idea);
 
   const descParts: string[] = [];
   if (answers.idea.trim()) {
     descParts.push(answers.idea.trim());
   }
-  if (answers.targetUsers.trim() || answers.problemContext.trim()) {
-    const lines = ["## Target Users & Problem"];
+  if (answers.platformContext.trim() || answers.targetUsers.trim() || answers.problemContext.trim()) {
+    const lines = ["## Target Users, Platform & Problem"];
+    if (answers.platformContext.trim()) {
+      lines.push(`- **Platform / device & input:** ${answers.platformContext.trim()}`);
+    }
     if (answers.targetUsers.trim()) lines.push(`- **Intended users:** ${answers.targetUsers.trim()}`);
     if (answers.problemContext.trim()) lines.push(answers.problemContext.trim());
     descParts.push(lines.join("\n"));
@@ -382,8 +510,14 @@ export function synthesizeInterviewSpec(
     }
     descParts.push(lines.join("\n"));
   }
-  if (answers.pricingPreference.trim()) {
-    descParts.push(`## Budget & Pricing Preference\n${answers.pricingPreference.trim()}`);
+  const pricingLine = formatPricingLine(answers.pricingPreference, answers.pricingMode);
+  if (pricingLine) {
+    descParts.push(`## Budget & Pricing Preference\n- ${pricingLine}`);
+  }
+  if (answers.manualVerificationScenario.trim()) {
+    descParts.push(
+      `## Hands-On Verification Scenario\n${answers.manualVerificationScenario.trim()}`,
+    );
   }
 
   const confirmedItems: SynthesizedRequirementItem[] = [];
@@ -439,22 +573,21 @@ export function synthesizeInterviewSpec(
     }
   }
 
-  const deliverableParts: string[] = [];
-  if (answers.deliverableFormat.trim()) {
-    deliverableParts.push(answers.deliverableFormat.trim());
-  }
-  if (answers.pricingPreference.trim()) {
-    deliverableParts.push(`Pricing / license preference: ${answers.pricingPreference.trim()}.`);
-  }
+  // Keep deliverable clean without repeating pricing text or adding stray trailing periods.
+  const deliverable = answers.deliverableFormat.trim();
 
-  const tags = Array.from(new Set(category.defaultTags)).slice(0, 5);
+  const suggestedTags = Array.from(new Set(category.defaultTags)).slice(0, 5);
+  const activeTags =
+    answers.selectedTags !== null
+      ? Array.from(new Set(answers.selectedTags.map((t) => t.trim()).filter(Boolean))).slice(0, 5)
+      : suggestedTags;
 
   const draft: SpecBuilderDraft = {
     title,
     description: descParts.join("\n\n"),
-    deliverable: deliverableParts.join(" "),
+    deliverable,
     acceptanceChecks: answers.acceptanceChecks.trim(),
-    tagsText: tags.join(", "),
+    tagsText: activeTags.join(", "),
     requirements: confirmedItems.map((item) => ({
       title: item.title,
       priority: item.priority,
@@ -467,5 +600,8 @@ export function synthesizeInterviewSpec(
     items: confirmedItems,
     suggestedAdditions,
     seededToolNames,
+    suggestedTitle,
+    suggestedTags,
+    conditionalPrompts: detectConditionalFollowUps(answers),
   };
 }

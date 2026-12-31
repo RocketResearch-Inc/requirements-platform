@@ -24,6 +24,7 @@ export interface SpecCompletenessCheck {
   passed: boolean;
   hint: string;
   weight: number;
+  optional?: boolean;
 }
 
 export interface SpecCompletenessReport {
@@ -150,6 +151,7 @@ export function evaluateSpecCompleteness(draft: SpecBuilderDraft): SpecCompleten
   const hasChecks = draft.acceptanceChecks
     .split(/\r?\n/)
     .some((line) => line.trim().length > 0);
+  const hasManualScenario = /##\s*Hands-On Verification Scenario/i.test(draft.description);
 
   const checks: SpecCompletenessCheck[] = [
     {
@@ -170,7 +172,7 @@ export function evaluateSpecCompleteness(draft: SpecBuilderDraft): SpecCompleten
       id: "deliverable",
       label: "Concrete expected deliverable",
       passed: deliverableLen >= 30,
-      hint: "Specify what 'done' looks like (CLI, hosted web app, browser extension, library, etc.).",
+      hint: "Specify what 'done' looks like (CLI, hosted web app, tablet app, browser extension, etc.).",
       weight: 20,
     },
     {
@@ -178,21 +180,22 @@ export function evaluateSpecCompleteness(draft: SpecBuilderDraft): SpecCompleten
       label: "At least 3 Must-Have criteria",
       passed: mustCount >= 3,
       hint: "Break the core behavior into 3+ verifiable Must-Have items so solutions can be compared.",
-      weight: 25,
+      weight: 30,
     },
     {
       id: "tags",
       label: "Topic tags for discoverability",
       passed: tags.length >= 2,
-      hint: "Add 2–5 tags (e.g., cli, ai-agents, productivity) so builders can find your spec.",
+      hint: "Add 2–5 tags (e.g., cli, creative-tools, productivity) so builders can find your spec.",
       weight: 10,
     },
     {
-      id: "acceptance-checks",
-      label: "Optional acceptance check commands",
-      passed: hasChecks,
-      hint: "Optional: add test/verify commands (one per line) for builders and CI harnesses.",
-      weight: 5,
+      id: "verification",
+      label: "Optional verification scenario or check commands",
+      passed: hasChecks || hasManualScenario,
+      hint: "Optional (no score deduction): add a hands-on test scenario or CI commands.",
+      weight: 0,
+      optional: true,
     },
   ];
 

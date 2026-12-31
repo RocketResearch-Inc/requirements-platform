@@ -85,7 +85,9 @@ describe("Rules-based Guided Requirements Interview engine", () => {
     }
 
     assert.match(result.draft.description, /Reviewed or tried:\*\* Graphic, Amadine, Affinity V2/);
-    assert.match(result.draft.deliverable, /One-time purchase under \$30/);
+    assert.match(result.draft.description, /## Budget & Pricing Preference\n- One-time purchase under \$30/);
+    assert.doesNotMatch(result.draft.deliverable, /One-time purchase under \$30/);
+    assert.doesNotMatch(result.draft.deliverable, /\.\./);
   });
 
   it("parses and deduplicates existing tools lists safely", () => {

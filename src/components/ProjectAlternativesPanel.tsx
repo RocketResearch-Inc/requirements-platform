@@ -603,8 +603,13 @@ export function ProjectAlternativesPanel({
                 <XCircle size={14} className="shrink-0 text-sky-300" aria-hidden="true" />
               )}
               <span>
-                Top existing candidate: <strong className="text-slate-100">{top.candidate.name}</strong> ({top.mustMet}/{top.mustTotal} Must-Haves met
-                {top.unmetMustKeys.length > 0 ? ` · unmet: ${top.unmetMustKeys.join(", ")}` : ""}). Click any cell to inspect{canContribute ? " or verify" : ""} evidence.
+                Top existing candidate: <strong className="text-slate-100">{top.candidate.name}</strong> (
+                {top.isUnassessed
+                  ? "Unassessed — missing facts are not counted as failures"
+                  : `${top.mustMet}/${top.mustTotal} Must-Haves met${
+                      top.unmetMustKeys.length > 0 ? ` · unmet: ${top.unmetMustKeys.join(", ")}` : ""
+                    }`}
+                ). Click any cell to inspect{canContribute ? " or verify" : ""} evidence.
               </span>
             </div>
           )}
@@ -639,7 +644,9 @@ export function ProjectAlternativesPanel({
                               <div className="text-[10px] font-normal text-slate-400">{entry.candidate.pricing}</div>
                             )}
                             <div className="font-mono text-[10px] text-sky-300">
-                              {entry.mustMet}/{entry.mustTotal} MUST · {entry.matchPercent}%
+                              {entry.isUnassessed
+                                ? "Unassessed"
+                                : `${entry.mustMet}/${entry.mustTotal} MUST · ${entry.matchPercent}%`}
                             </div>
                           </div>
                           {alt && canEditAlternative(alt) && (

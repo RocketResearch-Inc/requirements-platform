@@ -63,7 +63,9 @@ export interface CandidateCoverageScore {
   niceTotal: number;
   niceMet: number;
   verifiedCellCount: number;
+  assessedCellCount: number;
   totalCellCount: number;
+  isUnassessed: boolean;
   matchPercent: number;
   unmetMustKeys: string[];
   unknownMustKeys: string[];
@@ -131,6 +133,7 @@ export function scoreAlternativeCandidate(
   let niceTotal = 0;
   let niceMet = 0;
   let verifiedCellCount = 0;
+  let assessedCellCount = 0;
 
   const unmetMustKeys: string[] = [];
   const unknownMustKeys: string[] = [];
@@ -138,6 +141,9 @@ export function scoreAlternativeCandidate(
 
   for (const req of requirements) {
     const cell = getCandidateCell(candidate, req.key);
+    if (cell.status !== "UNKNOWN") {
+      assessedCellCount += 1;
+    }
     if (cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED") {
       verifiedCellCount += 1;
     }
@@ -193,7 +199,9 @@ export function scoreAlternativeCandidate(
     niceTotal,
     niceMet,
     verifiedCellCount,
+    assessedCellCount,
     totalCellCount: requirements.length,
+    isUnassessed: requirements.length > 0 && assessedCellCount === 0,
     matchPercent,
     unmetMustKeys,
     unknownMustKeys,
@@ -238,15 +246,17 @@ export function buildAlternativesResearchPrompt(input: {
   );
   const seedHint =
     input.existingCandidateNames && input.existingCandidateNames.length > 0
-      ? `\nAlso evaluate these candidate tools the requester mentioned: ${input.existingCandidateNames.join(", ")}.\n`
+      ? `\nThe requester already mentioned or tried these tools (keep them as reference context and prioritize discovering NEW alternatives that meet the hardest constraints): ${input.existingCandidateNames.join(", ")}.\n`
       : "";
 
   return [
     "Research existing software products or open-source projects that may already satisfy the specification below.",
     "Be strictly honest and conservative:",
-    "- Only mark a requirement MET if official documentation or verifiable evidence confirms it.",
-    "- Mark subjective, unverified, or ambiguous requirements (such as UX quality or unstated policies) as UNKNOWN and note what still needs hands-on testing.",
-    "- Include a direct https:// sourceUrl for every claim when available.",
+    "- Filter candidate products by the hardest technical, format, or platform constraints first—not superficial category similarity.",
+    "- Assign exactly ONE status per criterion: MET, PARTIAL, UNMET, or UNKNOWN (never combined).",
+    "- Only mark a requirement MET if official documentation or verifiable evidence confirms it for the target platform and edition.",
+    "- Mark subjective, unverified, or ambiguous requirements (such as UX quality, startup speed, or unstated AI/telemetry policies) as UNKNOWN and note what still needs hands-on testing.",
+    "- Compare pricing/plan fit separately from AI or privacy exclusions, and include a direct https:// sourceUrl for every claim when available.",
     "",
     `Title: ${input.title || "Untitled specification"}`,
     `Problem & Context: ${input.description || "(not provided)"}`,
