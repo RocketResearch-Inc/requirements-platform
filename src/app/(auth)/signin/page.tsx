@@ -94,7 +94,7 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
           <li className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
             <div className="font-semibold text-slate-100">2. Let community signal rank priorities</div>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              Every verified member gets one equal vote on public specs so builders can spot high-demand problems quickly.
+              Members upvote public specs so builders can spot shared needs and real-world demand quickly.
             </p>
           </li>
           <li className="rounded-xl border border-slate-800 bg-[#0d111a] p-3.5">
@@ -110,8 +110,8 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
       <h1 className="text-2xl font-bold text-slate-100">Sign in to {config.appName}</h1>
       <p className="mt-1.5 text-sm text-slate-400">
         {config.requireAuthToBrowse
-          ? `Sign in to browse the ${config.appName} Feed, post public or private requirements, vote equally, and propose solutions.`
-          : "Sign in to post public or private requirements, vote equally, and propose solutions."}
+          ? `Sign in to browse the ${config.appName} Feed, post public or private requirements, vote on shared needs, and propose solutions.`
+          : "Sign in to post public or private requirements, vote on shared needs, and propose solutions."}
       </p>
 
       {config.selfEnrollBeta && !version && (

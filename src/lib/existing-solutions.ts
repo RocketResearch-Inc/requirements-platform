@@ -44,6 +44,8 @@ export interface AlternativeCandidate {
   url: string | null;
   summary: string | null;
   pricing: string | null;
+  rejected?: boolean;
+  rejectionReason?: string | null;
   assessments: AlternativeAssessment[];
 }
 
@@ -225,6 +227,7 @@ export function rankAlternativeCandidates(
     .map((c) => scoreAlternativeCandidate(c, requirements))
     .sort(
       (a, b) =>
+        Number(Boolean(a.candidate.rejected)) - Number(Boolean(b.candidate.rejected)) ||
         outcomePriority[b.outcome] - outcomePriority[a.outcome] ||
         b.mustMet - a.mustMet ||
         a.mustUnmet - b.mustUnmet ||
@@ -232,6 +235,49 @@ export function rankAlternativeCandidates(
         b.niceMet - a.niceMet ||
         a.candidate.name.localeCompare(b.candidate.name),
     );
+}
+
+/**
+ * Extracts a clean one-line budget/pricing summary from a spec description
+ * (if present) so the manual comparison matrix can render a dedicated Budget
+ * comparison row without forcing a flexible target into a hard dealbreaker.
+ */
+export function extractBudgetFromDescription(description: string): string | null {
+  const match = description.match(/##\s+Budget\s*(?:&|and)\s*Pricing Preference\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  if (!match) return null;
+  const cleaned = match[1]
+    .replace(/^[-*]\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 220) : null;
+}
+
+/**
+ * Builds a clean internal catalog search query from user-authored spec fields,
+ * stripping generated Markdown headings/labels and pulling in task/format terms
+ * from requirement titles so generic headings (like "Platform") never pollute results.
+ */
+export function buildInternalCatalogQuery(input: {
+  title: string;
+  description: string;
+  requirements?: readonly RequirementDraftInput[];
+}): string {
+  const strippedDescription = input.description
+    .replace(/^##\s+.*$/gm, " ")
+    .replace(/-\s*\*\*(?:Platform\s*\/\s*device\s*&\s*input|Primary task|Intended users|Reviewed or tried):\*\*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const reqSummary = (input.requirements ?? [])
+    .slice(0, 6)
+    .map((r) => r.title.trim())
+    .filter(Boolean)
+    .join(" ");
+  return [input.title.trim(), reqSummary, strippedDescription.slice(0, 140)]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 400);
 }
 
 export function buildAlternativesResearchPrompt(input: {
@@ -445,8 +491,11 @@ export interface InternalDiscoveryMatch extends InternalDiscoveryProject {
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "that", "this", "from", "into", "your", "want",
-  "need", "have", "make", "tool", "app", "software", "build", "using", "without",
-  "should", "must", "nice", "could", "would", "where", "when", "what", "which",
+  "need", "have", "make", "tool", "tools", "app", "apps", "application", "software",
+  "build", "using", "without", "should", "must", "nice", "could", "would", "where",
+  "when", "what", "which", "platform", "users", "user", "problem", "existing",
+  "options", "option", "alternative", "alternatives", "project", "projects", "system",
+  "target", "work", "working", "support", "features", "feature", "requirements", "spec",
 ]);
 
 export function extractDiscoveryTerms(query: string, tags: readonly string[] = []): string[] {
@@ -460,6 +509,8 @@ export function extractDiscoveryTerms(query: string, tags: readonly string[] = [
 
 /**
  * Pure relevance scorer over public GetReqs projects & accepted solutions.
+ * Requires meaningful overlap (at least 2 matched terms or a strong tag/title
+ * match) before surfacing a candidate or applying the accepted-solution bonus.
  */
 export function matchInternalDiscoveryProjects(
   projects: readonly InternalDiscoveryProject[],
@@ -479,11 +530,13 @@ export function matchInternalDiscoveryProjects(
     const solLower = project.acceptedSolution?.summary.toLowerCase() ?? "";
 
     let score = 0;
+    let strongHits = 0;
     const matchedTerms: string[] = [];
 
     for (const t of tagSet) {
       if (projectTags.includes(t)) {
         score += 5;
+        strongHits += 1;
         matchedTerms.push(`#${t}`);
       }
     }
@@ -491,10 +544,12 @@ export function matchInternalDiscoveryProjects(
       let hit = false;
       if (projectTags.includes(term)) {
         score += 4;
+        strongHits += 1;
         hit = true;
       }
       if (titleLower.includes(term)) {
         score += 3;
+        strongHits += 1;
         hit = true;
       }
       if (descLower.includes(term) || solLower.includes(term)) {
@@ -506,7 +561,10 @@ export function matchInternalDiscoveryProjects(
       }
     }
 
-    if (score > 0) {
+    // Require meaningful relevance (avoid single weak description-word coincidences).
+    const hasMeaningfulOverlap =
+      strongHits >= 1 && (matchedTerms.length >= 2 || score >= 5);
+    if (hasMeaningfulOverlap) {
       // Slight boost for specs that already have a verified accepted solution
       if (project.status === "ACCEPTED" && project.acceptedSolution) {
         score += 2;

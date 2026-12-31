@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import {
   buildAlternativesResearchPrompt,
+  buildInternalCatalogQuery,
   buildMatrixRequirementRefs,
+  extractBudgetFromDescription,
   getCandidateCell,
   mergeResearchCandidates,
   parseAlternativesImportJson,
@@ -195,11 +197,15 @@ export function ExistingSolutionsMatrix({
     setSearchingInternal(true);
     setInternalError(null);
     try {
-      const q = `${draft.title} ${draft.description.slice(0, 180)}`.trim();
+      const q = buildInternalCatalogQuery({
+        title: draft.title,
+        description: draft.description,
+        requirements: draft.requirements,
+      });
       const res = await fetch("/api/projects/discover", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ q: q.slice(0, 400), tags: draft.tagsText.trim().slice(0, 200) }),
+        body: JSON.stringify({ q, tags: draft.tagsText.trim().slice(0, 200) }),
       });
       const json = (await res.json()) as {
         matches?: InternalDiscoveryMatch[];
@@ -276,6 +282,14 @@ export function ExistingSolutionsMatrix({
     }
   }
 
+  function handleToggleRejectCandidate(candidateId: string) {
+    onChangeCandidates(
+      candidates.map((c) =>
+        c.id === candidateId ? { ...c, rejected: !c.rejected } : c,
+      ),
+    );
+  }
+
   function updateCellAssessment(
     candidateId: string,
     requirementKey: string,
@@ -337,6 +351,10 @@ export function ExistingSolutionsMatrix({
       : null;
 
   const topScore = ranked[0] ?? null;
+  const budgetSummary = useMemo(
+    () => extractBudgetFromDescription(draft.description),
+    [draft.description],
+  );
 
   return (
     <section
@@ -673,7 +691,9 @@ export function ExistingSolutionsMatrix({
               }`}
             >
               <div className="flex items-start gap-2">
-                {topScore.outcome === "COMPLETE_MATCH" ? (
+                {topScore.candidate.rejected ? (
+                  <XCircle size={15} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
+                ) : topScore.outcome === "COMPLETE_MATCH" ? (
                   <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-300" aria-hidden="true" />
                 ) : topScore.outcome === "DEALBREAKER_FAILED" ? (
                   <XCircle size={15} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
@@ -681,7 +701,12 @@ export function ExistingSolutionsMatrix({
                   <AlertTriangle size={15} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
                 )}
                 <div>
-                  {topScore.outcome === "COMPLETE_MATCH" ? (
+                  {topScore.candidate.rejected ? (
+                    <>
+                      <strong>All listed candidates rejected:</strong> You ruled out the existing candidates
+                      listed below—strong signal that this specification is worth publishing!
+                    </>
+                  ) : topScore.outcome === "COMPLETE_MATCH" ? (
                     <>
                       <strong>Complete match found:</strong> {topScore.candidate.name} satisfies all{" "}
                       {topScore.mustTotal} Must-Have requirements ({topScore.verifiedCellCount}/
@@ -760,10 +785,23 @@ export function ExistingSolutionsMatrix({
                             </div>
                           )}
                           <div className="font-mono text-[10px] text-sky-300">
-                            {entry.isUnassessed
-                              ? "Unassessed"
-                              : `${entry.mustMet}/${entry.mustTotal} MUST · ${entry.matchPercent}%`}
+                            {entry.candidate.rejected
+                              ? "Rejected by requester"
+                              : entry.isUnassessed
+                                ? "Unassessed"
+                                : `${entry.mustMet}/${entry.mustTotal} MUST · ${entry.matchPercent}%`}
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleRejectCandidate(entry.candidate.id)}
+                            className={`mt-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                              entry.candidate.rejected
+                                ? "border-amber-400/40 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20"
+                                : "border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-400/50 hover:text-rose-200"
+                            }`}
+                          >
+                            {entry.candidate.rejected ? "Restore candidate" : "Reject candidate"}
+                          </button>
                         </div>
                         <button
                           type="button"
@@ -779,6 +817,30 @@ export function ExistingSolutionsMatrix({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
+                {budgetSummary && (
+                  <tr className="bg-[#0d111a]/70">
+                    <td className="p-3 align-top">
+                      <div className="flex items-start gap-2">
+                        <span className="shrink-0 rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                          BUDGET
+                        </span>
+                        <span className="text-slate-200">{budgetSummary}</span>
+                      </div>
+                    </td>
+                    {ranked.map((entry) => (
+                      <td
+                        key={`${entry.candidate.id}-budget`}
+                        className="p-2 text-center align-middle text-[11px] text-slate-300"
+                      >
+                        {entry.candidate.pricing ? (
+                          <span className="font-medium text-slate-200">{entry.candidate.pricing}</span>
+                        ) : (
+                          <span className="text-slate-500">Price unknown</span>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                )}
                 {requirements.map((req) => (
                   <tr key={req.key} className="bg-[#111725]">
                     <td className="p-3 align-top">

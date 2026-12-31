@@ -4,7 +4,9 @@ import { describe, it } from "node:test";
 import { loadAiAssistConfig } from "../src/lib/ai/config.ts";
 import { loadAiDiscoveryConfig } from "../src/lib/ai/discovery-config.ts";
 import {
+  buildDiscoveryUserPrompt,
   createDiscoveryProviderAdapter,
+  extractStructuredSpecContext,
   parseAdaptiveInterviewQuestions,
   type AdaptiveInterviewQuestion,
 } from "../src/lib/ai/discovery-providers.ts";
@@ -13,7 +15,11 @@ import {
   formatGroundedAnswerForCopy,
 } from "../src/lib/ai/grounded-citations.ts";
 import {
+  buildInternalCatalogQuery,
   buildMatrixRequirementRefs,
+  extractBudgetFromDescription,
+  matchInternalDiscoveryProjects,
+  rankAlternativeCandidates,
   scoreAlternativeCandidate,
   type AlternativeCandidate,
 } from "../src/lib/existing-solutions.ts";
@@ -463,5 +469,162 @@ describe("Visual & CSS polish regressions in townsquare.css", () => {
     assert.match(matrix, /Unassessed/);
     assert.match(grounded, /Copy result &amp; sources/);
     assert.match(grounded, /buildGroundedCitationLayout/);
+  });
+
+  it("matches header brand SVG icon with favicon, removes redundant Feed nav link, and uses 3-column feed grid", () => {
+    const layout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
+    const iconSvg = readFileSync(new URL("../src/app/icon.svg", import.meta.url), "utf8");
+    assert.match(iconSvg, /viewBox="0 0 64 64"/);
+    assert.match(layout, /className="brand-mark-svg h-8 w-8 shrink-0 rounded-lg"/);
+    assert.doesNotMatch(layout, /\{site\.mark\}/);
+    assert.doesNotMatch(layout, /\{config\.appName\} Feed/);
+    assert.match(layout, /href="\/spec-builder"/);
+    assert.match(css, /\.brand-lockup > \.brand-mark-svg/);
+    assert.match(css, /:is\(body > header > div, main, body > footer > div\) \{ max-width: 1340px; \}/);
+    assert.match(css, /grid-template-columns: 200px minmax\(0, 1fr\) 280px;/);
+  });
+});
+
+describe("Dogfood retest fixes: prompt preservation, pricing, catalog relevance, and atomic constraints", () => {
+  it("preserves Budget and Hands-On Verification Scenario past offset 931 in outbound discovery prompts", () => {
+    const filler = "Background workflow context explaining daily creative work. ".repeat(18);
+    const description = [
+      "Low-cost offline drawing app",
+      "## Target Users, Platform & Problem",
+      "- **Platform / device & input:** Tablet with stylus",
+      "- **Primary task:** Create original work from scratch; Open and continue editing existing project files",
+      filler,
+      "## Budget & Pricing Preference",
+      "- One-time under $30 or up to $30/year (target — flexible for the right fit)",
+      "## Hands-On Verification Scenario",
+      "Open a synthetic layered test file, edit one curve, hide a child layer, save, and reopen editable.",
+    ].join("\n\n");
+    assert.ok(description.indexOf("## Hands-On Verification Scenario") > 930);
+
+    const ctx = extractStructuredSpecContext(description);
+    assert.match(ctx.platform, /Tablet with stylus/);
+    assert.match(ctx.primaryTask, /Create original work from scratch/);
+    assert.match(ctx.budget, /One-time under \$30/);
+    assert.match(ctx.verification, /hide a child layer, save, and reopen editable/);
+
+    const prompt = buildDiscoveryUserPrompt({
+      title: "Offline vector drawing app",
+      description,
+      deliverable: "Tablet app",
+      tags: ["creative-tools"],
+      requirements: [{ key: "REQ-1", title: "Editable native import", priority: "MUST_HAVE" }],
+      existingCandidateNames: ["OldTool", "RejectedTool"],
+    });
+    assert.match(prompt, /Target Platform \/ Device & Input: Tablet with stylus/);
+    assert.match(prompt, /Primary Task: Create original work from scratch/);
+    assert.match(prompt, /Budget & Pricing Preference: One-time under \$30/);
+    assert.match(prompt, /Hands-On Verification Scenario: Open a synthetic layered test file/);
+  });
+
+  it("demotes requester-rejected candidates and extracts budget for the matrix comparison row", () => {
+    const reqs = buildMatrixRequirementRefs([
+      { title: "Create original illustrations from scratch", priority: "MUST_HAVE" },
+      { title: "Editable nested layers", priority: "MUST_HAVE" },
+    ]);
+    const candidates: AlternativeCandidate[] = [
+      {
+        id: "rejected-app",
+        name: "ConverterStudio",
+        kind: "EXISTING_PRODUCT",
+        url: "https://example.org/converter",
+        pricing: "$19.99 lifetime",
+        summary: "Rejected by requester",
+        rejected: true,
+        assessments: [
+          { requirementKey: "REQ-1", status: "MET", source: "DOCUMENTED", evidence: "Docs", sourceUrl: null, uncertainty: null },
+          { requirementKey: "REQ-2", status: "MET", source: "DOCUMENTED", evidence: "Docs", sourceUrl: null, uncertainty: null },
+        ],
+      },
+      {
+        id: "active-lead",
+        name: "VectorDraft",
+        kind: "EXISTING_PRODUCT",
+        url: "https://example.org/vectordraft",
+        pricing: "$9.99 one-time",
+        summary: "Active lead",
+        assessments: [],
+      },
+    ];
+    const ranked = rankAlternativeCandidates(candidates, reqs);
+    assert.equal(ranked[0]?.candidate.name, "VectorDraft");
+    assert.equal(ranked[1]?.candidate.name, "ConverterStudio");
+    assert.equal(
+      extractBudgetFromDescription("## Budget & Pricing Preference\n- Under $30/year (target)"),
+      "Under $30/year (target)",
+    );
+  });
+
+  it("prevents generated headings like 'Platform' from matching unrelated specs in internal catalog search", () => {
+    const query = buildInternalCatalogQuery({
+      title: "Low-cost vector drawing app for tablet",
+      description:
+        "## Target Users, Platform & Problem\n- **Platform / device & input:** Tablet with stylus\nNeed clean drawing without subscriptions.",
+      requirements: [
+        { title: "Open layered vector files directly", priority: "MUST_HAVE" },
+        { title: "Pressure-sensitive stylus strokes", priority: "MUST_HAVE" },
+      ],
+    });
+    assert.doesNotMatch(query, /## Target Users/);
+    assert.doesNotMatch(query, /\*\*Platform/);
+
+    const catalog = [
+      {
+        slug: "requirements-board",
+        title: "Public software requirements board platform",
+        description: "A platform for posting software specs and comparing solutions.",
+        status: "ACCEPTED",
+        tags: ["web-app", "community"],
+        voteCount: 40,
+        requirementCount: 8,
+        acceptedSolution: {
+          summary: "Hosted requirements platform.",
+          deliverableUrl: "https://example.org",
+          repositoryUrl: null,
+          authorLabel: "@builder",
+        },
+      },
+      {
+        slug: "tablet-vector-editor",
+        title: "Offline tablet vector drawing app with stylus support",
+        description: "Layered vector editor with pressure-sensitive pen tools.",
+        status: "OPEN",
+        tags: ["creative-tools", "tablet"],
+        voteCount: 4,
+        requirementCount: 5,
+        acceptedSolution: null,
+      },
+    ];
+
+    const matches = matchInternalDiscoveryProjects(catalog, query, ["creative-tools"]);
+    assert.deepEqual(matches.map((m) => m.slug), ["tablet-vector-editor"]);
+  });
+
+  it("offers four atomic file-compat choices, omits unconfirmed default tags like local-first, and deduplicates suggestions", () => {
+    const answers = {
+      ...createInitialInterviewAnswers(),
+      idea: "Vector illustration app to edit legacy layered files",
+      primaryTasks: ["Create original work from scratch", "Open and continue editing existing project files"],
+      confirmedCapabilities: ["Non-destructive layer management with reliable undo/redo"],
+    };
+    const synth = synthesizeInterviewSpec(answers);
+    // "local-first" is not confirmed in the idea/constraints, so it should stay opt-in rather than pre-selected
+    assert.doesNotMatch(synth.draft.tagsText, /local-first/);
+    assert.ok(synth.suggestedTags.includes("local-first"));
+    assert.match(synth.draft.description, /\*\*Primary task:\*\* Create original work from scratch/);
+
+    const filePrompt = synth.conditionalPrompts.find((p) => p.id === "file-compat");
+    assert.ok(filePrompt);
+    assert.ok(filePrompt.suggestions.some((s) => /Convert existing files/i.test(s.label)));
+    assert.ok(filePrompt.suggestions.some((s) => /app's own editable format/i.test(s.label)));
+    assert.ok(filePrompt.suggestions.some((s) => /Export or save back/i.test(s.label)));
+
+    const hierarchyPrompt = synth.conditionalPrompts.find((p) => p.id === "hierarchy-detail");
+    assert.ok(hierarchyPrompt);
+    assert.ok(hierarchyPrompt.suggestions.some((s) => /nested child layers/i.test(s.label)));
   });
 });

@@ -334,53 +334,21 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
             </Link>
           )}
         </form>
-
-        {popular.length > 0 && (
-          <nav className="feed-topics" aria-label="Filter by topic">
-            {tags.length > 1 && <span className="break-all text-xs">All tags: {tags.join(", ")}</span>}
-            {["", ...popular].map((topic) => (
-              <Link
-                key={topic}
-                href={buildFeedHref(basePath, { sort, status, query, tags: topic ? [topic] : [] })}
-                aria-current={(topic ? tags.includes(topic) : !tags.length) ? "page" : undefined}
-              >
-                {topic || "All topics"}
-              </Link>
-            ))}
-          </nav>
-        )}
       </div>
 
-      {featuredProject && (
-        <aside
-          aria-label="Sponsored placement"
-          className="simulated-placement rounded-2xl border border-dashed border-amber-400/45 bg-[#0d111a] p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full border border-dashed border-amber-400/60 bg-amber-400/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
-                SPONSORED PLACEMENT · PRO FEATURED
-              </span>
-              <span className="text-xs text-slate-400">
-                Separated from organic ranking — every account keeps 1 equal vote below.
-              </span>
-            </div>
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
+      {popular.length > 0 && (
+        <nav className="feed-topics" aria-label="Filter by topic">
+          {tags.length > 1 && <span className="break-all text-xs">All tags: {tags.join(", ")}</span>}
+          {["", ...popular].map((topic) => (
             <Link
-              href={`/projects/${encodeURIComponent(featuredProject.slug)}`}
-              className="text-sm font-bold text-slate-100 hover:text-sky-300"
+              key={topic}
+              href={buildFeedHref(basePath, { sort, status, query, tags: topic ? [topic] : [] })}
+              aria-current={(topic ? tags.includes(topic) : !tags.length) ? "page" : undefined}
             >
-              {featuredProject.title}
+              {topic || "All topics"}
             </Link>
-            <span className="font-mono text-xs text-slate-500">
-              {featuredProject.voteCount} organic votes
-            </span>
-            {user && user.id !== featuredProject.authorId && (
-              <ReportButton targetType="PROJECT" targetId={featuredProject.id} />
-            )}
-          </div>
-        </aside>
+          ))}
+        </nav>
       )}
 
       <aside aria-label="Community directory summary" className="community-rail">
@@ -462,6 +430,39 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
           )}
         </div>
       </aside>
+
+      <div className="feed-main min-w-0 space-y-4">
+        {featuredProject && (
+          <aside
+            aria-label="Sponsored placement"
+            className="simulated-placement rounded-2xl border border-dashed border-amber-400/45 bg-[#0d111a] p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full border border-dashed border-amber-400/60 bg-amber-400/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+                  SPONSORED PLACEMENT · PRO FEATURED
+                </span>
+                <span className="text-xs text-slate-400">
+                  Separated from organic ranking.
+                </span>
+              </div>
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
+              <Link
+                href={`/projects/${encodeURIComponent(featuredProject.slug)}`}
+                className="text-sm font-bold text-slate-100 hover:text-sky-300"
+              >
+                {featuredProject.title}
+              </Link>
+              <span className="font-mono text-xs text-slate-500">
+                {featuredProject.voteCount} organic votes
+              </span>
+              {user && user.id !== featuredProject.authorId && (
+                <ReportButton targetType="PROJECT" targetId={featuredProject.id} />
+              )}
+            </div>
+          </aside>
+        )}
 
       {ranked.length === 0 ? (
         <div className="feed-empty rounded-2xl border border-slate-800 bg-[#111725] p-8 sm:p-10">
@@ -546,7 +547,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
                     View all accepted →
                   </Link>
                 </div>
-                <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="mt-3 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
                   {shipped.map((item) => {
                     const builder = item.acceptedSolution?.author;
                     const builderLabel = builder?.username ? `@${builder.username}` : (builder?.name ?? "builder");
@@ -864,6 +865,7 @@ export async function ExploreFeed({ searchParams, basePath }: ExploreFeedProps) 
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

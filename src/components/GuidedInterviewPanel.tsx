@@ -16,6 +16,7 @@ import type { AdaptiveInterviewQuestion } from "@/lib/ai/discovery-providers";
 import {
   IDEA_CATEGORY_PROFILES,
   INTERVIEW_STEPS,
+  PRIMARY_TASK_OPTIONS,
   buildSuggestedRevisedTitle,
   resolveInterviewProfile,
   synthesizeInterviewSpec,
@@ -211,7 +212,7 @@ export function GuidedInterviewPanel({
   }
 
   function toggleStringItem(
-    key: "confirmedCapabilities" | "confirmedConstraints" | "customNiceToHaves",
+    key: "primaryTasks" | "confirmedCapabilities" | "confirmedConstraints" | "customNiceToHaves",
     value: string,
   ) {
     const trimmed = value.trim();
@@ -227,11 +228,10 @@ export function GuidedInterviewPanel({
   function toggleReviewedTag(tag: string) {
     const normalized = tag.trim().toLowerCase();
     if (!normalized) return;
-    const active = answers.selectedTags ?? synthesis.suggestedTags;
-    const exists = active.some((t) => t.toLowerCase() === normalized);
+    const exists = activeTags.some((t) => t.toLowerCase() === normalized);
     const next = exists
-      ? active.filter((t) => t.toLowerCase() !== normalized)
-      : [...active, normalized].slice(0, 5);
+      ? activeTags.filter((t) => t.toLowerCase() !== normalized)
+      : [...activeTags, normalized].slice(0, 5);
     updateField("selectedTags", next);
   }
 
@@ -252,6 +252,7 @@ export function GuidedInterviewPanel({
       case "users":
         return (
           answers.platformContext.trim().length > 0 ||
+          answers.primaryTasks.length > 0 ||
           answers.targetUsers.trim().length > 0 ||
           answers.problemContext.trim().length > 0
         );
@@ -274,7 +275,12 @@ export function GuidedInterviewPanel({
     }
   }
 
-  const activeTags = answers.selectedTags ?? synthesis.suggestedTags;
+  const activeTags =
+    answers.selectedTags ??
+    synthesis.draft.tagsText
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
 
   return (
     <section
@@ -600,6 +606,35 @@ export function GuidedInterviewPanel({
                 placeholder="e.g., iPad with Apple Pencil, macOS desktop with keyboard, or mobile web browser"
                 className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-200">
+                What do you need to do first with this tool? (select all that apply)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {PRIMARY_TASK_OPTIONS.map((task) => {
+                  const selected = answers.primaryTasks.some(
+                    (t) => t.toLowerCase() === task.toLowerCase(),
+                  );
+                  return (
+                    <button
+                      key={task}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleStringItem("primaryTasks", task)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition ${
+                        selected
+                          ? "border-emerald-400/50 bg-emerald-400/15 font-semibold text-emerald-200"
+                          : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400/50 hover:text-sky-200"
+                      }`}
+                    >
+                      {selected ? <Check size={10} aria-hidden="true" /> : <Plus size={10} aria-hidden="true" />}
+                      <span>{task}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="space-y-1.5">

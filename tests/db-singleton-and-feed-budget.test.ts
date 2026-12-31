@@ -61,11 +61,14 @@ describe("Prisma singleton, bounded pool, sequential queries, and desktop feed g
     assert.doesNotMatch(feedSrc, /acceptedSolution:\s*\{[\s\S]*?responses:\s*\{/);
   });
 
-  it("assigns explicit desktop grid areas to feed-sorts-bar, project-list, and feed-empty so the feed never collapses into the 280px rail", () => {
+  it("assigns explicit desktop grid areas to feed-tools, feed-main, and community-rail so the feed never compresses filters or spills into the 280px rail", () => {
     const feedSrc = readFileSync(new URL("../src/components/ExploreFeed.tsx", import.meta.url), "utf8");
     assert.match(feedSrc, /className="feed-sorts-bar /);
+    assert.match(feedSrc, /className="feed-main /);
     const css = readFileSync(new URL("../src/app/townsquare.css", import.meta.url), "utf8");
-    assert.match(css, /\.feed-sorts-bar\s*\{[\s\S]*?grid-area:\s*sorts;/);
-    assert.match(css, /\.project-list,\s*\n\s*\[data-look="townsquare"\]\s*\.feed-empty\s*\{[\s\S]*?grid-area:\s*list;/);
+    assert.match(css, /grid-template-columns:\s*200px minmax\(0, 1fr\) 280px;/);
+    assert.match(css, /\.feed-tools\s*\{[\s\S]*?grid-area:\s*tools;/);
+    assert.match(css, /\.feed-main,\s*\n\s*\[data-look="townsquare"\]\s*\.project-list,\s*\n\s*\[data-look="townsquare"\]\s*\.feed-empty\s*\{[\s\S]*?grid-area:\s*list;/);
+    assert.match(css, /\.community-rail\s*\{\s*grid-area:\s*rail;/);
   });
 });

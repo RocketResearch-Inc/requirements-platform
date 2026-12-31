@@ -248,11 +248,19 @@ export const IDEA_CATEGORY_PROFILES: Record<IdeaCategoryId, IdeaCategoryProfile>
 
 export type PricingConstraintMode = "" | "target" | "ceiling";
 
+export const PRIMARY_TASK_OPTIONS: readonly string[] = [
+  "Create original work from scratch",
+  "Open and continue editing existing project files",
+  "Organize, search, or review existing content",
+  "Convert or batch-process existing files",
+];
+
 export interface GuidedInterviewAnswers {
   idea: string;
   customTitle: string;
   categoryOverride: IdeaCategoryId | null;
   platformContext: string;
+  primaryTasks: string[];
   targetUsers: string;
   problemContext: string;
   existingToolsRaw: string;
@@ -275,6 +283,7 @@ export function createInitialInterviewAnswers(): GuidedInterviewAnswers {
     customTitle: "",
     categoryOverride: null,
     platformContext: "",
+    primaryTasks: [],
     targetUsers: "",
     problemContext: "",
     existingToolsRaw: "",
@@ -411,63 +420,137 @@ export function buildSuggestedRevisedTitle(answers: GuidedInterviewAnswers): str
   return candidate.length > 96 ? `${candidate.slice(0, 93).trimEnd()}...` : candidate;
 }
 
-function detectConditionalFollowUps(answers: GuidedInterviewAnswers): ConditionalFollowUpPrompt[] {
+function detectConditionalFollowUps(
+  answers: GuidedInterviewAnswers,
+  category: IdeaCategoryProfile,
+): ConditionalFollowUpPrompt[] {
   const combined = [
     answers.idea,
     answers.problemContext,
     answers.existingToolsRaw,
     answers.existingShortcomings,
+    ...answers.primaryTasks,
     ...answers.confirmedCapabilities,
     ...answers.confirmedConstraints,
   ]
     .join(" ")
     .toLowerCase();
 
+  const existingSuggestionKeys = new Set(
+    [...category.suggestedCapabilities, ...category.suggestedConstraints].map((s) =>
+      s.trim().toLowerCase(),
+    ),
+  );
+  const dedupeSuggestions = (
+    items: Array<{ label: string; target: "capabilities" | "constraints" | "verification" }>,
+  ) => items.filter((item) => !existingSuggestionKeys.has(item.label.trim().toLowerCase()));
+
   const prompts: ConditionalFollowUpPrompt[] = [];
 
   if (/\b(import|export|file|format|legacy|migrate|open|compatib|affinity|illustrator|psd|docx|markdown|obsidian|scrivener)\b/.test(combined)) {
-    prompts.push({
-      id: "file-compat",
-      title: "File compatibility detail",
-      prompt:
-        "When existing files matter, distinguish opening originals directly vs. converting through another app, retaining editability, and saving back.",
-      suggestions: [
-        {
-          label: "Open existing project files directly with editable structure preserved",
-          target: "capabilities",
-        },
-        {
-          label: "Save and reopen edited files without flattening or losing editable elements",
-          target: "capabilities",
-        },
-        {
-          label: "Hands-on test: open a copy of an old project file, edit content, save, and reopen cleanly",
-          target: "verification",
-        },
-      ],
-    });
+    const suggestions = dedupeSuggestions([
+      {
+        label: "Open existing project files directly with editable structure preserved",
+        target: "capabilities",
+      },
+      {
+        label: "Convert existing files via an open interchange format (e.g., SVG, PDF, Markdown)",
+        target: "capabilities",
+      },
+      {
+        label: "Save and reopen projects in the app's own editable format without flattening",
+        target: "capabilities",
+      },
+      {
+        label: "Export or save back into the original legacy file format",
+        target: "capabilities",
+      },
+      {
+        label: "Hands-on test: open a copy of an old project file, edit content, save, and reopen cleanly",
+        target: "verification",
+      },
+    ]);
+    if (suggestions.length > 0) {
+      prompts.push({
+        id: "file-compat",
+        title: "File compatibility detail",
+        prompt:
+          "Distinguish opening originals directly vs. converting through another format, saving/reopening in the app's own format, and saving back to the original format.",
+        suggestions,
+      });
+    }
+  }
+
+  if (/\b(layer|sublayer|nested|outline|chapter|hierarchy|folder)\b/.test(combined)) {
+    const suggestions = dedupeSuggestions([
+      {
+        label: "Support independently editable nested child layers or sub-sections (not just flat groups)",
+        target: "capabilities",
+      },
+      {
+        label: "Preserve hierarchy, locking, and visibility state across save and reopen",
+        target: "capabilities",
+      },
+    ]);
+    if (suggestions.length > 0) {
+      prompts.push({
+        id: "hierarchy-detail",
+        title: "Structure & nesting detail",
+        prompt:
+          "Clarify whether flat groups suffice or whether independently editable nested layers/sections must survive save and reopen.",
+        suggestions,
+      });
+    }
   }
 
   if (/\b(no ai|ai[- ]free|without ai|generative ai|telemetry|privacy|tracking)\b/.test(combined)) {
-    prompts.push({
-      id: "ai-vs-telemetry",
-      title: "AI policy vs. telemetry",
-      prompt:
-        "Keep generative AI exclusions separate from telemetry/analytics policies, and clarify whether optional AI is acceptable or strictly excluded.",
-      suggestions: [
-        {
-          label: "No generative AI features (not even optional or toggleable)",
-          target: "constraints",
-        },
-        {
-          label: "No telemetry, usage tracking, or mandatory account sign-in",
-          target: "constraints",
-        },
-      ],
-    });
+    const suggestions = dedupeSuggestions([
+      {
+        label: "No generative AI features (not even optional or toggleable)",
+        target: "constraints",
+      },
+      {
+        label: "No telemetry, usage tracking, or mandatory account sign-in",
+        target: "constraints",
+      },
+    ]);
+    if (suggestions.length > 0) {
+      prompts.push({
+        id: "ai-vs-telemetry",
+        title: "AI policy vs. telemetry",
+        prompt:
+          "Keep generative AI exclusions separate from telemetry/analytics policies, and clarify whether optional AI is acceptable or strictly excluded.",
+        suggestions,
+      });
+    }
   }
 
   return prompts;
+}
+
+const OPINIONATED_DEFAULT_TAG_MATCHERS: Record<string, RegExp> = {
+  "local-first": /\b(local[- ]?first|offline|on[- ]?device|no cloud)\b/i,
+  "self-hosted": /\b(self[- ]?host|docker|on[- ]?prem)\b/i,
+  "open-source": /\b(open[- ]?source|mit\b|apache|gpl|foss)\b/i,
+  privacy: /\b(privacy|private|telemetry|tracking|offline)\b/i,
+};
+
+function selectConfirmedDefaultTags(
+  answers: GuidedInterviewAnswers,
+  category: IdeaCategoryProfile,
+): string[] {
+  const evidence = [
+    answers.idea,
+    answers.problemContext,
+    answers.deliverableFormat,
+    answers.pricingPreference,
+    ...answers.confirmedCapabilities,
+    ...answers.confirmedConstraints,
+  ].join(" ");
+  return category.defaultTags.filter((tag) => {
+    const matcher = OPINIONATED_DEFAULT_TAG_MATCHERS[tag];
+    return !matcher || matcher.test(evidence);
+  });
 }
 
 function formatPricingLine(pricingPreference: string, pricingMode: PricingConstraintMode): string {
@@ -499,10 +582,18 @@ export function synthesizeInterviewSpec(
   if (answers.idea.trim()) {
     descParts.push(answers.idea.trim());
   }
-  if (answers.platformContext.trim() || answers.targetUsers.trim() || answers.problemContext.trim()) {
+  if (
+    answers.platformContext.trim() ||
+    answers.primaryTasks.length > 0 ||
+    answers.targetUsers.trim() ||
+    answers.problemContext.trim()
+  ) {
     const lines = ["## Target Users, Platform & Problem"];
     if (answers.platformContext.trim()) {
       lines.push(`- **Platform / device & input:** ${answers.platformContext.trim()}`);
+    }
+    if (answers.primaryTasks.length > 0) {
+      lines.push(`- **Primary task:** ${answers.primaryTasks.join("; ")}`);
     }
     if (answers.targetUsers.trim()) lines.push(`- **Intended users:** ${answers.targetUsers.trim()}`);
     if (answers.problemContext.trim()) lines.push(answers.problemContext.trim());
@@ -585,10 +676,11 @@ export function synthesizeInterviewSpec(
   const deliverable = answers.deliverableFormat.trim();
 
   const suggestedTags = Array.from(new Set(category.defaultTags)).slice(0, 5);
+  const defaultConfirmedTags = selectConfirmedDefaultTags(answers, category);
   const activeTags =
     answers.selectedTags !== null
       ? Array.from(new Set(answers.selectedTags.map((t) => t.trim()).filter(Boolean))).slice(0, 5)
-      : suggestedTags;
+      : defaultConfirmedTags;
 
   const draft: SpecBuilderDraft = {
     title,
@@ -610,6 +702,6 @@ export function synthesizeInterviewSpec(
     seededToolNames,
     suggestedTitle,
     suggestedTags,
-    conditionalPrompts: detectConditionalFollowUps(answers),
+    conditionalPrompts: detectConditionalFollowUps(answers, category),
   };
 }

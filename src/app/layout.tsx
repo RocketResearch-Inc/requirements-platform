@@ -79,12 +79,26 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <span className="brand-header-ribbon" aria-hidden="true" />
           <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
             <Link href="/" prefetch={Boolean(user)} className="brand-lockup flex items-center gap-2.5 font-bold tracking-tight text-slate-100">
-              <span
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 64 64"
                 aria-hidden="true"
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-sky-400 to-emerald-400 font-mono text-xs font-extrabold text-slate-950"
+                className="brand-mark-svg h-8 w-8 shrink-0 rounded-lg"
               >
-                {site.mark}
-              </span>
+                <defs>
+                  <linearGradient id="brand-mark-g" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#2563eb" />
+                    <stop offset="100%" stopColor="#10b981" />
+                  </linearGradient>
+                </defs>
+                <rect width="64" height="64" rx="14" fill="url(#brand-mark-g)" />
+                <circle cx="19" cy="21" r="4" fill="#ffffff" />
+                <rect x="28" y="18" width="20" height="6" rx="3" fill="#ffffff" />
+                <circle cx="19" cy="33" r="4" fill="#ffffff" fillOpacity="0.9" />
+                <rect x="28" y="30" width="16" height="6" rx="3" fill="#ffffff" fillOpacity="0.9" />
+                <circle cx="19" cy="45" r="4" fill="#ffffff" fillOpacity="0.75" />
+                <rect x="28" y="42" width="12" height="6" rx="3" fill="#ffffff" fillOpacity="0.75" />
+              </svg>
               <span className="shrink-0">{config.appName}</span>
               <span className="brand-tagline hidden border-l border-slate-700/70 pl-2.5 text-xs font-medium tracking-normal text-slate-400 md:inline">
                 {site.tagline}
@@ -97,8 +111,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </Link>
 
             <nav aria-label="Primary" className="flex items-center gap-2.5 text-sm text-slate-300 sm:gap-3">
-              <Link href="/" prefetch={Boolean(user)} className="hidden font-medium text-slate-300 hover:text-slate-100 sm:inline-flex">
-                {config.appName} Feed
+              <Link href="/spec-builder" className="hidden font-medium text-slate-300 hover:text-slate-100 sm:inline-flex">
+                Spec Builder
               </Link>
               {!showReadOnlyPreviewBanner && <ComposerModalButton className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 px-3.5 py-1.5 font-semibold text-slate-950">
                 <Plus size={15} aria-hidden="true" />
