@@ -1407,11 +1407,29 @@ test("Path B v3 rejects weakened Pass-0 bounds, cross-dimension units (40 MB for
     auditOne(
       latencyReq,
       weakenedDecomp,
-      "Search latency measured at 12 ms.",
-      { clauseId: "REQ-1.C1", clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Search latency measured at 12 ms", sourceUrl: url },
+      "Search latency measured at 12 ms on 100,000 references.",
+      { clauseId: "REQ-1.C1", clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Search latency measured at 12 ms on 100,000 references", sourceUrl: url },
     ),
     "MET",
   );
+
+  // A fast result on a smaller corpus cannot establish the specified benchmark.
+  assert.equal(auditOne(
+    latencyReq, weakenedDecomp, "Search latency measured at 12 ms on 100 references.",
+    { clauseId: "REQ-1.C1", clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Search latency measured at 12 ms on 100 references", sourceUrl: url },
+  ), "UNKNOWN");
+
+  for (const [title, clause, verbatimQuote, kind, excludedSubject] of [
+    ["SVG import and export", "Export SVG", "Export artwork to SVG", "capability", null],
+    ["No telemetry or mandatory cloud account", "No cloud account", "No cloud account is required", "negative_exclusion", "cloud account"],
+    ["Low-latency stylus response", "Stylus latency", "Menu animations take 9 ms", "measured_benchmark", null],
+    ["Search latency under 50 ms", "Search latency", "Animation duration measured at 12 ms", "measured_benchmark", null],
+  ] as const) {
+    const reqs = buildMatrixRequirementRefs([{ title, priority: "MUST_HAVE" }]);
+    const spec = { clauseId: "REQ-1.C1", clause, kind, excludedSubject: excludedSubject ?? undefined, numericBound: null };
+    assert.equal(auditOne(reqs, [{ requirementKey: "REQ-1", clauses: [spec] }], verbatimQuote,
+      { ...spec, verdict: "PROVEN", verbatimQuote, sourceUrl: url }), "UNKNOWN", title);
+  }
 
   // 2. Cross-dimension unit check: "40 MB download size" cannot prove "Low-latency stylus response"
   assert.equal(inferPhysicalUnitFamily("Low-latency stylus response"), "time");

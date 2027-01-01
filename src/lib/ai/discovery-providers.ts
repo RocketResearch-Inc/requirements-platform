@@ -1510,6 +1510,49 @@ export function quoteAppearsInPassage(
   return containsPhrase(normPassage, normQuote);
 }
 
+// Clause IDs guarantee checklist coverage, but the checklist itself can
+// omit a condition. Check recognizable compound requirements against the
+// original title and only the already source-verified quotes.
+function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): boolean {
+  const quotes = proven.map(c => normalizeForQuoteMatch(c.verbatimQuote ?? ""));
+  const formats = title.match(/\b(?:svg|bibtex|ris|pdf|png)\b/g) ?? [];
+  if (/\bimport\b/.test(title) && /\bexport\b/.test(title) && !/\bor\b/.test(title)) {
+    for (const action of [/\bimport(?:s|ed|ing)?\b/, /\bexport(?:s|ed|ing)?\b/]) {
+      const supports = quotes.filter(q => action.test(q) && !/\b(?:no|cannot|can't|unsupported|does not|doesn't)\b/.test(q));
+      if (!supports.length || formats.some(f => !supports.some(q => containsPhrase(q, f)))) return false;
+    }
+  }
+  if (/\blayers?\b/.test(title) && /preserv|lossless|without flatten|retain/.test(title) &&
+      !quotes.some(q => /\blayers?\b/.test(q) && /preserv|lossless|without flatten|retain|intact/.test(q) &&
+        !/\b(?:not|never|cannot|no)\b/.test(q))) return false;
+
+  if (/\b(?:no|without|zero)\b/.test(title)) {
+    for (const subject of ["telemetry", "generative ai", "cloud account"]) {
+      if (containsPhrase(title, subject) &&
+          /\b(?:no|without|zero)\b[^.;]*$/.test(title.slice(0, title.indexOf(subject))) &&
+          !proven.some((c, i) => c.kind === "negative_exclusion" && quoteExcludesSubject(quotes[i], subject))) {
+        return false;
+      }
+    }
+  }
+
+  const pencil = /\b(?:pencil|stylus)\b/;
+  if (pencil.test(title)) {
+    for (const input of [/\bpressure\b/, /\btilt\b/]) {
+      if (input.test(title) && !quotes.some(q => input.test(q))) return false;
+    }
+    if (/latency|input lag/.test(title) && !quotes.some(q =>
+      pencil.test(q) && /latency|lag|response/.test(q) &&
+      extractMeasurementsFromText(q).some(m => m.family === "time"))) return false;
+  }
+  return true;
+}
+
+function referenceCount(text: string): number | undefined {
+  const m = /\b(\d[\d,]*)\s*(k)?\s+(?:references?|citations?|records?|items?|entries)\b/i.exec(text);
+  return m ? Number(m[1].replaceAll(",", "")) * (m[2] ? 1000 : 1) : undefined;
+}
+
 function findQuoteLeadingContext(quote: string | null | undefined, passage: string | null | undefined): string {
   if (!quote || !passage) return "";
   const normQuote = normalizeForQuoteMatch(quote).replace(/^[.,;:!?'"()\[\]]+|[.,;:!?'"()\[\]]+$/g, "");
@@ -1826,6 +1869,9 @@ export function validateAudit(
       if (denied) return { ...cell, status: "UNMET" as const, sourceUrl: denied.sourceUrl };
       const proven = checked.filter(cl => cl.verdict === "PROVEN");
       const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
+      if (cell.status === "MET" && !missing.length && !hasRequiredEvidence(title, proven)) {
+        return unknown("Missing direct evidence for a required action, measurement or exclusion.");
+      }
       // Every explicit numeric threshold in the original requirement must be satisfied by at least one proven quote.
       const unsatisfiedSpecBounds = specBounds.filter(
         (sb) => !proven.some((cl) => {
@@ -1833,7 +1879,32 @@ export function validateAudit(
             ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
             : undefined;
           const ctx = findQuoteLeadingContext(cl.verbatimQuote, matched);
-          return quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb, ctx);
+          const quote = normalizeForQuoteMatch(cl.verbatimQuote ?? "");
+          if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb, ctx)) return false;
+          if (normalizeMeasurementUnit(sb.unit)?.family !== "time") return true;
+          // Associate each time limit with its own action, even if two limits
+          // share a unit. A number for startup cannot prove search speed.
+          const actions = title.split(/\s+and\s+|[;]/).filter(part =>
+            extractNumericBoundsFromRequirement(part).some(b =>
+              b.operator === sb.operator && b.value === sb.value && b.unit === sb.unit));
+          for (const part of actions) {
+            if (/\bstartup\b/.test(part) && !/\b(?:startup|start-up|launch)\b/.test(quote)) return false;
+            if (!/\bsearch\b/.test(part)) continue;
+            if (!/\b(?:search(?:es|ing)?|query|lookup)\b/.test(quote) &&
+                !(/\bsearch\s+$/.test(ctx) && /^latency\b/.test(quote))) return false;
+            const count = referenceCount(part);
+            if (count !== undefined) {
+              // Accept an immediately adjoining workload even if the quoted
+              // substring stops at the unit. Never borrow a different sentence.
+              const page = normalizeForQuoteMatch(matched ?? "");
+              const pos = page.indexOf(quote);
+              const suffix = pos < 0 ? "" : page.slice(pos + quote.length).match(
+                /^\s+(?:on|across|for|with)\s+\d[\d,]*\s*k?\s+\w+/,
+              )?.[0] ?? "";
+              if (referenceCount(quote + suffix) !== count) return false;
+            }
+          }
+          return true;
         }),
       );
       // Do not upgrade a cautious verifier rating or attach a different page to its proof.
