@@ -30,6 +30,7 @@ export interface AiDiscoveryConfig {
   provider: AiDiscoveryProvider | null;
   apiKey: string | null;
   model: string;
+  verifierModel: string | null;
   requirePro: boolean;
   allowPrivateProjects: boolean;
   monthlyLimit: number;
@@ -155,12 +156,14 @@ export function loadAiDiscoveryConfig(
   const verifyClaims =
     needsSpecSynthesizer &&
     (provider === "exa" || parseOptInBoolean(explicitVerify));
+  const verifierModel = verifyClaims ? firstNonEmpty(env.AI_DISCOVERY_VERIFIER_MODEL) : null;
 
   return {
     enabled: requested && credentialsReady && dailyAttempts > 0,
     provider,
     apiKey,
     model,
+    verifierModel,
     requirePro: hosted || aiConfig.requirePro,
     allowPrivateProjects,
     monthlyLimit,

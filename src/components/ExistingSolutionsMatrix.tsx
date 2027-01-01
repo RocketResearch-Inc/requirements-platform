@@ -174,14 +174,47 @@ export function ExistingSolutionsMatrix({
   const discoveryQuota = onUpdateQuota ? (liftedDiscoveryQuota ?? null) : localDiscoveryQuota;
   const sharedDiscoveryQuota = onUpdateQuota ? (liftedSharedQuota ?? null) : localSharedQuota;
 
-  function applyQuotaUpdate(personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) {
-    if (onUpdateQuota) {
-      onUpdateQuota(personal, shared);
-      return;
-    }
-    if (personal !== undefined) setLocalDiscoveryQuota(personal);
-    if (shared !== undefined) setLocalSharedQuota(shared);
-  }
+  const quotaChannelRef = useRef<BroadcastChannel | null>(null);
+  const lastAutoRefreshRef = useRef(0);
+  const refreshBusyRef = useRef(false);
+  const hasQuotaRef = useRef(false);
+  refreshBusyRef.current = aiDiscovering || refreshingQuota;
+  hasQuotaRef.current = Boolean(discoveryQuota || sharedDiscoveryQuota);
+
+  const broadcastQuotaUpdate = useCallback(
+    (personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) => {
+      try {
+        quotaChannelRef.current?.postMessage({
+          type: "discovery-quota",
+          personal,
+          shared,
+          at: Date.now(),
+        });
+      } catch {
+        // Non-fatal if BroadcastChannel is unavailable or closed
+      }
+    },
+    [],
+  );
+
+  const applyQuotaUpdate = useCallback(
+    (
+      personal: QuotaBadge | null | undefined,
+      shared?: QuotaBadge | null,
+      options?: { broadcast?: boolean },
+    ) => {
+      if (onUpdateQuota) {
+        onUpdateQuota(personal, shared);
+      } else {
+        if (personal !== undefined) setLocalDiscoveryQuota(personal);
+        if (shared !== undefined) setLocalSharedQuota(shared);
+      }
+      if (options?.broadcast) {
+        broadcastQuotaUpdate(personal, shared);
+      }
+    },
+    [onUpdateQuota, broadcastQuotaUpdate],
+  );
 
   const personalQuotaExhausted = discoveryQuota !== null && discoveryQuota.remaining === 0;
   const sharedQuotaExhausted = sharedDiscoveryQuota !== null && sharedDiscoveryQuota.remaining === 0;
@@ -300,7 +333,7 @@ export function ExistingSolutionsMatrix({
           ? json.sharedQuota
           : undefined;
       if (nextPersonal !== undefined || nextShared !== undefined) {
-        applyQuotaUpdate(nextPersonal, nextShared);
+        applyQuotaUpdate(nextPersonal, nextShared, { broadcast: true });
       }
       if (!mounted.current) return;
       if (res.ok && json.groundedAnswer) {
@@ -330,46 +363,74 @@ export function ExistingSolutionsMatrix({
     }
   }
 
-  const lastAutoRefreshRef = useRef(0);
-
-  const handleRefreshQuota = useCallback(async () => {
-    setRefreshingQuota(true);
-    lastAutoRefreshRef.current = Date.now();
-    try {
-      const res = await fetch("/api/ai/discover-solutions", { method: "GET" });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        quota?: QuotaBadge | null;
-        sharedQuota?: QuotaBadge | null;
-      };
-      if (onUpdateQuota) {
-        onUpdateQuota(json.quota ?? null, json.sharedQuota ?? null);
-      } else {
-        setLocalDiscoveryQuota(json.quota ?? null);
-        setLocalSharedQuota(json.sharedQuota ?? null);
+  const handleRefreshQuota = useCallback(
+    async (options?: { broadcast?: boolean }) => {
+      setRefreshingQuota(true);
+      lastAutoRefreshRef.current = Date.now();
+      try {
+        const res = await fetch("/api/ai/discover-solutions", {
+          method: "GET",
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          quota?: QuotaBadge | null;
+          sharedQuota?: QuotaBadge | null;
+        };
+        applyQuotaUpdate(json.quota ?? null, json.sharedQuota ?? null, {
+          broadcast: options?.broadcast ?? false,
+        });
+      } catch {
+        // Non-fatal read-only balance refresh
+      } finally {
+        setRefreshingQuota(false);
       }
-    } catch {
-      // Non-fatal read-only balance refresh
-    } finally {
-      setRefreshingQuota(false);
-    }
-  }, [onUpdateQuota]);
+    },
+    [applyQuotaUpdate],
+  );
 
+  // Instant cross-tab quota sync via BroadcastChannel + resilient focus/visibility/pageshow fallback.
   useEffect(() => {
-    if (!aiDiscoveryEnabled || (!discoveryQuota && !sharedDiscoveryQuota)) return;
-    const syncOnFocus = () => {
+    if (!aiDiscoveryEnabled) return;
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel("getreqs-ai-quota");
+        quotaChannelRef.current = channel;
+        channel.onmessage = (event: MessageEvent) => {
+          const data = event.data as {
+            type?: string;
+            personal?: QuotaBadge | null;
+            shared?: QuotaBadge | null;
+          } | null;
+          if (data?.type !== "discovery-quota") return;
+          lastAutoRefreshRef.current = Date.now();
+          applyQuotaUpdate(data.personal, data.shared, { broadcast: false });
+        };
+      } catch {
+        channel = null;
+      }
+    }
+    const syncOnReturn = () => {
       if (document.visibilityState === "hidden") return;
-      if (aiDiscovering || refreshingQuota) return;
-      if (Date.now() - lastAutoRefreshRef.current < 10_000) return;
-      void handleRefreshQuota();
+      if (!hasQuotaRef.current || refreshBusyRef.current) return;
+      if (Date.now() - lastAutoRefreshRef.current < 1_500) return;
+      void handleRefreshQuota({ broadcast: false });
     };
-    window.addEventListener("focus", syncOnFocus);
-    document.addEventListener("visibilitychange", syncOnFocus);
+    window.addEventListener("focus", syncOnReturn);
+    window.addEventListener("pageshow", syncOnReturn);
+    document.addEventListener("visibilitychange", syncOnReturn);
     return () => {
-      window.removeEventListener("focus", syncOnFocus);
-      document.removeEventListener("visibilitychange", syncOnFocus);
+      window.removeEventListener("focus", syncOnReturn);
+      window.removeEventListener("pageshow", syncOnReturn);
+      document.removeEventListener("visibilitychange", syncOnReturn);
+      if (channel) {
+        channel.close();
+        if (quotaChannelRef.current === channel) quotaChannelRef.current = null;
+      }
     };
-  }, [aiDiscoveryEnabled, discoveryQuota, sharedDiscoveryQuota, aiDiscovering, refreshingQuota, handleRefreshQuota]);
+  }, [aiDiscoveryEnabled, applyQuotaUpdate, handleRefreshQuota]);
 
   async function handleSearchInternal() {
     setSearchingInternal(true);
@@ -742,7 +803,7 @@ export function ExistingSolutionsMatrix({
               <button
                 type="button"
                 disabled={refreshingQuota || aiDiscovering}
-                onClick={handleRefreshQuota}
+                onClick={() => void handleRefreshQuota({ broadcast: true })}
                 className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
               >
                 <RefreshCw size={10} className={refreshingQuota ? "animate-spin" : ""} aria-hidden="true" />

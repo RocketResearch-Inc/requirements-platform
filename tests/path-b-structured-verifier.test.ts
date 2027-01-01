@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { loadAiAssistConfig } from "../src/lib/ai/config.ts";
 import {
@@ -9,6 +11,8 @@ import {
   buildExaQueriesFromSpec,
   createDiscoveryProviderAdapter,
   enforceRetrievedSourceUrls,
+  quoteAppearsInPassage,
+  validateAudit,
 } from "../src/lib/ai/discovery-providers.ts";
 import {
   ALTERNATIVES_SCHEMA_VERSION,
@@ -192,13 +196,14 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
     ],
   });
 
-  // Pass 2 adversarial verifier downgrades REQ-2 & REQ-3 to UNKNOWN and flags uncertain free-vs-pro tier
+  // Pass 2 adversarial verifier supplies verbatim clause quotes, downgrades REQ-2 & REQ-3 to UNKNOWN, and flags uncertain tier
   const pass2Json = JSON.stringify({
     schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
     candidates: [
       {
         name: "CiteVault",
         url: "https://citevault.example",
+        urlKind: "official_vendor",
         pricing: "Free tier available; Pro $59/year (tier required unverified)",
         plan: { amount: 59, currency: "USD", cadence: "year", tierName: "Pro", isCompleteTotal: false },
         summary: "Desktop citation library manager.",
@@ -209,6 +214,15 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
             evidence: "Docs explicitly confirm offline read and write for both .bib and .ris.",
             sourceUrl: "https://citevault.example/docs/formats",
             uncertainty: null,
+            clauses: [
+              {
+                clause: "Read and write .bib and .ris files offline",
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "CiteVault reads and writes .bib and .ris files offline",
+                sourceUrl: "https://citevault.example/docs/formats",
+              },
+            ],
           },
           {
             requirementKey: "REQ-2",
@@ -216,6 +230,15 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
             evidence: "Rust indexing is mentioned, but no sub-50ms 100k benchmark is published.",
             sourceUrl: "https://citevault.example/docs/formats",
             uncertainty: "Benchmark search latency on a real 100k-entry library.",
+            clauses: [
+              {
+                clause: "Sub-50ms instant search across 100k references",
+                kind: "measured_benchmark",
+                verdict: "UNPROVEN",
+                verbatimQuote: null,
+                sourceUrl: null,
+              },
+            ],
           },
           {
             requirementKey: "REQ-3",
@@ -223,6 +246,22 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
             evidence: "Local offline storage is documented, but no zero-telemetry or zero-AI policy appears in retrieved passages.",
             sourceUrl: "https://hallucinated-domain.example/privacy",
             uncertainty: "Check vendor privacy policy and settings for telemetry and AI tools.",
+            clauses: [
+              {
+                clause: "Strictly zero telemetry",
+                kind: "negative_exclusion",
+                verdict: "UNPROVEN",
+                verbatimQuote: null,
+                sourceUrl: null,
+              },
+              {
+                clause: "No generative AI",
+                kind: "negative_exclusion",
+                verdict: "UNPROVEN",
+                verbatimQuote: null,
+                sourceUrl: null,
+              },
+            ],
           },
         ],
       },
@@ -338,8 +377,22 @@ test("Exa reserves once, refunds failures, and rejects partial, substituted or m
     OPENAI_API_KEY: "model", AI_DISCOVERY_ENABLED: "true", AI_DISCOVERY_PROVIDER: "exa", EXA_API_KEY: "search" };
   const url = "https://docs.example/App?edition=Pro";
   const plan = { amount: 15, currency: "USD", cadence: "year", isCompleteTotal: true };
-  const candidate = { name: "Library", url, plan, planSourceUrl: url, assessments: [
-    { requirementKey: "REQ-1", status: "MET", sourceUrl: url, evidence: "Offline read and write" }
+  const candidate = { name: "Library", url, urlKind: "official_vendor", plan, planSourceUrl: url, assessments: [
+    {
+      requirementKey: "REQ-1",
+      status: "MET",
+      sourceUrl: url,
+      evidence: "Offline read and write",
+      clauses: [
+        {
+          clause: "Offline read and write",
+          kind: "capability",
+          verdict: "PROVEN",
+          verbatimQuote: "Offline read and write, $15/year",
+          sourceUrl: url,
+        },
+      ],
+    },
   ] };
   const draft = JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] });
   for (const mode of ["success", "no-pages", "bad-json", "timeout", "missing", "renamed", "invented"]) {
@@ -380,4 +433,223 @@ test("Exa reserves once, refunds failures, and rejects partial, substituted or m
       assert.equal(result.candidates[0].assessments[0].status, mode === "success" ? "MET" : "UNKNOWN");
     }
   }
+});
+
+test("Path B v2 clause verifier enforces verbatim quotes, numeric benchmarks, official URL upgrades, and dedicated verifier model", async () => {
+  // 1. quoteAppearsInPassage normalizes whitespace/smart-quotes and rejects short or fabricated quotes
+  assert.equal(
+    quoteAppearsInPassage("supports “Apple Pencil” and Metal", "Graphic supports \"Apple Pencil\"  and Metal rendering."),
+    true,
+  );
+  assert.equal(quoteAppearsInPassage("too short", "This passage is too short to match."), false);
+  assert.equal(
+    quoteAppearsInPassage("published 8ms latency benchmark", "Uses Apple Metal GPU acceleration for smooth rendering."),
+    false,
+  );
+
+  // 2. Reproduce the 4 live Exa findings structurally (zero keyword lists!):
+  //    - GPU acceleration passed as measured_benchmark (no digit) -> downgraded to UNKNOWN
+  //    - Compound lossless SVG where only export clause is proven -> downgraded to UNKNOWN
+  //    - Negative exclusion (no AI) without verbatim quote in passage -> downgraded to UNKNOWN
+  //    - Third-party directory URL upgraded to retrieved official URL (or stripped if only directory)
+  const reqs = buildMatrixRequirementRefs([
+    { title: "Smooth low-latency stylus input", priority: "MUST_HAVE" },
+    { title: "Lossless layer-preserving SVG import and export", priority: "MUST_HAVE" },
+    { title: "No generative AI features", priority: "MUST_HAVE" },
+  ]);
+  const officialUrl = "https://vendor-app.example/features";
+  const dirUrl = "https://directory-site.example/vendor-app";
+  const snippets = [
+    {
+      title: "Vendor App Official Features",
+      url: officialUrl,
+      snippet: "Vendor App supports Apple Pencil with Metal GPU rendering, imports and exports SVG files, and collects no user data.",
+    },
+    {
+      title: "Directory Listing",
+      url: dirUrl,
+      snippet: "Vendor App overview on a third-party directory.",
+    },
+  ];
+  const drafts = [
+    {
+      id: "c1",
+      name: "Vendor App",
+      kind: "EXISTING_PRODUCT" as const,
+      url: dirUrl,
+      pricing: null,
+      summary: "Vector app",
+      assessments: reqs.map((r) => ({
+        requirementKey: r.key,
+        status: "MET" as const,
+        source: "DOCUMENTED" as const,
+        evidence: "Claimed",
+        sourceUrl: officialUrl,
+        uncertainty: null,
+      })),
+    },
+  ];
+
+  // Pass 2 overclaims MET on all 3 AND upgrades dirUrl -> officialUrl
+  const auditPayload = JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [
+      {
+        name: "Vendor App",
+        url: officialUrl,
+        urlKind: "official_vendor",
+        summary: "Vector app",
+        assessments: [
+          {
+            requirementKey: "REQ-1",
+            status: "MET",
+            evidence: "Uses Metal GPU rendering.",
+            sourceUrl: officialUrl,
+            uncertainty: null,
+            clauses: [
+              {
+                clause: "Apple Pencil support",
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "supports Apple Pencil with Metal GPU",
+                sourceUrl: officialUrl,
+              },
+              {
+                clause: "Measured low latency",
+                kind: "measured_benchmark",
+                verdict: "PROVEN",
+                // Exact quote exists, but has NO numeric measurement -> code downgrades to UNPROVEN!
+                verbatimQuote: "with Metal GPU rendering",
+                sourceUrl: officialUrl,
+              },
+            ],
+          },
+          {
+            requirementKey: "REQ-2",
+            status: "MET",
+            evidence: "Imports and exports SVG.",
+            sourceUrl: officialUrl,
+            uncertainty: null,
+            clauses: [
+              {
+                clause: "SVG import and export",
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "imports and exports SVG files",
+                sourceUrl: officialUrl,
+              },
+              {
+                clause: "Lossless layer-preserving round-trip fidelity",
+                kind: "capability",
+                verdict: "PROVEN",
+                // Hallucinated quote not in snippet -> code downgrades to UNPROVEN!
+                verbatimQuote: "guarantees lossless layer-preserving SVG round-trip",
+                sourceUrl: officialUrl,
+              },
+            ],
+          },
+          {
+            requirementKey: "REQ-3",
+            status: "MET",
+            evidence: "Collects no user data.",
+            sourceUrl: officialUrl,
+            uncertainty: null,
+            // Omitting clauses entirely cannot bypass audit -> code downgrades to UNKNOWN!
+            clauses: [],
+          },
+        ],
+      },
+    ],
+  });
+
+  const audited = validateAudit(auditPayload, drafts, reqs, snippets);
+  assert.equal(audited[0].url, officialUrl);
+  assert.equal(audited[0].assessments[0].status, "UNKNOWN");
+  assert.match(audited[0].assessments[0].uncertainty ?? "", /Measured low latency/);
+  assert.equal(audited[0].assessments[1].status, "UNKNOWN");
+  assert.match(audited[0].assessments[1].uncertainty ?? "", /Lossless layer-preserving/);
+  assert.equal(audited[0].assessments[2].status, "UNKNOWN");
+
+  // Third-party directory urlKind strips candidate.url to null so directory pages never become identity
+  const dirOnlyPayload = JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [
+      {
+        name: "Vendor App",
+        url: dirUrl,
+        urlKind: "third_party_directory",
+        summary: "Vector app",
+        assessments: reqs.map((r) => ({
+          requirementKey: r.key,
+          status: "UNKNOWN",
+          evidence: null,
+          sourceUrl: null,
+          uncertainty: "Verify directly.",
+          clauses: [],
+        })),
+      },
+    ],
+  });
+  const strippedDir = validateAudit(dirOnlyPayload, drafts, reqs, snippets);
+  assert.equal(strippedDir[0].url, null);
+
+  // 3. Dedicated AI_DISCOVERY_VERIFIER_MODEL override & Exa excludeDomains
+  const seenModels: string[] = [];
+  const seenExaBodies: Array<{ excludeDomains?: string[] }> = [];
+  const modelAdapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
+    const u = String(endpoint);
+    if (u.includes("api.exa.ai")) {
+      seenExaBodies.push(JSON.parse(String(init?.body)) as { excludeDomains?: string[] });
+      return Response.json({
+        results: [{ title: "Vendor App", url: officialUrl, highlights: [snippets[0].snippet] }],
+      });
+    }
+    const body = JSON.parse(String(init?.body)) as { model?: string };
+    seenModels.push(body.model ?? "");
+    const payload = seenModels.length === 1
+      ? JSON.stringify({
+          schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+          candidates: [{ ...drafts[0], url: officialUrl }],
+        })
+      : auditPayload;
+    return Response.json({ choices: [{ message: { content: payload } }] });
+  });
+  const aiCfg = loadAiAssistConfig({
+    AI_SPEC_ASSIST_ENABLED: "true",
+    AI_SPEC_PROVIDER: "openai",
+    OPENAI_API_KEY: "oa-key",
+    AI_SPEC_MODEL: "gpt-4o-mini",
+  });
+  const discCfg = loadAiDiscoveryConfig(
+    {
+      AI_DISCOVERY_ENABLED: "true",
+      AI_DISCOVERY_PROVIDER: "exa",
+      EXA_API_KEY: "exa-key",
+      AI_DISCOVERY_VERIFIER_MODEL: "gpt-5-mini",
+    },
+    { aiConfig: aiCfg },
+  );
+  assert.equal(discCfg.verifierModel, "gpt-5-mini");
+  await modelAdapter.discoverExternalSolutions(
+    {
+      title: "Vector Editor",
+      description: "Test",
+      deliverable: "App",
+      tags: ["vector"],
+      requirements: reqs,
+    },
+    discCfg,
+    aiCfg,
+  );
+  assert.deepEqual(seenModels, ["gpt-4o-mini", "gpt-5-mini"]);
+  assert.ok(seenExaBodies[0]?.excludeDomains?.includes("alternativeto.net"));
+
+  // 4. Cross-tab quota sync wiring in ExistingSolutionsMatrix
+  const matrix = readFileSync(
+    path.join(process.cwd(), "src/components/ExistingSolutionsMatrix.tsx"),
+    "utf8",
+  );
+  assert.match(matrix, /BroadcastChannel\("getreqs-ai-quota"\)/);
+  assert.match(matrix, /cache:\s*"no-store"/);
+  assert.match(matrix, /addEventListener\("pageshow"/);
 });
