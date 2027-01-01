@@ -20,6 +20,9 @@ import { getEffectiveAccountTier, type SubscriptionPlanType } from "../entitleme
 import {
   WebhookBindingError,
   evaluateSubscriptionWatermark,
+  type DiscoveryTopupDisputeInput,
+  type DiscoveryTopupGrantedInput,
+  type DiscoveryTopupRefundInput,
   type RewardDisputeTransitionInput,
   type RewardFundedTransitionInput,
   type RewardRefundTransitionInput,
@@ -330,6 +333,142 @@ export function createPrismaWebhookRunner(prisma: PrismaClient): TransactionalWe
                 data: { status: "DISPUTED" },
               });
             }
+          },
+
+          async applyDiscoveryTopupGranted(
+            input: DiscoveryTopupGrantedInput,
+          ): Promise<{ applied: boolean }> {
+            const lockedUser = await ptx.$queryRaw<Array<{ id: string; stripeCustomerId: string | null }>>`
+              SELECT "id", "stripeCustomerId" FROM "User" WHERE "id" = ${input.userId} FOR UPDATE
+            `;
+            if (lockedUser.length === 0) {
+              throw new WebhookBindingError(400, `No user found for discovery top-up "${input.checkoutSessionId}".`);
+            }
+            if (
+              !input.stripeCustomerId ||
+              lockedUser[0].stripeCustomerId !== input.stripeCustomerId
+            ) {
+              throw new WebhookBindingError(400, "Stripe customer binding mismatch on discovery top-up.");
+            }
+
+            const purchaseId = `aic_${randomBytes(12).toString("hex")}`;
+            const inserted = await ptx.$queryRaw<Array<{ id: string }>>`
+              INSERT INTO "AiCreditPurchase" (
+                "id", "userId", "creditScope", "stripeCheckoutSessionId", "stripePaymentIntentId",
+                "amountCents", "currency", "creditsGranted", "creditsRevoked", "status", "grantedAt", "updatedAt"
+              )
+              VALUES (
+                ${purchaseId}, ${input.userId}, 'DISCOVERY', ${input.checkoutSessionId}, ${input.externalPaymentIntentId},
+                ${input.amountCents}, ${input.currency}, ${input.creditsGranted}, 0,
+                'GRANTED'::"AiCreditPurchaseStatus", ${input.grantedAt}, NOW() AT TIME ZONE 'UTC'
+              )
+              ON CONFLICT ("stripeCheckoutSessionId") DO NOTHING
+              RETURNING "id"
+            `;
+            if (inserted.length === 0) {
+              return { applied: false };
+            }
+
+            await ptx.$executeRaw`
+              UPDATE "User"
+              SET "aiDiscoveryBonusCredits" = "aiDiscoveryBonusCredits" + ${input.creditsGranted},
+                  "updatedAt" = NOW() AT TIME ZONE 'UTC'
+              WHERE "id" = ${input.userId}
+            `;
+            return { applied: true };
+          },
+
+          async applyDiscoveryTopupRefunded(
+            input: DiscoveryTopupRefundInput,
+          ): Promise<{ matched: boolean }> {
+            const locked = await ptx.$queryRaw<
+              Array<{
+                id: string;
+                userId: string;
+                amountCents: number;
+                currency: string;
+                creditsGranted: number;
+                creditsRevoked: number;
+                status: string;
+              }>
+            >`
+              SELECT "id", "userId", "amountCents", "currency", "creditsGranted", "creditsRevoked", "status"::text AS "status"
+              FROM "AiCreditPurchase"
+              WHERE "stripePaymentIntentId" = ${input.externalPaymentIntentId}
+              FOR UPDATE
+            `;
+            const purchase = locked[0];
+            if (!purchase) return { matched: false };
+            if (purchase.currency.toLowerCase() !== input.currency.toLowerCase()) {
+              throw new WebhookBindingError(400, "Refund currency does not match top-up purchase currency.");
+            }
+            const denominator = Math.max(purchase.amountCents, input.amountCapturedCents);
+            const ratio = Math.min(1, input.amountRefundedCents / denominator);
+            const targetRevoked = Math.min(
+              purchase.creditsGranted,
+              Math.max(purchase.creditsRevoked, Math.ceil(ratio * purchase.creditsGranted)),
+            );
+            const delta = Math.max(0, targetRevoked - purchase.creditsRevoked);
+            const nextStatus =
+              targetRevoked >= purchase.creditsGranted ? "REFUNDED" : "PARTIALLY_REFUNDED";
+
+            await ptx.$executeRaw`
+              UPDATE "AiCreditPurchase"
+              SET "creditsRevoked" = ${targetRevoked},
+                  "status" = ${nextStatus}::"AiCreditPurchaseStatus",
+                  "updatedAt" = NOW() AT TIME ZONE 'UTC'
+              WHERE "id" = ${purchase.id}
+            `;
+            if (delta > 0) {
+              await ptx.$executeRaw`
+                UPDATE "User"
+                SET "aiDiscoveryBonusCredits" = GREATEST(0, "aiDiscoveryBonusCredits" - ${delta}),
+                    "updatedAt" = NOW() AT TIME ZONE 'UTC'
+                WHERE "id" = ${purchase.userId}
+              `;
+            }
+            return { matched: true };
+          },
+
+          async applyDiscoveryTopupDisputed(
+            input: DiscoveryTopupDisputeInput,
+          ): Promise<{ matched: boolean }> {
+            const locked = await ptx.$queryRaw<
+              Array<{
+                id: string;
+                userId: string;
+                currency: string;
+                creditsGranted: number;
+                creditsRevoked: number;
+              }>
+            >`
+              SELECT "id", "userId", "currency", "creditsGranted", "creditsRevoked"
+              FROM "AiCreditPurchase"
+              WHERE "stripePaymentIntentId" = ${input.externalPaymentIntentId}
+              FOR UPDATE
+            `;
+            const purchase = locked[0];
+            if (!purchase) return { matched: false };
+            if (purchase.currency.toLowerCase() !== input.currency.toLowerCase()) {
+              throw new WebhookBindingError(400, "Dispute currency does not match top-up purchase currency.");
+            }
+            const delta = Math.max(0, purchase.creditsGranted - purchase.creditsRevoked);
+            await ptx.$executeRaw`
+              UPDATE "AiCreditPurchase"
+              SET "creditsRevoked" = ${purchase.creditsGranted},
+                  "status" = 'DISPUTED'::"AiCreditPurchaseStatus",
+                  "updatedAt" = NOW() AT TIME ZONE 'UTC'
+              WHERE "id" = ${purchase.id}
+            `;
+            if (delta > 0) {
+              await ptx.$executeRaw`
+                UPDATE "User"
+                SET "aiDiscoveryBonusCredits" = GREATEST(0, "aiDiscoveryBonusCredits" - ${delta}),
+                    "updatedAt" = NOW() AT TIME ZONE 'UTC'
+                WHERE "id" = ${purchase.userId}
+              `;
+            }
+            return { matched: true };
           },
         };
 

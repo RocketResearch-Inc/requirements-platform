@@ -29,6 +29,7 @@ const requiredMigrations = [
   "20261228130000_project_comments",
   "20261228215000_builder_claims_and_acceptance_checks",
   "20261231020000_project_alternatives",
+  "20270101010000_ai_discovery_credit_topups",
 ];
 
 function launch(binary, args, cwd, onStderr) {

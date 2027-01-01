@@ -10,7 +10,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
       SELECT 1 FROM unnest(ARRAY[
         'User', 'Account', 'Session', 'VerificationToken', 'Subscription', 'Project',
         'RequirementItem', 'ProjectVote', 'ProjectInvite', 'PendingProjectInvite', 'PendingInviteRecipient', 'Solution', 'SolutionRequirementResponse',
-        'SolutionComment', 'ProjectComment', 'ProjectBuilderClaim', 'ProjectAlternative', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
+        'SolutionComment', 'ProjectComment', 'ProjectBuilderClaim', 'ProjectAlternative', 'AiCreditPurchase', 'Bounty', 'Payout', 'ProjectStar', 'ServicePledge', 'ProjectImage',
         'StripeWebhookEvent', 'AbuseReport', 'ModerationAuditLog', 'SavedFilter', 'WriteRateLimitCounter',
         'BetaRemoval', 'BetaEnrollment', 'BetaRemovalDeletionDue', 'ModerationNotice'
       ]) AS required(name)
@@ -21,7 +21,7 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
         AND attnotnull AND NOT atthasdef AND NOT attisdropped
     ) AND NOT EXISTS (
       SELECT 1 FROM (VALUES
-        ('User', 'feedInstructionsDismissedAt'), ('User', 'showProBadge'), ('User', 'pinnedSolutionId'),
+        ('User', 'feedInstructionsDismissedAt'), ('User', 'showProBadge'), ('User', 'pinnedSolutionId'), ('User', 'aiDiscoveryBonusCredits'),
         ('Project', 'featuredUntil'), ('Project', 'acceptanceChecks'), ('Subscription', 'lastStripeEventCreatedAt'),
         ('Subscription', 'lastStripeEventId')
       ) AS required(relation, field)
@@ -62,6 +62,9 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     AND has_table_privilege('"ProjectAlternative"', 'INSERT')
     AND has_table_privilege('"ProjectAlternative"', 'UPDATE')
     AND has_table_privilege('"ProjectAlternative"', 'DELETE')
+    AND has_table_privilege('"AiCreditPurchase"', 'SELECT')
+    AND has_table_privilege('"AiCreditPurchase"', 'INSERT')
+    AND has_table_privilege('"AiCreditPurchase"', 'UPDATE')
     AND has_column_privilege('"PendingInviteRecipient"', 'userId', 'UPDATE')
     AND has_table_privilege('"PendingProjectInvite"', 'DELETE')
     AND has_any_column_privilege('"PendingProjectInvite"', 'UPDATE')

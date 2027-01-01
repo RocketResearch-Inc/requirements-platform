@@ -22,6 +22,7 @@ import {
   selectVisibleStarredProjects,
 } from "@/lib/account-summary";
 import { formatBountyListLabel, isSimulatedBounty } from "@/lib/bounty-display";
+import { loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
 import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
@@ -58,7 +59,11 @@ async function enrolledShares(userId: string, email: string | null, page: number
 }
 
 export default async function AccountPage({ searchParams }: {
-  searchParams: Promise<{ sharedPage?: string | string[]; checkout?: string | string[] }>;
+  searchParams: Promise<{
+    sharedPage?: string | string[];
+    checkout?: string | string[];
+    topup?: string | string[];
+  }>;
 }) {
   const config = getConfig();
   const user = await getCurrentEntitlementUser().catch(() => null);
@@ -67,9 +72,11 @@ export default async function AccountPage({ searchParams }: {
     redirect("/signin?returnTo=/account");
   }
 
-  const { sharedPage, checkout } = await searchParams;
+  const { sharedPage, checkout, topup } = await searchParams;
   const checkoutStatus =
     checkout === "returned" || checkout === "cancelled" ? checkout : null;
+  const topupStatus =
+    topup === "returned" || topup === "cancelled" ? topup : null;
   const page = config.selfEnrollBeta && typeof sharedPage === "string" && /^[1-9][0-9]{0,5}$/.test(sharedPage)
     ? Number(sharedPage) : 1;
   const normalizedEmail = user.email?.trim().toLowerCase() ?? null;
@@ -228,9 +235,19 @@ export default async function AccountPage({ searchParams }: {
   const billingAccount = db.user
     ? await db.user.findUnique({
         where: { id: user.id },
-        select: { stripeCustomerId: true, username: true, name: true, bio: true, image: true },
+        select: {
+          stripeCustomerId: true,
+          username: true,
+          name: true,
+          bio: true,
+          image: true,
+          aiDiscoveryBonusCredits: true,
+        },
       })
     : null;
+  const discoveryTopupConfig = toPublicTopupConfig(
+    loadDiscoveryTopupConfig(process.env, { proBillingEnabled: config.proBillingEnabled }),
+  );
 
   const moreShares = config.selfEnrollBeta && candidateInvites.length > sharesPerPage;
   const sharedPrivateInvites = selectActiveSharedPrivateProjects(
@@ -403,6 +420,9 @@ export default async function AccountPage({ searchParams }: {
         proAnnualPriceLabel={config.proAnnualPriceLabel}
         hasStripeCustomer={Boolean(billingAccount?.stripeCustomerId)}
         checkoutStatus={checkoutStatus}
+        topupStatus={topupStatus}
+        discoveryBonusCredits={billingAccount?.aiDiscoveryBonusCredits ?? 0}
+        discoveryTopupConfig={discoveryTopupConfig}
         aiSpecAssistEnabled={canAccessAiPilot(user) && config.aiRequirePro && config.aiSpecAssistEnabled}
         aiPixelArtEnabled={canAccessAiPilot(user) && config.aiRequirePro && config.aiPixelArtEnabled}
         aiSpecMonthlyLimit={config.aiSpecMonthlyLimit}

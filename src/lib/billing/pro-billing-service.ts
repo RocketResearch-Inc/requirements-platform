@@ -12,7 +12,11 @@
 
 import { createHash } from "node:crypto";
 import type { PlatformConfig } from "../config.ts";
-import type { EntitlementUser } from "../entitlements.ts";
+import { isProMemberActive, type EntitlementUser } from "../entitlements.ts";
+import {
+  validateTopupDollarAmount,
+  type DiscoveryTopupConfig,
+} from "./topup-config.ts";
 
 export function buildStripeCustomerIdempotencyKey(userId: string, email: string): string {
   const digest = createHash("sha256")
@@ -38,6 +42,16 @@ export interface ProStripeGateway {
   createProCheckoutSession(params: {
     customerId: string;
     priceId: string;
+    userId: string;
+    successUrl: string;
+    cancelUrl: string;
+  }): Promise<{ sessionId: string; url: string | null }>;
+  createTopupCheckoutSession?(params: {
+    customerId: string;
+    unitPriceId: string;
+    dollars: number;
+    minDollars: number;
+    maxDollars: number;
     userId: string;
     successUrl: string;
     cancelUrl: string;
@@ -106,6 +120,42 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
         metadata: { app: "getreqs", userId, tier: "PRO" },
         subscription_data: {
           metadata: { app: "getreqs", userId, tier: "PRO" },
+        },
+        success_url: successUrl,
+        cancel_url: cancelUrl,
+      });
+      return { sessionId: session.id, url: session.url ?? null };
+    },
+
+    async createTopupCheckoutSession({
+      customerId,
+      unitPriceId,
+      dollars,
+      minDollars,
+      maxDollars,
+      userId,
+      successUrl,
+      cancelUrl,
+    }) {
+      const stripe = await getClient();
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        customer: customerId,
+        line_items: [
+          {
+            price: unitPriceId,
+            quantity: dollars,
+            adjustable_quantity: {
+              enabled: true,
+              minimum: minDollars,
+              maximum: maxDollars,
+            },
+          },
+        ],
+        allow_promotion_codes: false,
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId },
+        payment_intent_data: {
+          metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId },
         },
         success_url: successUrl,
         cancel_url: cancelUrl,
@@ -244,6 +294,124 @@ export async function startProBillingPortal(params: {
       ok: false,
       statusCode: 502,
       error: "Unable to open Stripe Customer Portal.",
+    };
+  }
+}
+
+export type CreateTopupCheckoutOutcome =
+  | {
+      ok: true;
+      statusCode: 200;
+      checkoutUrl: string;
+      sessionId: string;
+      dollars: number;
+      credits: number;
+    }
+  | { ok: false; statusCode: 400 | 401 | 403 | 502 | 503; error: string };
+
+const ALLOWED_TOPUP_RETURN_PATHS = new Set(["/account", "/spec-builder"]);
+
+export async function startDiscoveryTopupCheckout(params: {
+  user: EntitlementUser | null;
+  dollars: unknown;
+  returnPath?: unknown;
+  config: Pick<PlatformConfig, "proBillingEnabled" | "appUrl">;
+  topupConfig: DiscoveryTopupConfig;
+  repo: ProBillingRepository;
+  gateway: ProStripeGateway;
+}): Promise<CreateTopupCheckoutOutcome> {
+  if (!params.user) {
+    return { ok: false, statusCode: 401, error: "Sign in to top up discovery credits." };
+  }
+  if (!isProMemberActive(params.user)) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: "An active Pro or Official membership is required before purchasing top-up credits.",
+    };
+  }
+  if (
+    !params.config.proBillingEnabled ||
+    !params.topupConfig.enabled ||
+    !params.topupConfig.unitPriceId ||
+    !params.gateway.createTopupCheckoutSession
+  ) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Discovery credit top-ups are not enabled on this deployment.",
+    };
+  }
+
+  const amount = validateTopupDollarAmount(params.dollars, params.topupConfig);
+  if (!amount.ok) {
+    return { ok: false, statusCode: 400, error: amount.error };
+  }
+
+  const record = await params.repo.findBillingUser(params.user.id);
+  const email = record?.email?.trim() || params.user.email?.trim() || "";
+  if (
+    !record ||
+    !email ||
+    !params.user.emailVerified ||
+    record.id !== params.user.id ||
+    email.toLowerCase() !== params.user.email.trim().toLowerCase()
+  ) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: "A verified account email address is required before starting checkout.",
+    };
+  }
+
+  const safeReturnPath =
+    typeof params.returnPath === "string" && ALLOWED_TOPUP_RETURN_PATHS.has(params.returnPath.trim())
+      ? params.returnPath.trim()
+      : "/account";
+
+  try {
+    let customerId = record.stripeCustomerId?.trim() || "";
+    if (!customerId) {
+      const created = await params.gateway.createCustomer({ email, userId: record.id });
+      customerId = created.customerId;
+      const persisted = await params.repo.saveStripeCustomerId(record.id, customerId);
+      if (typeof persisted === "string" && persisted.trim().length > 0) {
+        customerId = persisted.trim();
+      }
+    }
+
+    const session = await params.gateway.createTopupCheckoutSession({
+      customerId,
+      unitPriceId: params.topupConfig.unitPriceId,
+      dollars: amount.dollars,
+      minDollars: params.topupConfig.minDollars,
+      maxDollars: params.topupConfig.maxDollars,
+      userId: record.id,
+      successUrl: `${params.config.appUrl}${safeReturnPath}?topup=returned`,
+      cancelUrl: `${params.config.appUrl}${safeReturnPath}?topup=cancelled`,
+    });
+
+    if (!session.url) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: "Stripe Checkout did not return a redirect URL.",
+      };
+    }
+
+    return {
+      ok: true,
+      statusCode: 200,
+      checkoutUrl: session.url,
+      sessionId: session.sessionId,
+      dollars: amount.dollars,
+      credits: amount.credits,
+    };
+  } catch {
+    return {
+      ok: false,
+      statusCode: 502,
+      error: "Unable to start Stripe Checkout for top-up credits.",
     };
   }
 }

@@ -35,6 +35,14 @@ interface ProMembershipPanelProps {
   proAnnualPriceLabel?: string;
   hasStripeCustomer?: boolean;
   checkoutStatus?: "returned" | "cancelled" | null;
+  topupStatus?: "returned" | "cancelled" | null;
+  discoveryBonusCredits?: number;
+  discoveryTopupConfig?: {
+    enabled: boolean;
+    creditsPerDollar: number;
+    minDollars: number;
+    maxDollars: number;
+  };
   aiSpecAssistEnabled?: boolean;
   aiPixelArtEnabled?: boolean;
   aiSpecMonthlyLimit?: number;
@@ -53,6 +61,9 @@ export function ProMembershipPanel({
   proAnnualPriceLabel = "$10/year",
   hasStripeCustomer = false,
   checkoutStatus = null,
+  topupStatus = null,
+  discoveryBonusCredits = 0,
+  discoveryTopupConfig,
   aiSpecAssistEnabled = false,
   aiPixelArtEnabled = false,
   aiSpecMonthlyLimit = 12,
@@ -67,14 +78,56 @@ export function ProMembershipPanel({
   const [showProBadge, setShowProBadge] = useState(initialShowProBadge);
   const [pinnedId, setPinnedId] = useState<string>(initialPinnedId ?? "");
   const [busy, setBusy] = useState(false);
+  const minTopupDollars = discoveryTopupConfig?.minDollars ?? 5;
+  const maxTopupDollars = discoveryTopupConfig?.maxDollars ?? 100;
+  const creditsPerDollar = discoveryTopupConfig?.creditsPerDollar ?? 10;
+  const [topupDollarsInput, setTopupDollarsInput] = useState(String(minTopupDollars));
+  const parsedTopupDollars = /^\d+$/.test(topupDollarsInput.trim())
+    ? Number.parseInt(topupDollarsInput.trim(), 10)
+    : Number.NaN;
+  const validTopupDollars =
+    Number.isSafeInteger(parsedTopupDollars) &&
+    parsedTopupDollars >= minTopupDollars &&
+    parsedTopupDollars <= maxTopupDollars;
   const [notice, setNotice] = useState<string | null>(
-    checkoutStatus === "returned"
-      ? "Returned from Stripe Checkout. Pro Membership utilities activate automatically once Stripe confirms your payment."
-      : checkoutStatus === "cancelled"
-        ? "Stripe Checkout was cancelled. No charge was made."
-        : null,
+    topupStatus === "returned"
+      ? "Returned from Stripe Checkout. Discovery bonus credits appear automatically once Stripe confirms your payment."
+      : topupStatus === "cancelled"
+        ? "Top-up checkout was cancelled. No charge was made."
+        : checkoutStatus === "returned"
+          ? "Returned from Stripe Checkout. Pro Membership utilities activate automatically once Stripe confirms your payment."
+          : checkoutStatus === "cancelled"
+            ? "Stripe Checkout was cancelled. No charge was made."
+            : null,
   );
   const [error, setError] = useState<string | null>(null);
+
+  async function handleStartTopupCheckout() {
+    if (!validTopupDollars) {
+      setError(`Choose a whole-dollar top-up amount between $${minTopupDollars} and $${maxTopupDollars}.`);
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/billing/topup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dollars: parsedTopupDollars, returnPath: "/account" }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+      if (!res.ok || !json.checkoutUrl) {
+        setError(json.error ?? "Could not start Stripe Checkout for top-up credits.");
+        return;
+      }
+      window.location.assign(json.checkoutUrl);
+    } catch {
+      setError("Network error starting Stripe Checkout.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleStartProCheckout() {
     setError(null);
@@ -361,6 +414,78 @@ export function ProMembershipPanel({
               >
                 Open Composer →
               </Link>
+            </div>
+          )}
+          {(discoveryTopupConfig?.enabled || discoveryBonusCredits > 0) && (
+            <div className="space-y-3 rounded-xl border border-emerald-400/25 bg-emerald-400/5 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
+                    <CreditCard size={13} aria-hidden="true" />
+                    <span>Discovery Credit Top-Ups</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Bonus balance:{" "}
+                    <strong className="text-emerald-200">
+                      {discoveryBonusCredits} credit{discoveryBonusCredits === 1 ? "" : "s"}
+                    </strong>{" "}
+                    (non-expiring; spent only after your monthly discovery allowance runs out).
+                  </p>
+                </div>
+                {discoveryTopupConfig?.enabled && (
+                  <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-200">
+                    {creditsPerDollar} credits / $1 · ${minTopupDollars} min
+                  </span>
+                )}
+              </div>
+              {discoveryTopupConfig?.enabled && (
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {[5, 10, 20]
+                      .filter((amt) => amt >= minTopupDollars && amt <= maxTopupDollars)
+                      .map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setTopupDollarsInput(String(amt))}
+                          className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition ${
+                            parsedTopupDollars === amt
+                              ? "border-emerald-400 bg-emerald-400/20 text-emerald-100"
+                              : "border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-400/50"
+                          }`}
+                        >
+                          ${amt} ({amt * creditsPerDollar})
+                        </button>
+                      ))}
+                  </div>
+                  <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-300">
+                    <span>Custom $</span>
+                    <input
+                      type="number"
+                      min={minTopupDollars}
+                      max={maxTopupDollars}
+                      step={1}
+                      inputMode="numeric"
+                      aria-label="Top-up amount in USD"
+                      value={topupDollarsInput}
+                      onChange={(e) => setTopupDollarsInput(e.target.value)}
+                      className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100 focus:border-emerald-400 focus:outline-none"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busy || !validTopupDollars}
+                    onClick={handleStartTopupCheckout}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-3 py-1.5 font-semibold text-emerald-100 hover:border-emerald-400/70 disabled:opacity-50"
+                  >
+                    <CreditCard size={12} aria-hidden="true" />
+                    {validTopupDollars
+                      ? `Add +${parsedTopupDollars * creditsPerDollar} credits ($${parsedTopupDollars})`
+                      : `Min $${minTopupDollars}`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {/* 1. Saved Multi-Tag & Query Filters */}

@@ -175,6 +175,16 @@ export function ExistingSolutionsMatrix({
   const [refreshingQuota, setRefreshingQuota] = useState(false);
   const [localDiscoveryQuota, setLocalDiscoveryQuota] = useState<QuotaBadge | null>(null);
   const [localSharedQuota, setLocalSharedQuota] = useState<QuotaBadge | null>(null);
+  const [bonusCredits, setBonusCredits] = useState<number | null>(null);
+  const [topupConfig, setTopupConfig] = useState<{
+    enabled: boolean;
+    creditsPerDollar: number;
+    minDollars: number;
+    maxDollars: number;
+  } | null>(null);
+  const [showInlineTopup, setShowInlineTopup] = useState(false);
+  const [inlineTopupDollars, setInlineTopupDollars] = useState("5");
+  const [startingTopup, setStartingTopup] = useState(false);
 
   const discoveryQuota = onUpdateQuota ? (liftedDiscoveryQuota ?? null) : localDiscoveryQuota;
   const sharedDiscoveryQuota = onUpdateQuota ? (liftedSharedQuota ?? null) : localSharedQuota;
@@ -207,7 +217,8 @@ export function ExistingSolutionsMatrix({
     [onUpdateQuota],
   );
 
-  const personalQuotaExhausted = discoveryQuota !== null && discoveryQuota.remaining === 0;
+  const personalQuotaExhausted =
+    discoveryQuota !== null && discoveryQuota.remaining === 0 && (bonusCredits ?? 0) === 0;
   const sharedQuotaExhausted = sharedDiscoveryQuota !== null && sharedDiscoveryQuota.remaining === 0;
   const discoveryQuotaExhausted = personalQuotaExhausted || sharedQuotaExhausted;
 
@@ -373,6 +384,8 @@ export function ExistingSolutionsMatrix({
         transientOnly?: boolean;
         quota?: QuotaBadge;
         sharedQuota?: QuotaBadge;
+        bonusCredits?: number;
+        topup?: { enabled: boolean; creditsPerDollar: number; minDollars: number; maxDollars: number };
         scope?: "personal" | "shared";
         error?: string;
       };
@@ -388,6 +401,12 @@ export function ExistingSolutionsMatrix({
           : undefined;
       if (nextPersonal !== undefined || nextShared !== undefined) {
         if (mounted.current) applyQuotaUpdate(nextPersonal, nextShared);
+      }
+      if (mounted.current && typeof json.bonusCredits === "number") {
+        setBonusCredits(json.bonusCredits);
+      }
+      if (mounted.current && json.topup) {
+        setTopupConfig(json.topup);
       }
       if (!mounted.current) return;
       if (res.ok && json.groundedAnswer) {
@@ -443,9 +462,13 @@ export function ExistingSolutionsMatrix({
           const json = (await res.json()) as {
             quota?: QuotaBadge | null;
             sharedQuota?: QuotaBadge | null;
+            bonusCredits?: number;
+            topup?: { enabled: boolean; creditsPerDollar: number; minDollars: number; maxDollars: number };
           };
           if (mounted.current && !refreshPendingRef.current && !scanBusyRef.current) {
             applyQuotaUpdate(json.quota ?? null, json.sharedQuota ?? null);
+            if (typeof json.bonusCredits === "number") setBonusCredits(json.bonusCredits);
+            if (json.topup) setTopupConfig(json.topup);
           }
         } while (mounted.current && refreshPendingRef.current && !scanBusyRef.current);
         if (options?.broadcast) broadcastQuotaUpdate();
@@ -459,9 +482,42 @@ export function ExistingSolutionsMatrix({
     [applyQuotaUpdate, broadcastQuotaUpdate],
   );
 
+  async function handleStartInlineTopup() {
+    if (!topupConfig?.enabled) return;
+    const dollars = /^\d+$/.test(inlineTopupDollars.trim())
+      ? Number.parseInt(inlineTopupDollars.trim(), 10)
+      : Number.NaN;
+    if (!Number.isSafeInteger(dollars) || dollars < topupConfig.minDollars || dollars > topupConfig.maxDollars) {
+      setInternalError(`Choose a whole-dollar top-up between $${topupConfig.minDollars} and $${topupConfig.maxDollars}.`);
+      return;
+    }
+    setStartingTopup(true);
+    setInternalError(null);
+    try {
+      const res = await fetch("/api/billing/topup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dollars, returnPath: "/spec-builder" }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+      if (!res.ok || !json.checkoutUrl) {
+        setInternalError(json.error ?? "Could not start Stripe Checkout for top-up credits.");
+        return;
+      }
+      window.location.assign(json.checkoutUrl);
+    } catch {
+      setInternalError("Network error starting Stripe Checkout.");
+    } finally {
+      if (mounted.current) setStartingTopup(false);
+    }
+  }
+
   // Instant cross-tab quota sync via BroadcastChannel + resilient focus/visibility/pageshow fallback.
   useEffect(() => {
     if (!aiDiscoveryEnabled) return;
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("topup") === "returned") {
+      void handleRefreshQuota({ broadcast: true });
+    }
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       try {
@@ -852,6 +908,11 @@ export function ExistingSolutionsMatrix({
                     : ""}
                 </span>
               )}
+              {typeof bonusCredits === "number" && bonusCredits > 0 && (
+                <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                  +{bonusCredits} bonus credit{bonusCredits === 1 ? "" : "s"}
+                </span>
+              )}
               {sharedDiscoveryQuota && (
                 <span>
                   Shared daily site capacity:{" "}
@@ -873,11 +934,63 @@ export function ExistingSolutionsMatrix({
                 <RefreshCw size={10} className={refreshingQuota ? "animate-spin" : ""} aria-hidden="true" />
                 {refreshingQuota ? "Refreshing..." : "Refresh balance"}
               </button>
+              {topupConfig?.enabled && (
+                <button
+                  type="button"
+                  onClick={() => setShowInlineTopup((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:border-emerald-400/70"
+                >
+                  {showInlineTopup ? "Hide top-up" : `Top up ($${topupConfig.minDollars}+)`}
+                </button>
+              )}
               {discoveryQuotaExhausted && (
                 <span className="text-emerald-300">
                   Copy Research Prompt + Import Matrix JSON remain available at $0 cost.
                 </span>
               )}
+            </div>
+          )}
+          {topupConfig?.enabled && (showInlineTopup || personalQuotaExhausted) && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-400/25 bg-emerald-400/5 px-3 py-2 text-[11px] text-slate-300">
+              <span className="font-semibold text-emerald-200">
+                Add non-expiring discovery credits ({topupConfig.creditsPerDollar}/$1 · ${topupConfig.minDollars} min):
+              </span>
+              {[5, 10, 20]
+                .filter((amt) => amt >= topupConfig.minDollars && amt <= topupConfig.maxDollars)
+                .map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    disabled={startingTopup}
+                    onClick={() => setInlineTopupDollars(String(amt))}
+                    className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                      inlineTopupDollars.trim() === String(amt)
+                        ? "border-emerald-400 bg-emerald-400/20 text-emerald-100"
+                        : "border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-400/50"
+                    }`}
+                  >
+                    ${amt} ({amt * topupConfig.creditsPerDollar})
+                  </button>
+                ))}
+              <input
+                type="number"
+                min={topupConfig.minDollars}
+                max={topupConfig.maxDollars}
+                step={1}
+                inputMode="numeric"
+                aria-label="Custom top-up amount in USD"
+                value={inlineTopupDollars}
+                onChange={(e) => setInlineTopupDollars(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={startingTopup}
+                onClick={() => void handleStartInlineTopup()}
+                className="rounded border border-emerald-400/40 bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-100 hover:border-emerald-400/70 disabled:opacity-50"
+              >
+                {startingTopup ? "Redirecting..." : "Buy credits"}
+              </button>
             </div>
           )}
         </div>
