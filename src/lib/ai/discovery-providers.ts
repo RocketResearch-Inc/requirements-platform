@@ -20,6 +20,7 @@ import {
   formatStructuredPlan,
   sanitizeExternalHttpsUrl,
   type AlternativeCandidate,
+  type AlternativeCellStatus,
   type MatrixRequirementRef,
   type RejectedCandidateRef,
 } from "../existing-solutions.ts";
@@ -716,26 +717,38 @@ export function buildExaQueriesFromSpec(input: ExternalDiscoveryInput): [string,
   return [primary, docsAndPricing + " official features documentation pricing"];
 }
 
+function truncateAtWordBoundary(text: string, maxLength: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLength) return clean;
+  const slice = clean.slice(0, maxLength + 1);
+  const lastSpace = slice.lastIndexOf(" ");
+  if (lastSpace >= Math.floor(maxLength * 0.5)) {
+    return slice.slice(0, lastSpace).trim();
+  }
+  return clean.slice(0, maxLength).trim();
+}
+
 export function buildExaCandidateFollowUpQuery(
   candidate: { name: string; url?: string | null },
   input: ExternalDiscoveryInput,
 ): string {
-  const name = candidate.name.replace(/["\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const name = truncateAtWordBoundary(candidate.name.replace(/["\r\n]+/g, " "), 60);
   const mustReqs = input.requirements.filter((r) => r.priority === "MUST_HAVE");
   const allReqText = mustReqs.map((r) => r.title).join(" ");
   const extensions = [
     ...new Set((allReqText.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.toLowerCase())),
   ].slice(0, 4);
-  const mustSummary = mustReqs
-    .slice(0, 2)
-    .map((r) => r.title.slice(0, 45))
-    .join(" ");
-  return [`"${name}"`, extensions.join(" "), mustSummary, "import pricing comparison privacy"]
+  const primaryMust = mustReqs[0] ? truncateAtWordBoundary(mustReqs[0].title, 55) : "";
+  const exclusionMust = mustReqs.slice(1).find((r) => /\b(?:no|without|zero)\b/i.test(r.title));
+  const secondMust = exclusionMust ?? mustReqs[1];
+  const secondSummary = secondMust ? truncateAtWordBoundary(secondMust.title, 45) : "";
+  const base = [`"${name}"`, extensions.join(" "), primaryMust, secondSummary]
     .filter(Boolean)
     .join(" ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 220);
+    .trim();
+  const suffix = /\bimport\b/i.test(base) ? "pricing comparison privacy" : "import pricing comparison privacy";
+  return truncateAtWordBoundary(`${base} ${suffix}`, 220);
 }
 
 const EXA_EXCLUDED_DIRECTORY_DOMAINS = [
@@ -916,12 +929,32 @@ async function fetchExternalSnippets(
   throw new Error(`Unsupported snippet provider: ${String(discoveryConfig.provider)}`);
 }
 
-// Stable listing IDs, not display names or URL slugs, bind a store/repo
-// to a developer site. The App Store listing links to this developer domain.
-// https://apps.apple.com/us/app/linearity-curve-graphic-art/id1219074514
-const reviewedListings = new Map([
-  ["appstore:1219074514", { host: "host:linearity.io", product: "linearity curve" }],
+// Domain-agnostic store/repo <-> vendor host verification.
+// Never hardcodes product IDs or brand tables: an official store or repository
+// listing only links to a vendor host when the retrieved listing itself names
+// the candidate and explicitly links to (or cites) that vendor host.
+const GENERIC_VENDOR_HOSTS = new Set([
+  "apple.com",
+  "google.com",
+  "github.com",
+  "gitlab.com",
+  "youtube.com",
+  "reddit.com",
+  "medium.com",
+  "wikipedia.org",
 ]);
+
+function listingExplicitlyReferencesHost(listingText: string, hostIdentity: string): boolean {
+  const urls = listingText.match(/https:\/\/[^\s<>"')\]}]+/gi) ?? [];
+  for (const rawUrl of urls) {
+    const cleaned = rawUrl.replace(/[.,;:!?]+$/, "");
+    if (extractCandidateIdentityKey(cleaned) === hostIdentity) return true;
+  }
+  const hostDomain = hostIdentity.replace(/^host:/, "").split(":")[0].toLowerCase().replace(/^www\./, "");
+  if (!hostDomain || !hostDomain.includes(".") || GENERIC_VENDOR_HOSTS.has(hostDomain)) return false;
+  const escaped = hostDomain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9.-])(?:www\\.)?${escaped}(?:$|[^a-z0-9.-])`, "i").test(listingText);
+}
 
 export function isTrustedCandidateSourceUrl(
   candidateName: string,
@@ -941,18 +974,10 @@ export function isTrustedCandidateSourceUrl(
       !host.startsWith("host:") || !sourcePassageText) return false;
   const source = normalizeForQuoteMatch(sourcePassageText);
   const name = normalizeForQuoteMatch(candidateName);
-  const reviewed = reviewedListings.get(listing);
-  if (reviewed) {
-    return reviewed.host === host && containsPhrase(name, reviewed.product) &&
-      containsPhrase(source, reviewed.product);
-  }
-  // Otherwise require a developer link in the actual listing, not merely
-  // a vendor page mentioning the product or a competitor's brand.
   const listingText = reverse ? sourcePassageText : candidatePassageText;
   if (!listingText || name.length < 4 || !containsPhrase(source, name) ||
       !containsPhrase(normalizeForQuoteMatch(listingText), name)) return false;
-  const link = /\b(?:developer website|official website|project homepage)\s*:?\s*(https:\/\/[^\s<>"']+)/i.exec(listingText);
-  return Boolean(link && extractCandidateIdentityKey(link[1]) === host);
+  return listingExplicitlyReferencesHost(listingText, host);
 }
 
 // Fragments are client-side anchors. Preserve path and query case, including store IDs.
@@ -975,11 +1000,11 @@ export function enforceRetrievedSourceUrls(
   const cited = (url?: string | null) => url && pages.has(url.split("#")[0]) ? url : null;
   return candidates.map((cand): AlternativeCandidate => {
     const url = cited(cand.url) ?? (cand.url && roots.has(cand.url) ? cand.url : null);
+    const candPassage = url ? snippetTextByPage.get(url.split("#")[0]) : null;
     const pricePage = cited(cand.planSourceUrl);
     const priceTrusted =
       pricePage != null &&
-      isTrustedCandidateSourceUrl(cand.name, url, pricePage, snippetTextByPage.get(pricePage.split("#")[0]),
-        url ? snippetTextByPage.get(url.split("#")[0]) : null);
+      isTrustedCandidateSourceUrl(cand.name, url, pricePage, snippetTextByPage.get(pricePage.split("#")[0]), candPassage);
     const plan = cand.plan && !priceTrusted
       ? { ...cand.plan, isCompleteTotal: false } : cand.plan;
     return {
@@ -987,10 +1012,27 @@ export function enforceRetrievedSourceUrls(
       // Do not let uncited prose get ranked by the legacy price parser.
       pricing: plan ? formatStructuredPlan(plan) : null,
       assessments: cand.assessments.map((cell) => {
-        const sourceUrl = cited(cell.sourceUrl);
-        if (sourceUrl && cell.evidence?.trim()) return cell;
+        const citedUrl = cited(cell.sourceUrl);
+        const trustedUrl =
+          citedUrl != null &&
+          isTrustedCandidateSourceUrl(cand.name, url, citedUrl, snippetTextByPage.get(citedUrl.split("#")[0]), candPassage)
+            ? citedUrl
+            : null;
+        if (cell.sourceUrl && !trustedUrl) {
+          return {
+            ...cell,
+            status: "UNKNOWN",
+            sourceUrl: null,
+            evidence: null,
+            uncertainty: "Unattributed or wrong-edition source URL discarded. Verify directly.",
+          };
+        }
+        if (trustedUrl && cell.evidence?.trim()) return { ...cell, sourceUrl: trustedUrl };
         return {
-          ...cell, status: "UNKNOWN", sourceUrl,
+          ...cell,
+          status: "UNKNOWN",
+          sourceUrl: trustedUrl,
+          evidence: trustedUrl ? cell.evidence : null,
           uncertainty: cell.uncertainty || "No matching retrieved evidence. Verify directly.",
         };
       }),
@@ -1579,20 +1621,24 @@ export function quoteAppearsInPassage(
   return containsPhrase(normPassage, normQuote);
 }
 
-const FLATTENED_LAYER_CONTRADICTION_RE =
-  /(?<!\bwithout\s+)(?:\bflattened\b|\bflatten(?:s|ed|ing)?\s+(?:to|into|as)\b)|\brasteriz(?:e|ed|ing)\b|\bnon-?editable\b|\bread-?only\b|\bsingle\s+(?:flattened\s+)?image\b|\bimage\s+only\b/i;
+const LOSSY_CONVERSION_CONTRADICTION_RE =
+  /(?<!\bwithout\s+)(?:\bflattened\b|\bflatten(?:s|ed|ing)?\s+(?:to|into|as)\b)|\brasteriz(?:e|ed|ing)\b|\bnon-?editable\b|\bread-?only\b|\bsingle\s+(?:flattened\s+)?image\b|\bimage\s+only\b|\bconverted\s+(?:to|into)\b|\blost\b|\bstripped\b|\bdiscarded\b/i;
 
-// Clause IDs guarantee checklist coverage, but the checklist itself can
-// omit a condition. Check recognizable compound requirements against the
-// original title and only the already source-verified quotes.
-function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): string | null {
+const EDITABLE_PRESERVATION_INTENT_RE =
+  /\b(?:editable|live|preserv\w*|retain\w*|lossless|intact|non-?destructive)\b/i;
+
+const IMPORT_ACTION_RE = /\b(?:import\w*|open\w*|load\w*|read\w*)\b/i;
+const EXPORT_ACTION_RE = /\b(?:export\w*|sav(?:e|es|ed|ing)|writ(?:e|es|ing|ten))\b/i;
+
+// Clause IDs guarantee checklist coverage, but a fallback check guards against
+// malformed single-clause Pass-0 decompositions that collapse compound rules.
+function hasRequiredEvidence(title: string, rawTitle: string, proven: VerifiedClauseEvidence[]): string | null {
   const quotes = proven.map(c => normalizeForQuoteMatch(c.verbatimQuote ?? ""));
-  if (/\b(?:afdesign|affinity)\b/.test(title) && /\b(?:open|import)\w*\b/.test(title) &&
-      !quotes.some(q => /\b(?:afdesign|affinity)\b/.test(q) && /\b(?:open|import)\w*\b/.test(q) &&
-        !/\b(?:not|no|never|cannot|can't|unsupported|aren't|isn't)\b/.test(q))) {
-    return "Missing direct evidence of native Affinity import.";
-  }
-  const formats = title.match(/\b(?:svg|bibtex|ris|pdf|png)\b/g) ?? [];
+  const explicitExts = (rawTitle.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.toLowerCase());
+  const formatAcronyms = (rawTitle.match(/\b(?:[A-Z]{2,6}|BibTeX)\b/g) ?? [])
+    .map((f) => f.toLowerCase())
+    .filter((f) => !["ai", "ui", "ux", "os", "ip", "io", "id", "ok", "no", "or", "to", "us", "uk", "eu", "gb", "mb", "kb", "ms", "hz"].includes(f));
+  const formats = [...new Set([...explicitExts, ...formatAcronyms])];
   if (/\bimport\b/.test(title) && /\bexport\b/.test(title) && !/\bor\b/.test(title)) {
     for (const action of [/\bimport(?:s|ed|ing)?\b/, /\bexport(?:s|ed|ing)?\b/]) {
       const supports = quotes.filter(q => action.test(q) && !/\b(?:no|cannot|can't|unsupported|does not|doesn't)\b/.test(q));
@@ -1603,12 +1649,12 @@ function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): s
   }
   if (/\blayers?\b/.test(title) && /preserv|lossless|without flatten|retain|editable/.test(title)) {
     const supportsEditableLayers = !quotes.some(q => /\blayers?\b/.test(q) &&
-      FLATTENED_LAYER_CONTRADICTION_RE.test(q)) && quotes.some(
+      LOSSY_CONVERSION_CONTRADICTION_RE.test(q)) && quotes.some(
       (q) =>
         /\blayers?\b/.test(q) &&
         /preserv|lossless|without flatten|retain|intact|editable/.test(q) &&
         !/\b(?:not|never|cannot|can't|no)\b/.test(q) &&
-        !FLATTENED_LAYER_CONTRADICTION_RE.test(q),
+        !LOSSY_CONVERSION_CONTRADICTION_RE.test(q),
     );
     if (!supportsEditableLayers) {
       return "Missing direct evidence that layers remain editable or preserved without flattening.";
@@ -1644,17 +1690,40 @@ function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): s
 const DENIAL_CUE_RE =
   /\b(?:no|not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|lack(?:s|ing)?|without|missing|unavailable|discontinued|only\s+(?:supports?|exports?|imports?|available\s+on)|instead\s+of|rather\s+than|fail(?:s|ed)?\s+to|limitation)\b/i;
 
+const POSITIVE_NEGATION_CUE_RE =
+  /\b(?:not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|unavailable|missing|lack(?:s|ing)?)\b|(?<!\bwith\s+)\bno\b/i;
+
 const TOPIC_STOPWORDS = new Set([
   "ability", "allow", "allows", "also", "and", "app", "apps", "based", "best", "built",
-  "clean", "close", "data", "direct", "document", "documents", "each", "easy", "enable",
-  "enables", "every", "fast", "feature", "features", "file", "files", "for", "format",
-  "formats", "free", "from", "full", "good", "have", "high", "into", "less", "like",
-  "made", "make", "makes", "mandatory", "many", "mode", "more", "most", "must", "native",
-  "need", "needed", "needs", "only", "onto", "open", "option", "options", "other", "over",
-  "paid", "plus", "provide", "provides", "pure", "read", "real", "require", "required",
-  "requires", "software", "some", "strictly", "such", "support", "supported", "supports",
-  "than", "that", "the", "this", "tool", "tools", "true", "type", "under", "user", "users",
-  "using", "very", "well", "with", "without", "work", "working", "works", "write", "zero",
+  "capability", "clean", "close", "control", "controls", "data", "direct", "document", "documents",
+  "each", "easy", "edit", "editing", "enable", "enables", "every", "fast", "feature", "features",
+  "file", "files", "for", "format", "formats", "free", "from", "full", "functionality", "good",
+  "handling", "have", "high", "history", "into", "less", "like", "made", "make", "makes",
+  "management", "mandatory", "many", "mode", "more", "most", "must", "native", "need", "needed",
+  "needs", "only", "onto", "open", "option", "options", "other", "over", "paid", "plus",
+  "processing", "provide", "provides", "pure", "read", "real", "rendering", "require", "required",
+  "requires", "sensitivity", "software", "some", "strictly", "such", "support", "supported",
+  "supports", "system", "than", "that", "the", "this", "tool", "tools", "true", "type", "under",
+  "user", "users", "using", "very", "well", "with", "without", "work", "working", "works",
+  "write", "zero",
+]);
+
+const CLAUSE_QUALIFIER_WORDS = new Set([
+  "accurate", "advanced", "automatic", "basic", "complete", "custom", "destructive", "editable",
+  "flexible", "independent", "instant", "intact", "interactive", "keep", "keeping", "live",
+  "local", "lossless", "maintain", "maintaining", "modern", "non", "nondestructive", "offline",
+  "precise", "preserve", "preserved", "preserving", "private", "proper", "reliable", "responsive",
+  "retain", "retained", "retaining", "seamless", "secure", "simple", "smooth", "unlimited",
+]);
+
+const IO_ACTION_WORDS = new Set([
+  "import", "imported", "importing", "imports",
+  "export", "exported", "exporting", "exports",
+  "open", "opened", "opening", "opens",
+  "load", "loaded", "loading", "loads",
+  "read", "reading", "reads",
+  "save", "saved", "saving", "saves",
+  "write", "writes", "writing", "written",
 ]);
 
 function extractTopicTokens(text: string): string[] {
@@ -1670,17 +1739,126 @@ function extractTopicTokens(text: string): string[] {
   return out;
 }
 
+function tokenPairMatches(ta: string, tb: string): boolean {
+  if (ta === tb) return true;
+  if (ta.length >= 4 && tb.length >= 4) {
+    if (ta.startsWith(tb) || tb.startsWith(ta)) return true;
+    if (ta.slice(0, 5) === tb.slice(0, 5) && ta.length >= 5 && tb.length >= 5) return true;
+  }
+  return false;
+}
+
 function topicTokensOverlap(a: readonly string[], b: readonly string[]): boolean {
   for (const ta of a) {
     for (const tb of b) {
-      if (ta === tb) return true;
-      if (ta.length >= 4 && tb.length >= 4) {
-        if (ta.startsWith(tb) || tb.startsWith(ta)) return true;
-        if (ta.slice(0, 5) === tb.slice(0, 5) && ta.length >= 5 && tb.length >= 5) return true;
-      }
+      if (tokenPairMatches(ta, tb)) return true;
     }
   }
   return false;
+}
+
+function extractCoreClauseGroups(clauseText: string): string[][] {
+  const normalized = normalizeForQuoteMatch(clauseText).replace(/\bnon-destructive\b/g, "nondestructive");
+  const rawTokens = normalized.match(/(?:\.[a-z0-9]{2,10}\b|[a-z0-9]{3,}(?:\/[a-z0-9]{3,})+|\b[a-z0-9]{3,}\b)/g) ?? [];
+  const groups: string[][] = [];
+  const seen = new Set<string>();
+  for (const raw of rawTokens) {
+    const alts = raw
+      .split("/")
+      .map((part) => part.replace(/^\./, ""))
+      .filter(
+        (clean) =>
+          (raw.startsWith(".") || clean.length >= 3) &&
+          !TOPIC_STOPWORDS.has(clean) &&
+          !CLAUSE_QUALIFIER_WORDS.has(clean) &&
+          !IO_ACTION_WORDS.has(clean),
+      );
+    if (!alts.length) continue;
+    const key = alts.join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    groups.push(alts);
+  }
+  return groups;
+}
+
+function groupMatchesTokens(group: readonly string[], tokens: readonly string[]): boolean {
+  return group.some((alt) => tokens.some((tok) => tokenPairMatches(alt, tok)));
+}
+
+/**
+ * Domain-agnostic verification that a verbatim quote offered for a `PROVEN`
+ * capability clause actually supports that specific clause (using sibling-clause
+ * distinctiveness, universal I/O action symmetry, and a local negation/lossy-
+ * conversion contradiction guard) without relying on domain keyword tables.
+ */
+export function quoteSupportsCapabilityClause(
+  rawQuote: string,
+  clauseText: string,
+  requirementTitle: string,
+  siblingClauses: readonly string[] = [],
+): { supported: true } | { supported: false; reason: "contradiction" | "missing_coverage" } {
+  const normQuote = normalizeForQuoteMatch(rawQuote);
+  if (!normQuote) return { supported: false, reason: "missing_coverage" };
+
+  const normClause = normalizeForQuoteMatch(clauseText);
+  const wantsImport = IMPORT_ACTION_RE.test(normClause);
+  const wantsExport = EXPORT_ACTION_RE.test(normClause);
+  if (wantsImport && !IMPORT_ACTION_RE.test(normQuote)) {
+    return { supported: false, reason: "missing_coverage" };
+  }
+  if (wantsExport && !EXPORT_ACTION_RE.test(normQuote)) {
+    return { supported: false, reason: "missing_coverage" };
+  }
+
+  const allClauseGroups = extractCoreClauseGroups(clauseText);
+  const siblingTokens = siblingClauses.flatMap((s) =>
+    extractCoreClauseGroups(s).flat(),
+  );
+  const distinctiveGroups =
+    siblingTokens.length > 0
+      ? allClauseGroups.filter((g) => !groupMatchesTokens(g, siblingTokens))
+      : allClauseGroups;
+  const requiredGroups = distinctiveGroups.length > 0 ? distinctiveGroups : allClauseGroups;
+
+  const quoteTokens = extractTopicTokens(normQuote);
+  const matchedGroups = requiredGroups.filter((g) => groupMatchesTokens(g, quoteTokens));
+
+  // Segment-local contradiction check runs before coverage threshold so an
+  // explicit contradiction ("all text converted to outlines", "layers retained
+  // as a single flattened image", "cannot import ...") is flagged directly
+  // rather than reported as merely missing evidence.
+  const segments = normQuote
+    .split(/(?:[.!?;]\s+|,\s*(?=(?:but|however|while|whereas|though|although|except|all)\b)|\s+(?=(?:but|however|while|whereas|though|although)\b))/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const targetGroups = matchedGroups.length > 0 ? matchedGroups : requiredGroups;
+  const relevantSegments =
+    targetGroups.length > 0
+      ? segments.filter((seg) => {
+          const segTokens = extractTopicTokens(seg);
+          return targetGroups.some((g) => groupMatchesTokens(g, segTokens));
+        })
+      : segments;
+  if (matchedGroups.length > 0 || requiredGroups.length === 0) {
+    const checkSegments = relevantSegments.length > 0 ? relevantSegments : segments;
+    const wantsEditableOrPreserved = EDITABLE_PRESERVATION_INTENT_RE.test(`${clauseText} ${requirementTitle}`);
+    if (wantsEditableOrPreserved && checkSegments.some((seg) => LOSSY_CONVERSION_CONTRADICTION_RE.test(seg))) {
+      return { supported: false, reason: "contradiction" };
+    }
+    if (checkSegments.every((seg) => POSITIVE_NEGATION_CUE_RE.test(seg))) {
+      return { supported: false, reason: "contradiction" };
+    }
+  }
+
+  if (requiredGroups.length > 0) {
+    const needed = Math.max(1, Math.ceil(requiredGroups.length * 0.6));
+    if (matchedGroups.length < needed) {
+      return { supported: false, reason: "missing_coverage" };
+    }
+  }
+
+  return { supported: true };
 }
 
 /**
@@ -1707,14 +1885,18 @@ export function quoteContradictsClause(
   }
   const clause = normalizeForQuoteMatch(clauseText);
   const topic = extractTopicTokens(clause);
-  const isImport = /\b(?:import|open|opening|importing)\b/.test(clause);
-  const isAffinity = /\b(?:affinity|afdesign)\b/.test(clause);
+  const isImport = IMPORT_ACTION_RE.test(clause);
+  const isExport = EXPORT_ACTION_RE.test(clause);
   const relevantDenial = normQuote.split(/(?:[.!?;]\s+|\bbut\b|\bhowever\b)/).some(segment => {
     if (!DENIAL_CUE_RE.test(segment)) return false;
-    if (isImport && !/\b(?:import\w*|open\w*|read\w*)\b/.test(segment)) return false;
-    if (isAffinity && !/\b(?:affinity|afdesign)\b/.test(segment)) return false;
-    if (isImport && isAffinity) return true;
-    return topicTokensOverlap(topic, extractTopicTokens(segment));
+    if (isImport && !isExport && !IMPORT_ACTION_RE.test(segment)) return false;
+    if (isExport && !isImport && !EXPORT_ACTION_RE.test(segment)) return false;
+    const segTokens = extractTopicTokens(segment);
+    if (topicTokensOverlap(topic, segTokens)) return true;
+    // Allow title-level format/product tokens when the clause uses a shorter alias
+    // (e.g. clause "Import .afdesign files" vs quote "Affinity files aren't supported for import").
+    const titleTokens = extractTopicTokens(requirementTitle);
+    return (isImport || isExport) && topicTokensOverlap(titleTokens, segTokens);
   });
   if (kind !== "measured_benchmark" || !bound) return relevantDenial;
   const target = normalizeMeasurementUnit(bound.unit);
@@ -1839,6 +2021,21 @@ function parseCandidateIdentityDrafts(
   return classifyDrafts({ candidates: normalizedCandidates }, validated.candidates);
 }
 
+export interface AuditCandidateDiagnostic {
+  identityKey: string | null;
+  urlKind: string | null;
+  beforeVerdicts: Record<AlternativeCellStatus, number>;
+  afterVerdicts: Record<AlternativeCellStatus, number>;
+  rejections: {
+    untrustedSource: number;
+    missingQuote: number;
+    missingCoverage: number;
+    contradiction: number;
+    numericBound: number;
+    exclusionPolarity: number;
+  };
+}
+
 // The manual importer is intentionally forgiving. A verifier response must be a
 // complete audit of the extracted candidates, never a replacement or partial list.
 // Enforces mandatory Pass-0 clauseId coverage, verbatim quote grounding,
@@ -1849,6 +2046,7 @@ export function validateAudit(
   requirements: readonly MatrixRequirementRef[],
   snippets: readonly SearchSnippet[] = [],
   decomposedRequirements?: readonly DecomposedRequirement[],
+  diagnosticsOut?: AuditCandidateDiagnostic[],
 ): AlternativeCandidate[] {
   const obj = JSON.parse(raw);
   const parsed = parseAlternativesImportJson(raw, requirements);
@@ -1931,21 +2129,61 @@ export function validateAudit(
     }
 
     const resolvedUrl = officialKind(rawUrlKind) && !directoryPage(candidate.url) ? candidate.url : null;
+    const candPassage = resolvedUrl ? snippetTextByPage.get(resolvedUrl.split("#")[0]) : null;
+    const diag: AuditCandidateDiagnostic = {
+      identityKey: extractCandidateIdentityKey(resolvedUrl),
+      urlKind: typeof rawUrlKind === "string" ? rawUrlKind : null,
+      beforeVerdicts: { MET: 0, PARTIAL: 0, UNMET: 0, UNKNOWN: 0 },
+      afterVerdicts: { MET: 0, PARTIAL: 0, UNMET: 0, UNKNOWN: 0 },
+      rejections: {
+        untrustedSource: 0,
+        missingQuote: 0,
+        missingCoverage: 0,
+        contradiction: 0,
+        numericBound: 0,
+        exclusionPolarity: 0,
+      },
+    };
+
     const verifiedAssessments = candidate.assessments.map((cell, i) => {
+      diag.beforeVerdicts[cell.status] += 1;
       const clauses = parseRawClauses(rows[i].clauses);
+      const cellSourceTrusted = Boolean(
+        resolvedUrl &&
+        cell.sourceUrl &&
+        isTrustedCandidateSourceUrl(
+          candidate.name,
+          resolvedUrl,
+          cell.sourceUrl,
+          snippetTextByPage.get(cell.sourceUrl.split("#")[0]),
+          candPassage,
+        ),
+      );
+      if (cell.sourceUrl && !cellSourceTrusted) {
+        diag.rejections.untrustedSource += 1;
+      }
+      const finalize = (result: typeof cell) => {
+        diag.afterVerdicts[result.status] += 1;
+        return result;
+      };
       const unknown = (reason: string) => ({
-        ...cell, status: "UNKNOWN" as const,
-        uncertainty: [reason, cell.uncertainty].filter(Boolean).join(" ").slice(0, 300),
+        ...cell,
+        status: "UNKNOWN" as const,
+        sourceUrl: cellSourceTrusted ? cell.sourceUrl : null,
+        evidence: cellSourceTrusted ? cell.evidence : null,
+        uncertainty: [reason, cellSourceTrusted ? cell.uncertainty : null].filter(Boolean).join(" ").slice(0, 300),
       });
       if (!resolvedUrl || !clauses.length || !passageByPage.size) {
-        return unknown("Missing or malformed clause-level evidence. Verify directly.");
+        return finalize(unknown("Missing or malformed clause-level evidence. Verify directly."));
       }
       const title = requirementTitles.get(cell.requirementKey) ?? "";
       const rawTitle = requirementRawTitles.get(cell.requirementKey) ?? "";
       const specBounds = extractNumericBoundsFromRequirement(rawTitle);
+      const contradictedClauses: string[] = [];
 
       const verifySingleClause = (
         cl: VerifiedClauseEvidence,
+        siblingClauses: readonly string[],
         authoritative?: MandatoryClauseSpec,
       ): VerifiedClauseEvidence => {
         const effectiveClause = authoritative?.clause ?? cl.clause;
@@ -1984,18 +2222,25 @@ export function validateAudit(
         if (cl.verdict === "UNPROVEN") return base;
         const quote = normalizeForQuoteMatch(cl.verbatimQuote ?? "");
         const unproven: VerifiedClauseEvidence = { ...base, verdict: "UNPROVEN" };
-        const matchedPassage =
+        const trustedClauseSource = Boolean(
           cl.sourceUrl &&
           isTrustedCandidateSourceUrl(
             candidate.name,
-            candidate.url,
+            resolvedUrl,
             cl.sourceUrl,
             snippetTextByPage.get(cl.sourceUrl.split("#")[0]),
-            candidate.url ? snippetTextByPage.get(candidate.url.split("#")[0]) : null,
-          )
-            ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
-            : undefined;
+            candPassage,
+          ),
+        );
+        if (cl.sourceUrl && !trustedClauseSource) {
+          diag.rejections.untrustedSource += 1;
+          return unproven;
+        }
+        const matchedPassage = trustedClauseSource
+          ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
+          : undefined;
         if (!matchedPassage) {
+          diag.rejections.missingQuote += 1;
           return unproven;
         }
         const leadingContext = findQuoteLeadingContext(cl.verbatimQuote, matchedPassage);
@@ -2005,6 +2250,7 @@ export function validateAudit(
               effectiveSubject.length < 2 ||
               ![title, normalizeForQuoteMatch(effectiveClause), quote].every((t) => containsPhrase(t, effectiveSubject))
             ) {
+              diag.rejections.exclusionPolarity += 1;
               return unproven;
             }
           }
@@ -2019,20 +2265,43 @@ export function validateAudit(
               leadingContext,
             )
           ) {
+            diag.rejections.missingCoverage += 1;
             return unproven;
           }
           return base;
         }
+        if (effectiveKind === "capability" && cl.verdict === "PROVEN") {
+          const support = quoteSupportsCapabilityClause(
+            cl.verbatimQuote ?? "",
+            effectiveClause,
+            rawTitle,
+            siblingClauses,
+          );
+          if (!support.supported) {
+            if (support.reason === "contradiction") {
+              diag.rejections.contradiction += 1;
+              contradictedClauses.push(effectiveClause);
+            } else {
+              diag.rejections.missingCoverage += 1;
+            }
+            return unproven;
+          }
+        }
         if (effectiveKind === "measured_benchmark" && cl.verdict === "PROVEN") {
           if (effectiveBound) {
-            if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound, leadingContext)) return unproven;
+            if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound, leadingContext)) {
+              diag.rejections.numericBound += 1;
+              return unproven;
+            }
           } else if (effectiveUnitFamily) {
             // Block cross-dimension numbers (e.g. "40 MB download size" proving a "time" latency benchmark).
             if (!extractMeasurementsFromText(cl.verbatimQuote ?? "", leadingContext).some((m) => m.family === effectiveUnitFamily)) {
+              diag.rejections.numericBound += 1;
               return unproven;
             }
           } else if (!MEASURED_VALUE_WITH_UNIT_RE.test(quote)) {
             // A version, sample count or product number is not a measured value.
+            diag.rejections.numericBound += 1;
             return unproven;
           }
         }
@@ -2041,10 +2310,12 @@ export function validateAudit(
             effectiveSubject.length < 2 ||
             ![title, normalizeForQuoteMatch(effectiveClause), quote].every((t) => containsPhrase(t, effectiveSubject))
           ) {
+            diag.rejections.exclusionPolarity += 1;
             return unproven;
           }
           // Proving an exclusion requires negation/absence polarity bound to the subject's own local clause.
           if (cl.verdict === "PROVEN" && !quoteExcludesSubject(quote, effectiveSubject)) {
+            diag.rejections.exclusionPolarity += 1;
             return unproven;
           }
         }
@@ -2058,7 +2329,7 @@ export function validateAudit(
         const byClauseId = new Map<string, VerifiedClauseEvidence>();
         for (const cl of clauses) {
           if (!cl.clauseId || !allowedIds.has(cl.clauseId) || byClauseId.has(cl.clauseId)) {
-            return unknown("Malformed or mismatched mandatory clause IDs. Verify directly.");
+            return finalize(unknown("Malformed or mismatched mandatory clause IDs. Verify directly."));
           }
           byClauseId.set(cl.clauseId, cl);
         }
@@ -2076,19 +2347,23 @@ export function validateAudit(
               sourceUrl: null,
             };
           }
-          return verifySingleClause(ans, spec);
+          const siblings = mandatory.filter((m) => m.clauseId !== spec.clauseId).map((m) => m.clause);
+          return verifySingleClause(ans, siblings, spec);
         });
       } else {
-        checked = clauses.map((cl) => verifySingleClause(cl));
+        checked = clauses.map((cl, idx) => {
+          const siblings = clauses.filter((_, j) => j !== idx).map((other) => other.clause);
+          return verifySingleClause(cl, siblings);
+        });
       }
 
       const denied = checked.find(cl => cl.verdict === "DENIED");
-      if (denied) return { ...cell, status: "UNMET" as const, sourceUrl: denied.sourceUrl };
+      if (denied) return finalize({ ...cell, status: "UNMET" as const, sourceUrl: denied.sourceUrl });
       const proven = checked.filter(cl => cl.verdict === "PROVEN");
       const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
-      const missingEvidenceReason = cell.status === "MET" && !missing.length ? hasRequiredEvidence(title, proven) : null;
+      const missingEvidenceReason = cell.status === "MET" && !missing.length ? hasRequiredEvidence(title, rawTitle, proven) : null;
       if (missingEvidenceReason) {
-        return unknown(missingEvidenceReason);
+        return finalize(unknown(missingEvidenceReason));
       }
       // Every explicit numeric threshold in the original requirement must be satisfied by at least one proven quote.
       const unsatisfiedSpecBounds = specBounds.filter(
@@ -2128,18 +2403,34 @@ export function validateAudit(
       // Do not upgrade a cautious verifier rating or attach a different page to its proof.
       if (cell.status === "MET" && !missing.length && !unsatisfiedSpecBounds.length && proven.length &&
           (!cell.sourceUrl || proven.some(cl => cl.sourceUrl === cell.sourceUrl))) {
-        return { ...cell, sourceUrl: cell.sourceUrl ?? proven[0].sourceUrl };
+        return finalize({ ...cell, sourceUrl: cell.sourceUrl ?? proven[0].sourceUrl });
       }
-      const uncertain = unknown(missing.length
-        ? "Unverified clauses: " + missing.map(cl => cl.clause).join("; ") + "."
-        : unsatisfiedSpecBounds.length
-          ? "Unverified numeric threshold from requirement."
-          : "Check the verdict and its cited evidence.");
-      return cell.status === "PARTIAL" && proven.length
-        ? { ...uncertain, status: "PARTIAL" as const, sourceUrl: proven[0].sourceUrl }
-        : uncertain;
+      const contradictionNote = contradictedClauses.length
+        ? `Contradictory quote for: ${contradictedClauses.join("; ")}.`
+        : null;
+      const reason =
+        contradictionNote ??
+        (missing.length
+          ? "Unverified clauses: " + missing.map(cl => cl.clause).join("; ") + "."
+          : unsatisfiedSpecBounds.length
+            ? "Unverified numeric threshold from requirement."
+            : cell.status === "PARTIAL" && proven.length
+              ? "Verifier rated Partial even though all mandatory clauses had supporting quotes — review cited evidence for caveats or scope limits."
+              : "Check the verdict and its cited evidence.");
+      const uncertain = unknown(reason);
+      return finalize(
+        cell.status === "PARTIAL" && proven.length
+          ? {
+              ...uncertain,
+              status: "PARTIAL" as const,
+              sourceUrl: proven[0].sourceUrl,
+              evidence: cell.evidence,
+            }
+          : uncertain,
+      );
     });
 
+    diagnosticsOut?.push(diag);
     audited.push({
       ...candidate,
       url: resolvedUrl,
@@ -2591,7 +2882,15 @@ export function createDiscoveryProviderAdapter(
 
         // Targeted per-candidate Exa follow-up retrieval: fetch official import,
         // pricing, comparison, and privacy pages for up to 3 shortlisted candidates
-        // before Pass 2 audits them. Never breaks the run if a follow-up fails.
+        // before Pass 2 audits them. Merges non-duplicate highlights from repeated
+        // URLs and records failure categories without leaking private draft text.
+        const initialSnippetCount = snippets.length;
+        let followUpTargets = 0;
+        let followUpSucceeded = 0;
+        let followUpFailed = 0;
+        let followUpTimeouts = 0;
+        let newFollowUpPages = 0;
+        let appendedPassages = 0;
         if (discoveryConfig.provider === "exa" && drafts.length > 0) {
           const seenDraftNames = new Set<string>();
           const targets = drafts
@@ -2602,30 +2901,58 @@ export function createDiscoveryProviderAdapter(
               return true;
             })
             .slice(0, 3);
+          followUpTargets = targets.length;
           const followUpSignal = AbortSignal.timeout(Math.min(discoveryConfig.timeoutMs, 10_000));
           const followUpBatches = await Promise.all(
-            targets.map((draft) =>
-              fetchExaQuery(
-                buildExaCandidateFollowUpQuery(draft, input),
-                discoveryConfig.apiKey ?? "",
-                followUpSignal,
-                fetchImpl,
-                3,
-              ).catch(() => [] as SearchSnippet[]),
-            ),
+            targets.map(async (draft) => {
+              try {
+                const items = await fetchExaQuery(
+                  buildExaCandidateFollowUpQuery(draft, input),
+                  discoveryConfig.apiKey ?? "",
+                  followUpSignal,
+                  fetchImpl,
+                  3,
+                );
+                followUpSucceeded += 1;
+                return items;
+              } catch (err) {
+                followUpFailed += 1;
+                if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+                  followUpTimeouts += 1;
+                }
+                return [] as SearchSnippet[];
+              }
+            }),
           );
-          const seenPageKeys = new Set(snippets.map((s) => s.url.split("#")[0]));
+          const snippetByPage = new Map<string, SearchSnippet>();
+          for (const existing of snippets) {
+            snippetByPage.set(existing.url.split("#")[0], existing);
+          }
           // Interleave results so the first two candidates cannot consume
           // all six remaining slots before the third is considered.
           for (let rank = 0; rank < 3; rank++) {
             for (const batch of followUpBatches) {
               const item = batch[rank];
-              if (!item) continue;
-              if (snippets.length >= 16) break;
+              if (!item || !item.snippet.trim()) continue;
               const pageKey = item.url.split("#")[0];
-              if (!item.snippet.trim() || seenPageKeys.has(pageKey)) continue;
-              seenPageKeys.add(pageKey);
+              const existing = snippetByPage.get(pageKey);
+              if (existing) {
+                // Preserve genuinely new highlights from a repeated URL up to 2400 chars.
+                const normExisting = normalizeForQuoteMatch(existing.snippet);
+                const newParts = item.snippet
+                  .split(" ... ")
+                  .map((p) => p.trim())
+                  .filter((p) => p.length >= 10 && !normExisting.includes(normalizeForQuoteMatch(p)));
+                if (newParts.length > 0 && existing.snippet.length < 2400) {
+                  existing.snippet = `${existing.snippet} ... ${newParts.join(" ... ")}`.slice(0, 2400);
+                  appendedPassages += newParts.length;
+                }
+                continue;
+              }
+              if (snippets.length >= 16) continue;
+              snippetByPage.set(pageKey, item);
               snippets.push(item);
+              newFollowUpPages += 1;
             }
           }
           groundingUrls = snippets.map((s) => s.url).slice(0, 16);
@@ -2649,14 +2976,35 @@ export function createDiscoveryProviderAdapter(
             geminiResponseSchema: VERIFIER_RESPONSE_SCHEMA,
           },
         );
+        const candidateDiagnostics: AuditCandidateDiagnostic[] = [];
         const auditedCandidates = validateAudit(
           verifiedRaw,
           drafts,
           input.requirements,
           snippets,
           decomposedRequirements,
+          candidateDiagnostics,
         );
         const candidates = enforceRetrievedSourceUrls(auditedCandidates, snippets).filter((c) => c.url);
+        console.info(
+          JSON.stringify({
+            event: "ai.discovery.diagnostics",
+            provider: discoveryConfig.provider,
+            initialSnippets: initialSnippetCount,
+            followUpTargets,
+            followUpSucceeded,
+            followUpFailed,
+            followUpTimeouts,
+            newFollowUpPages,
+            appendedPassages,
+            totalSnippets: snippets.length,
+            pass0Requirements: decomposedRequirements.length,
+            pass0Clauses: decomposedRequirements.reduce((acc, r) => acc + r.clauses.length, 0),
+            pass1Drafts: drafts.length,
+            finalCandidates: candidates.length,
+            candidates: candidateDiagnostics,
+          }),
+        );
         if (!candidates.length) throw new Error("No retrieved candidate identity");
         return {
           candidates,

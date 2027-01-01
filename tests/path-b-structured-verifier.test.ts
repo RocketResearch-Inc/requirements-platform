@@ -26,6 +26,7 @@ import {
   quoteExcludesSubject,
   quoteExpressesExclusion,
   quoteMatchesNumericBound,
+  quoteSupportsCapabilityClause,
   resolveGeminiThinkingBudget,
   resolveGeminiThinkingConfig,
   validateAudit,
@@ -1767,11 +1768,11 @@ test("Round 6 fixes: editable-layer wording, flattened traps, store<->vendor ide
   const graphicParaphrase = "Open .af and .afdesign documents retaining editable vector paths, layers, and text.";
   assert.equal(auditGraphic(graphicParaphrase, graphicParaphrase).status, "MET");
 
-  // Synthetic flattened-image trap ("retained as a single flattened image") -> UNKNOWN!
+  // Synthetic flattened-image trap ("retained as a single flattened image") -> UNKNOWN with contradiction flag!
   const flattenedTrap = "Opens .afdesign files. Layers are retained as a single flattened image.";
   const flattenedCell = auditGraphic(flattenedTrap, flattenedTrap);
   assert.equal(flattenedCell.status, "UNKNOWN");
-  assert.match(flattenedCell.uncertainty ?? "", /editable or preserved without flattening/i);
+  assert.match(flattenedCell.uncertainty ?? "", /Contradictory quote for: Preserve editable vector layers/i);
 
   // Synthetic non-editable rasterized trap -> UNKNOWN!
   const rasterTrap = "Opens .afdesign files and imports layers as non-editable rasterized artwork.";
@@ -1784,32 +1785,46 @@ test("Round 6 fixes: editable-layer wording, flattened traps, store<->vendor ide
   const competitorUrl = "https://competitor.example/affinity-review";
   const dirUrl = "https://www.alternativeto.net/software/linearity-curve/";
 
+  const linearityStorePassage =
+    "Linearity Curve on the App Store. Vector design on iPad with Apple Pencil. Developer Website: https://www.linearity.io";
   assert.equal(
     isTrustedCandidateSourceUrl(
       "Linearity Curve",
       linearityStoreUrl,
       linearityCompUrl,
       "Linearity Curve vs Affinity Designer: Linearity Curve does not support opening .afdesign files.",
+      linearityStorePassage,
     ),
     true,
   );
-  // Reverse direction (vendor host primary -> official store citation) also trusted
+  // Reverse direction (vendor host primary -> official store citation) also trusted when store links back to vendor host
   assert.equal(
     isTrustedCandidateSourceUrl(
       "Linearity Curve",
       linearityPricingUrl,
       linearityStoreUrl,
-      "Linearity Curve on the App Store",
+      linearityStorePassage,
     ),
     true,
   );
+  // Without an explicit developer link in the listing, store <-> host linking MUST fail closed (zero hardcoded IDs!)
+  assert.equal(
+    isTrustedCandidateSourceUrl(
+      "Linearity Curve",
+      linearityStoreUrl,
+      linearityCompUrl,
+      "Linearity Curve vs Affinity Designer: Linearity Curve does not support opening .afdesign files.",
+      "Linearity Curve on the App Store. Vector design on iPad.",
+    ),
+    false,
+  );
   // Competitor domain, unrelated host, or directory domain MUST be rejected
   assert.equal(
-    isTrustedCandidateSourceUrl("Linearity Curve", linearityStoreUrl, competitorUrl, "Linearity Curve review"),
+    isTrustedCandidateSourceUrl("Linearity Curve", linearityStoreUrl, competitorUrl, "Linearity Curve review", linearityStorePassage),
     false,
   );
   assert.equal(
-    isTrustedCandidateSourceUrl("Linearity Curve", linearityStoreUrl, dirUrl, "Linearity Curve alternatives"),
+    isTrustedCandidateSourceUrl("Linearity Curve", linearityStoreUrl, dirUrl, "Linearity Curve alternatives", linearityStorePassage),
     false,
   );
   assert.equal(
@@ -1820,7 +1835,7 @@ test("Round 6 fixes: editable-layer wording, flattened traps, store<->vendor ide
   // Linearity Curve App Store candidate citing official linearity.io Affinity denial -> UNMET!
   const denialQuote = "Linearity Curve does not support opening .afdesign or Affinity Designer files.";
   const linearitySnippets = [
-    { title: "Linearity Curve on the App Store", url: linearityStoreUrl, snippet: "Vector design on iPad with Apple Pencil." },
+    { title: "Linearity Curve on the App Store", url: linearityStoreUrl, snippet: linearityStorePassage },
     { title: "Linearity Curve vs Affinity Designer", url: linearityCompUrl, snippet: `${denialQuote} Vector brushes do not support bitmap textures.` },
     { title: "Linearity Curve Pricing", url: linearityPricingUrl, snippet: "Linearity Curve Starter is Free; Pro is $9.99/month." },
   ];
@@ -2073,8 +2088,16 @@ test("four mandatory Affinity clauses distinguish editable import, missing evide
       verdict: i >= count ? "UNPROVEN" : status === "UNMET" ? "DENIED" : "PROVEN" }));
     const candidate = { ...draft, assessments: [{ requirementKey: "REQ-1", status, sourceUrl,
       evidence: "Vendor documentation", uncertainty: null, clauses }] };
+    const testSnippets = [{ title: name, url: sourceUrl, snippet: quote }];
+    if (url === store && sourceUrl !== store) {
+      testSnippets.push({
+        title: "Linearity Curve on the App Store",
+        url: store,
+        snippet: "Linearity Curve vector illustration. Developer Website: https://www.linearity.io",
+      });
+    }
     return validateAudit(JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] }),
-      [draft], requirements, [{ title: name, url: sourceUrl, snippet: quote }],
+      [draft], requirements, testSnippets,
       [{ requirementKey: "REQ-1", clauses: specs }])[0].assessments[0].status;
   }
   assert.equal(evaluate(editable), "MET");
@@ -2101,4 +2124,404 @@ test("a denial needs a contradiction of the requested measurement or exclusion",
   assert.equal(denied("Search takes 120 ms on 100k references"), true);
   assert.equal(quoteContradictsClause("Read our telemetry policy", "No telemetry", "No telemetry",
     "negative_exclusion", "telemetry", null), false);
+});
+
+test("Round 7 fixes: zero hardcoded IDs, attribution stripping on UNKNOWN, domain-agnostic clause support, follow-up merging, diagnostics, and reimport history", async () => {
+  // 0. Static invariant: zero hardcoded App Store IDs in discovery-providers.ts
+  const providersSource = readFileSync(
+    path.join(process.cwd(), "src/lib/ai/discovery-providers.ts"),
+    "utf8",
+  );
+  assert.doesNotMatch(providersSource, /1219074514/);
+  assert.doesNotMatch(providersSource, /reviewedListings/);
+
+  // 1. P1 Attribution: wrong-product and wrong-edition store URLs MUST NOT survive UNKNOWN downgrade
+  const req = buildMatrixRequirementRefs([
+    { title: "Vector path and layer editing with non-destructive undo/redo", priority: "MUST_HAVE" },
+  ]);
+  const linearityStore = "https://apps.apple.com/us/app/linearity-curve/id1219074514";
+  const graphicUrl = "https://www.graphic.com/ipad";
+  const amadineIpad = "https://apps.apple.com/us/app/amadine-vector-design-and-art/id1339199390";
+  const amadineMac = "https://apps.apple.com/us/app/amadine-vector-design-art/id1339198386";
+  const snippets = [
+    { title: "Linearity Curve", url: linearityStore, snippet: "Vector design on iPad." },
+    { title: "Graphic for iPad", url: graphicUrl, snippet: "Vector paths and layer editing on iPad." },
+    { title: "Amadine for iPad", url: amadineIpad, snippet: "Vector drawing app for iPad." },
+    { title: "Amadine for Mac", url: amadineMac, snippet: "Vector drawing app for macOS." },
+  ];
+  const wrongProductDraft = {
+    id: "lin",
+    name: "Linearity Curve",
+    kind: "EXISTING_PRODUCT" as const,
+    url: linearityStore,
+    urlKind: "official_store",
+    pricing: null,
+    summary: "iPad vector app",
+    assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN" as const, source: "DOCUMENTED" as const, evidence: null, sourceUrl: null, uncertainty: null }],
+  };
+  const wrongEditionDraft = {
+    id: "ama",
+    name: "Amadine",
+    kind: "EXISTING_PRODUCT" as const,
+    url: amadineIpad,
+    urlKind: "official_store",
+    pricing: null,
+    summary: "iPad vector app",
+    assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN" as const, source: "DOCUMENTED" as const, evidence: null, sourceUrl: null, uncertainty: null }],
+  };
+  const misattributedAudit = validateAudit(
+    JSON.stringify({
+      schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+      candidates: [
+        {
+          name: "Linearity Curve",
+          url: linearityStore,
+          urlKind: "official_store",
+          summary: "iPad vector app",
+          assessments: [
+            {
+              requirementKey: "REQ-1",
+              status: "UNKNOWN",
+              evidence: "Graphic supports vector paths and layers.",
+              sourceUrl: graphicUrl,
+              uncertainty: "Needs confirmation.",
+              clauses: [{ clause: "Vector layers", kind: "capability", verdict: "UNPROVEN", verbatimQuote: null, sourceUrl: null }],
+            },
+          ],
+        },
+        {
+          name: "Amadine",
+          url: amadineIpad,
+          urlKind: "official_store",
+          summary: "iPad vector app",
+          assessments: [
+            {
+              requirementKey: "REQ-1",
+              status: "UNKNOWN",
+              evidence: "Mac edition description.",
+              sourceUrl: amadineMac,
+              uncertainty: "Needs confirmation.",
+              clauses: [{ clause: "Vector layers", kind: "capability", verdict: "UNPROVEN", verbatimQuote: null, sourceUrl: null }],
+            },
+          ],
+        },
+      ],
+    }),
+    [wrongProductDraft, wrongEditionDraft],
+    req,
+    snippets,
+  );
+  assert.equal(misattributedAudit[0].assessments[0].status, "UNKNOWN");
+  assert.equal(misattributedAudit[0].assessments[0].sourceUrl, null);
+  assert.equal(misattributedAudit[0].assessments[0].evidence, null);
+  assert.equal(misattributedAudit[1].assessments[0].status, "UNKNOWN");
+  assert.equal(misattributedAudit[1].assessments[0].sourceUrl, null);
+  assert.equal(misattributedAudit[1].assessments[0].evidence, null);
+
+  // Final filtering (enforceRetrievedSourceUrls) independently strips wrong-product & wrong-edition URLs too!
+  const enforcedStripped = enforceRetrievedSourceUrls(
+    [
+      {
+        ...wrongProductDraft,
+        assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN", source: "DOCUMENTED", evidence: "Wrong product", sourceUrl: graphicUrl, uncertainty: "Check" }],
+      },
+      {
+        ...wrongEditionDraft,
+        assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN", source: "DOCUMENTED", evidence: "Mac edition", sourceUrl: amadineMac, uncertainty: "Check" }],
+      },
+    ],
+    snippets,
+  );
+  assert.equal(enforcedStripped[0].assessments[0].sourceUrl, null);
+  assert.equal(enforcedStripped[0].assessments[0].evidence, null);
+  assert.equal(enforcedStripped[1].assessments[0].sourceUrl, null);
+  assert.equal(enforcedStripped[1].assessments[0].evidence, null);
+
+  // 2. P1 Domain-agnostic direct clause support (all 7 Round 7 offline controls!)
+  // Control A: Complete Graphic statement with 4 clauses proven, model cautiously returns PARTIAL -> stays PARTIAL with conflict note
+  const afReq = buildMatrixRequirementRefs([
+    { title: "Import .afdesign files with editable vector paths, layers and text", priority: "MUST_HAVE" },
+  ]);
+  const afClauses = [
+    { clauseId: "REQ-1.C1", clause: "Import .afdesign files", kind: "capability" as const },
+    { clauseId: "REQ-1.C2", clause: "Editable vector paths", kind: "capability" as const },
+    { clauseId: "REQ-1.C3", clause: "Editable layers", kind: "capability" as const },
+    { clauseId: "REQ-1.C4", clause: "Editable text", kind: "capability" as const },
+  ];
+  const runMultiClause = (
+    reqs: ReturnType<typeof buildMatrixRequirementRefs>,
+    clausesSpec: Array<{ clauseId: string; clause: string; kind: "capability" }>,
+    quote: string,
+    status: "MET" | "PARTIAL" = "MET",
+  ) => {
+    const appUrl = "https://example-vendor.test/features";
+    const draft = {
+      id: "v1",
+      name: "TestApp",
+      kind: "EXISTING_PRODUCT" as const,
+      url: appUrl,
+      urlKind: "official_vendor",
+      pricing: null,
+      summary: "App",
+      assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN" as const, source: "DOCUMENTED" as const, evidence: null, sourceUrl: null, uncertainty: null }],
+    };
+    return validateAudit(
+      JSON.stringify({
+        schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+        candidates: [
+          {
+            name: "TestApp",
+            url: appUrl,
+            urlKind: "official_vendor",
+            summary: "App",
+            assessments: [
+              {
+                requirementKey: "REQ-1",
+                status,
+                evidence: "Documented on vendor page.",
+                sourceUrl: appUrl,
+                uncertainty: null,
+                clauses: clausesSpec.map((s) => ({
+                  ...s,
+                  verdict: "PROVEN",
+                  verbatimQuote: quote,
+                  sourceUrl: appUrl,
+                })),
+              },
+            ],
+          },
+        ],
+      }),
+      [draft],
+      reqs,
+      [{ title: "TestApp Features", url: appUrl, snippet: quote }],
+      [{ requirementKey: "REQ-1", clauses: clausesSpec }],
+    )[0].assessments[0];
+  };
+
+  const fullGraphicQuote = "Open .af and .afdesign documents with editable vector paths, layers, and text.";
+  const cautiousPartial = runMultiClause(afReq, afClauses, fullGraphicQuote, "PARTIAL");
+  assert.equal(cautiousPartial.status, "PARTIAL");
+  assert.match(cautiousPartial.uncertainty ?? "", /Verifier rated Partial even though all mandatory clauses/i);
+
+  // Control B: Editable layers only (no path or text proof) -> withheld (UNKNOWN)
+  assert.equal(
+    runMultiClause(afReq, afClauses, "Open .afdesign documents with editable layers.").status,
+    "UNKNOWN",
+  );
+
+  // Control C: Layers and paths editable, all text converted to outlines -> withheld & flags contradiction!
+  const outlinesCell = runMultiClause(
+    afReq,
+    afClauses,
+    "Open .afdesign files with editable vector paths and layers, all text converted to outlines.",
+  );
+  assert.equal(outlinesCell.status, "UNKNOWN");
+  assert.match(outlinesCell.uncertainty ?? "", /Contradictory quote for: Editable text/i);
+
+  // Control D & E: Vector layers only reused for undo/redo -> UNKNOWN; explicit non-destructive undo/redo -> MET
+  const undoClauses = [
+    { clauseId: "REQ-1.C1", clause: "Vector path and layer editing", kind: "capability" as const },
+    { clauseId: "REQ-1.C2", clause: "Non-destructive undo/redo", kind: "capability" as const },
+  ];
+  assert.equal(
+    runMultiClause(req, undoClauses, "Full vector path and layer editing tools.").status,
+    "UNKNOWN",
+  );
+  assert.equal(
+    runMultiClause(req, undoClauses, "Full vector path and layer editing with non-destructive undo/redo.").status,
+    "MET",
+  );
+
+  // Control G (Unrelated domain generalization): manuscript folders cited for organization + restoring deleted chapters -> UNKNOWN!
+  const manuscriptReq = buildMatrixRequirementRefs([
+    { title: "Organize manuscript into folders and restore deleted chapters", priority: "MUST_HAVE" },
+  ]);
+  const manuscriptClauses = [
+    { clauseId: "REQ-1.C1", clause: "Organize manuscript into folders", kind: "capability" as const },
+    { clauseId: "REQ-1.C2", clause: "Restore deleted chapters", kind: "capability" as const },
+  ];
+  assert.equal(
+    runMultiClause(manuscriptReq, manuscriptClauses, "Organize your manuscript into nested folders.").status,
+    "UNKNOWN",
+  );
+  assert.equal(
+    quoteSupportsCapabilityClause(
+      "Organize your manuscript into nested folders.",
+      "Restore deleted chapters",
+      manuscriptReq[0].title,
+      ["Organize manuscript into folders"],
+    ).supported,
+    false,
+  );
+  assert.equal(
+    runMultiClause(
+      manuscriptReq,
+      manuscriptClauses,
+      "Organize your manuscript into nested folders and restore deleted chapters from archive.",
+    ).status,
+    "MET",
+  );
+
+  // 3. P1 Follow-up query word-boundary trimming, exclusion inclusion, repeated-URL passage merging & diagnostics
+  const longReqs = buildMatrixRequirementRefs([
+    { title: "Import Affinity Designer (.afdesign) documents preserving editable vector paths and layers", priority: "MUST_HAVE" },
+    { title: "Vector path and layer editing with non-destructive undo/redo", priority: "MUST_HAVE" },
+    { title: "No generative AI features anywhere in the application", priority: "MUST_HAVE" },
+  ]);
+  const cleanFollowUp = buildExaCandidateFollowUpQuery(
+    { name: "Linearity Curve", url: linearityStore },
+    {
+      title: "iPad Vector Illustration",
+      description: "iPadOS app",
+      deliverable: "App",
+      tags: ["vector"],
+      requirements: longReqs,
+    },
+  );
+  // Includes the strict AI exclusion even though it's REQ-3, and never cuts mid-word!
+  assert.match(cleanFollowUp, /No generative AI/i);
+  assert.doesNotMatch(cleanFollowUp, /\bpreser\b|\bdocum\b|\bapplica\b/);
+
+  // Repeated URL in follow-up appends genuinely new passages instead of dropping them, and logs diagnostics
+  const repeatedUrl = "https://example-vendor.test/app";
+  let exaTurn = 0;
+  let llmTurn = 0;
+  const loggedEvents: Array<Record<string, unknown>> = [];
+  const origInfo = console.info;
+  console.info = (...args: unknown[]) => {
+    const first = typeof args[0] === "string" ? args[0] : "";
+    if (first.startsWith("{")) {
+      try {
+        loggedEvents.push(JSON.parse(first) as Record<string, unknown>);
+      } catch {
+        // ignore non-JSON
+      }
+    }
+  };
+  try {
+    const mergeAdapter = createDiscoveryProviderAdapter(async (endpoint) => {
+      if (String(endpoint).includes("api.exa.ai")) {
+        exaTurn++;
+        if (exaTurn <= 2) {
+          return Response.json({
+            results: [{ title: "TestApp", url: repeatedUrl, highlights: ["Full vector path and layer editing tools."] }],
+          });
+        }
+        // Follow-up returns the SAME URL with a brand-new passage proving non-destructive undo/redo!
+        return Response.json({
+          results: [{ title: "TestApp", url: repeatedUrl, highlights: ["Includes non-destructive undo/redo across all edits."] }],
+        });
+      }
+      llmTurn++;
+      const payload =
+        llmTurn === 1
+          ? JSON.stringify({
+              requirements: [
+                {
+                  requirementKey: "REQ-1",
+                  clauses: [
+                    { clauseId: "REQ-1.C1", clause: "Vector path and layer editing", kind: "capability", excludedSubject: null, numericBound: null },
+                    { clauseId: "REQ-1.C2", clause: "Non-destructive undo/redo", kind: "capability", excludedSubject: null, numericBound: null },
+                  ],
+                },
+              ],
+            })
+          : llmTurn === 2
+            ? JSON.stringify({
+                schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+                candidates: [{ name: "TestApp", url: repeatedUrl, urlKind: "official_vendor", summary: "Vector editor" }],
+              })
+            : JSON.stringify({
+                schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+                candidates: [
+                  {
+                    name: "TestApp",
+                    url: repeatedUrl,
+                    urlKind: "official_vendor",
+                    summary: "Vector editor",
+                    assessments: [
+                      {
+                        requirementKey: "REQ-1",
+                        status: "MET",
+                        evidence: "Vector layers and non-destructive undo/redo.",
+                        sourceUrl: repeatedUrl,
+                        uncertainty: null,
+                        clauses: [
+                          { clauseId: "REQ-1.C1", clause: "Vector path and layer editing", kind: "capability", verdict: "PROVEN", verbatimQuote: "Full vector path and layer editing tools", sourceUrl: repeatedUrl },
+                          { clauseId: "REQ-1.C2", clause: "Non-destructive undo/redo", kind: "capability", verdict: "PROVEN", verbatimQuote: "Includes non-destructive undo/redo across all edits", sourceUrl: repeatedUrl },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              });
+      return Response.json({ choices: [{ message: { content: payload } }] });
+    });
+    const aiCfg = loadAiAssistConfig({ AI_SPEC_ASSIST_ENABLED: "true", AI_SPEC_PROVIDER: "openai", OPENAI_API_KEY: "oa" });
+    const discCfg = loadAiDiscoveryConfig({ AI_DISCOVERY_ENABLED: "true", AI_DISCOVERY_PROVIDER: "exa", EXA_API_KEY: "exa" }, { aiConfig: aiCfg });
+    const mergedResult = await mergeAdapter.discoverExternalSolutions(
+      { title: "Secret Draft Title", description: "Private draft details", deliverable: "App", tags: ["vector"], requirements: req },
+      discCfg,
+      aiCfg,
+    );
+    // Repeated URL passage merge enabled Pass 2 to prove BOTH clauses -> MET!
+    assert.equal(mergedResult.candidates[0].assessments[0].status, "MET");
+    const diagEvent = loggedEvents.find((e) => e.event === "ai.discovery.diagnostics");
+    assert.ok(diagEvent, "Expected ai.discovery.diagnostics event");
+    assert.equal(diagEvent.appendedPassages, 1);
+    assert.equal(diagEvent.followUpSucceeded, 1);
+    // Never logs private draft text!
+    assert.doesNotMatch(JSON.stringify(diagEvent), /Secret Draft Title|Private draft details/);
+  } finally {
+    console.info = origInfo;
+  }
+
+  // 4. P2 Reimport preserves hands-on notes as unverified history + Copy Summary includes caveats + updated banner copy
+  const verifiedCandidate = {
+    id: "h1",
+    name: "Graphic",
+    kind: "EXISTING_PRODUCT" as const,
+    url: graphicUrl,
+    pricing: "$8.99 one-time",
+    summary: "iPad vector app",
+    assessments: [
+      {
+        requirementKey: "REQ-1",
+        status: "PARTIAL" as const,
+        source: "REQUESTER_CONFIRMED" as const,
+        evidence: "Editable paths and layers confirmed in docs.",
+        handsOnNotes: "Opened sample V1 file on iPad Air; sublayers edited cleanly.",
+        sourceUrl: graphicUrl,
+        uncertainty: "Live text fidelity still needs confirmation.",
+      },
+    ],
+  };
+  const rankedVerified = rankAlternativeCandidates([verifiedCandidate], req);
+  const summaryWithCaveat = formatMatrixSummaryText({ title: "iPad App", requirements: req, ranked: rankedVerified });
+  assert.match(summaryWithCaveat, /Opened sample V1 file on iPad Air/);
+  assert.match(summaryWithCaveat, /Caveat: Live text fidelity still needs confirmation\./);
+
+  const exportedJson = buildMatrixExportJson({ title: "iPad App", requirements: req, ranked: rankedVerified });
+  const reimportedWithNotes = parseAlternativesImportJson(JSON.stringify(exportedJson), req);
+  assert.equal(reimportedWithNotes.ok, true);
+  if (reimportedWithNotes.ok) {
+    const cell = reimportedWithNotes.candidates[0].assessments[0];
+    // Never trusts imported verification automatically
+    assert.equal(cell.source, "DOCUMENTED");
+    assert.equal(cell.handsOnNotes, null);
+    // Preserves imported note in previousObservation and warns user!
+    assert.equal(cell.previousObservation?.handsOnNotes, "Opened sample V1 file on iPad Air; sublayers edited cleanly.");
+    assert.ok(reimportedWithNotes.warnings.some((w) => /unverified history/i.test(w)));
+    const reranked = rankAlternativeCandidates(reimportedWithNotes.candidates, req);
+    assert.equal(reranked[0].verifiedMustMet, 0);
+  }
+
+  const matrixSource = readFileSync(
+    path.join(process.cwd(), "src/components/ExistingSolutionsMatrix.tsx"),
+    "utf8",
+  );
+  assert.match(matrixSource, /0 fully supported/);
+  assert.doesNotMatch(matrixSource, /has evidence for 0\//);
+  assert.match(matrixSource, /Unverified imported hands-on history/);
 });

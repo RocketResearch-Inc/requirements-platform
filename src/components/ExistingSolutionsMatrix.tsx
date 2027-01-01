@@ -1208,16 +1208,13 @@ export function ExistingSolutionsMatrix({
                     </>
                   ) : topScore.verifiedMustMet + topScore.documentedMustMet === 0 ? (
                     <>
-                      {topScore.candidate.name} has evidence for 0/{topScore.mustTotal} Must-Haves
-                      {topScore.mustPartial > 0 ? ` (${topScore.mustPartial} partial` : " ("}
-                      {topScore.mustPartial > 0 && topScore.unknownMustKeys.length > 0 ? " · " : ""}
-                      {topScore.unknownMustKeys.length > 0
-                        ? `${topScore.unknownMustKeys.length} unknown: ${topScore.unknownMustKeys.join(", ")}`
-                        : ""}
+                      {topScore.candidate.name}: 0 fully supported, {topScore.mustPartial} partially supported,{" "}
+                      {topScore.unknownMustKeys.length} unknown
+                      {topScore.unknownMustKeys.length > 0 ? ` (${topScore.unknownMustKeys.join(", ")})` : ""}
                       {topScore.unverifiedMustMet > 0
                         ? ` · ${topScore.unverifiedMustMet} unverified claim${topScore.unverifiedMustMet === 1 ? "" : "s"}`
                         : ""}
-                      ). Click cells below to inspect evidence or confirm hands-on.
+                      . Click cells below to inspect evidence or confirm hands-on.
                     </>
                   ) : (
                     <>
@@ -1718,6 +1715,19 @@ export function ExistingSolutionsMatrix({
                   </select>
                 </div>
               </div>
+
+              {!activeHumanSource && activeAssessment.previousObservation && (
+                <div className="rounded-lg border border-amber-400/25 bg-amber-400/5 p-3 text-[11px] text-amber-100">
+                  <p className="font-semibold text-amber-200">
+                    Unverified imported hands-on history ({STATUS_BADGE[activeAssessment.previousObservation.status].label})
+                  </p>
+                  <p className="mt-1 text-slate-200">{activeAssessment.previousObservation.handsOnNotes}</p>
+                  <p className="mt-1 text-[10px] text-slate-400">
+                    Imported notes are never counted as verified automatically. Change Source / Provenance above and
+                    record your confirmed hands-on observation to verify.
+                  </p>
+                </div>
+              )}
 
               {activeHumanSource && (
                 <div className="space-y-1 rounded-lg border border-emerald-400/25 bg-emerald-400/5 p-3">
