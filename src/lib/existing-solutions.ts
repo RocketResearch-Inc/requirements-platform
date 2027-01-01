@@ -1078,6 +1078,7 @@ export function parseAlternativesImportJson(
   const warnings: string[] = [];
   const candidates: AlternativeCandidate[] = [];
   const seenNames = new Set<string>();
+  let preservedHandsOnCount = 0;
 
   for (const rawItem of obj.candidates.slice(0, 12)) {
     if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
@@ -1113,13 +1114,29 @@ export function parseAlternativesImportJson(
           : "UNKNOWN";
 
         const sourceUrl = sanitizeExternalHttpsUrl(cell.sourceUrl);
+        const history = cell.previousObservation as Record<string, unknown> | null;
+        const notes = normalizeText(cell.handsOnNotes, 400);
+        const importedHandsOnNotes = notes || normalizeText(history?.handsOnNotes, 400);
+        const previousStatus = history?.status as AlternativeCellStatus;
+        if (importedHandsOnNotes) preservedHandsOnCount += 1;
         assessments.push({
           requirementKey: key,
           status,
           // Imported external assessments are always treated as documented claims
-          // until a human tests or confirms them.
+          // until a human tests or confirms them; any imported hands-on note is
+          // preserved as unverified history requiring explicit reconfirmation.
           source: "DOCUMENTED",
           evidence: normalizeText(cell.evidence, 400),
+          handsOnNotes: null,
+          ...(importedHandsOnNotes
+            ? {
+                previousObservation: {
+                  status: !notes && VALID_CELL_STATUSES.has(previousStatus) ? previousStatus : status,
+                  handsOnNotes: importedHandsOnNotes,
+                  verifiedContextKey: null,
+                },
+              }
+            : {}),
           sourceUrl,
           uncertainty: normalizeText(cell.uncertainty, 300),
         });
@@ -1150,6 +1167,12 @@ export function parseAlternativesImportJson(
 
   if (candidates.length === 0) {
     return { ok: false, error: "No valid candidates were found in the imported JSON." };
+  }
+
+  if (preservedHandsOnCount > 0) {
+    warnings.push(
+      "Imported hands-on notes were preserved as unverified history and require explicit reconfirmation.",
+    );
   }
 
   if (obj.candidates.length > 12) {
@@ -1374,7 +1397,10 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
     const cells = new Map(current.assessments.map((cell) => [cell.requirementKey, cell]));
     for (const cell of next.assessments) {
       const prior = cells.get(cell.requirementKey);
-      if (!prior || prior.source === "DOCUMENTED") cells.set(cell.requirementKey, cell);
+      if (!prior || prior.source === "DOCUMENTED") {
+        cells.set(cell.requirementKey, prior?.previousObservation && !cell.previousObservation
+          ? { ...cell, previousObservation: prior.previousObservation } : cell);
+      }
     }
 
     // Reconcile pricing cleanly:
@@ -1469,7 +1495,12 @@ export function formatMatrixSummaryText(input: MatrixExportInput): string {
     for (const req of input.requirements) {
       const cell = getCandidateCell(candidate, req.key);
       const tag = req.priority === "MUST_HAVE" ? "MUST" : "NICE";
-      const detail = cell.handsOnNotes?.trim() || cell.evidence?.trim() || cell.uncertainty?.trim() || "";
+      const primary = cell.handsOnNotes?.trim() || cell.evidence?.trim() || "";
+      const caveat = cell.uncertainty?.trim() || "";
+      const detail =
+        primary && caveat && primary.toLowerCase() !== caveat.toLowerCase()
+          ? `${primary} (Caveat: ${caveat})`
+          : primary || caveat;
       const urlSuffix = cell.sourceUrl ? ` [${cell.sourceUrl}]` : "";
       lines.push(
         `   - ${req.key} (${tag}) ${req.title}: ${cell.status} (${cell.source})${detail ? ` — ${detail}` : ""}${urlSuffix}`,
@@ -1523,6 +1554,12 @@ export function buildMatrixExportJson(input: MatrixExportInput) {
           source: cell.source,
           evidence: cell.evidence,
           handsOnNotes: cell.handsOnNotes ?? null,
+          ...(!cell.handsOnNotes && cell.previousObservation ? {
+            previousObservation: {
+              status: cell.previousObservation.status,
+              handsOnNotes: cell.previousObservation.handsOnNotes,
+            },
+          } : {}),
           sourceUrl: cell.sourceUrl,
           uncertainty: cell.uncertainty,
         };
