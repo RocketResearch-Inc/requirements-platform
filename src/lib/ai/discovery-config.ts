@@ -25,12 +25,15 @@ export type AiDiscoveryProvider =
   | "serper"
   | "mock";
 
+export type GeminiThinkingLevel = "minimal" | "low" | "medium" | "high";
+
 export interface AiDiscoveryConfig {
   enabled: boolean;
   provider: AiDiscoveryProvider | null;
   apiKey: string | null;
   model: string;
   verifierModel: string | null;
+  verifierThinkingLevel: GeminiThinkingLevel | null;
   verifierThinkingBudget: number | null;
   requirePro: boolean;
   allowPrivateProjects: boolean;
@@ -74,6 +77,19 @@ function parseMonthlyQuota(raw: string | undefined, defaultLimit: number): numbe
 function attemptCap(raw: string | undefined, fallback: number): number {
   if (raw === undefined) return fallback;
   return /^(?:[1-9]|[1-5]\d|60)$/.test(raw.trim()) ? Number(raw) : 0;
+}
+
+const VALID_THINKING_LEVELS = new Set<GeminiThinkingLevel>([
+  "minimal",
+  "low",
+  "medium",
+  "high",
+]);
+
+function parseVerifierThinkingLevel(raw: string | undefined): GeminiThinkingLevel | null {
+  if (!raw?.trim()) return null;
+  const normalized = raw.trim().toLowerCase() as GeminiThinkingLevel;
+  return VALID_THINKING_LEVELS.has(normalized) ? normalized : null;
 }
 
 function parseVerifierThinkingBudget(raw: string | undefined): number | null {
@@ -165,7 +181,13 @@ export function loadAiDiscoveryConfig(
   const verifyClaims =
     needsSpecSynthesizer &&
     (provider === "exa" || parseOptInBoolean(explicitVerify));
-  const verifierModel = verifyClaims ? firstNonEmpty(env.AI_DISCOVERY_VERIFIER_MODEL) : null;
+  const verifierModel = verifyClaims
+    ? (firstNonEmpty(env.AI_DISCOVERY_VERIFIER_MODEL) ??
+        (aiConfig.specProvider === "gemini" ? "gemini-3.5-flash" : null))
+    : null;
+  const verifierThinkingLevel = verifyClaims
+    ? parseVerifierThinkingLevel(env.AI_DISCOVERY_VERIFIER_THINKING_LEVEL)
+    : null;
   const verifierThinkingBudget = verifyClaims
     ? parseVerifierThinkingBudget(env.AI_DISCOVERY_VERIFIER_THINKING_BUDGET)
     : null;
@@ -176,6 +198,7 @@ export function loadAiDiscoveryConfig(
     apiKey,
     model,
     verifierModel,
+    verifierThinkingLevel,
     verifierThinkingBudget,
     requirePro: hosted || aiConfig.requirePro,
     allowPrivateProjects,

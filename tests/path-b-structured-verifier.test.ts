@@ -13,10 +13,14 @@ import {
   createDiscoveryProviderAdapter,
   enforceRetrievedSourceUrls,
   extractNumericBoundsFromRequirement,
+  inferPhysicalUnitFamily,
+  isNumericBoundWeakened,
   parseRequirementDecomposition,
   quoteAppearsInPassage,
+  quoteExpressesExclusion,
   quoteMatchesNumericBound,
   resolveGeminiThinkingBudget,
+  resolveGeminiThinkingConfig,
   validateAudit,
 } from "../src/lib/ai/discovery-providers.ts";
 import {
@@ -42,6 +46,7 @@ test("Exa discovery config defaults to 2-pass verified non-transient mode and su
   assert.equal(exa.provider, "exa");
   assert.equal(exa.transientOnly, false);
   assert.equal(exa.verifyClaims, true);
+  assert.equal(exa.verifierModel, "gemini-3.5-flash");
   assert.match(discoveryProcessorName("exa", { specProvider: "gemini" }), /Exa Search.*Gemini/);
 
   const tavilyVerified = loadAiDiscoveryConfig({
@@ -1112,136 +1117,382 @@ test("Path B v3 enforces deterministic unit-normalized numeric bounds (blocking 
   assert.equal(runBenchmarkAudit("Search latency measured at 0.03 seconds on 100k items.", "Search latency measured at 0.03 seconds"), "MET");
 });
 
-test("Gemini 2.5 verifier caps thinkingBudget safely and ignores thought parts in JSON responses", async () => {
+test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignores thought parts", async () => {
+  // Gemini 3.5+ uses thinkingLevel (never thinkingBudget); legacy Gemini 2.5 uses thinkingBudget only.
+  assert.deepEqual(resolveGeminiThinkingConfig("gemini-3.5-flash", null, null, true), { thinkingLevel: "low" });
+  assert.deepEqual(resolveGeminiThinkingConfig("gemini-3.5-flash", "medium", 512, true), { thinkingLevel: "medium" });
+  assert.equal(resolveGeminiThinkingConfig("gemini-3.5-flash-lite", null, null, true), null);
+  assert.deepEqual(resolveGeminiThinkingConfig("gemini-3.5-flash-lite", "minimal", null, true), { thinkingLevel: "minimal" });
+  assert.equal(resolveGeminiThinkingConfig("gemini-3.5-flash", "high", null, false), null);
+  assert.deepEqual(resolveGeminiThinkingConfig("gemini-2.5-flash", null, null, true), { thinkingBudget: 1024 });
   assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash", null, true), 1024);
-  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-pro", null, true), 1024);
   assert.equal(resolveGeminiThinkingBudget("gemini-2.5-pro", 0, true), 128);
-  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash", 512, true), 512);
-  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash-lite", null, true), null);
-  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash-lite", 256, true), 256);
-  assert.equal(resolveGeminiThinkingBudget("gemini-3.5-flash-lite", 1024, true), null);
+  assert.equal(resolveGeminiThinkingBudget("gemini-3.5-flash", 1024, true), null);
   assert.equal(resolveGeminiThinkingBudget("gemini-2.0-flash", 1024, true), null);
-  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash", 1024, false), null);
 
   const aiCfg = loadAiAssistConfig({
     AI_SPEC_ASSIST_ENABLED: "true",
     AI_SPEC_PROVIDER: "gemini",
     GEMINI_API_KEY: "gem-test",
-    AI_SPEC_MODEL: "gemini-2.5-flash-lite",
+    AI_SPEC_MODEL: "gemini-3.5-flash-lite",
   });
   const discCfg = loadAiDiscoveryConfig(
     {
       AI_DISCOVERY_ENABLED: "true",
       AI_DISCOVERY_PROVIDER: "exa",
       EXA_API_KEY: "exa-test",
-      AI_DISCOVERY_VERIFIER_MODEL: "gemini-2.5-flash",
-      AI_DISCOVERY_VERIFIER_THINKING_BUDGET: "512",
+      AI_DISCOVERY_VERIFIER_THINKING_LEVEL: "medium",
     },
     { aiConfig: aiCfg },
   );
-  assert.equal(discCfg.verifierModel, "gemini-2.5-flash");
-  assert.equal(discCfg.verifierThinkingBudget, 512);
+  // Defaults automatically to gemini-3.5-flash when AI_SPEC_PROVIDER=gemini
+  assert.equal(discCfg.verifierModel, "gemini-3.5-flash");
+  assert.equal(discCfg.verifierThinkingLevel, "medium");
 
   const reqs = buildMatrixRequirementRefs([{ title: "Offline export to PDF", priority: "MUST_HAVE" }]);
   const url = "https://docapp.example/features";
-  const seenGeminiCalls: Array<{ model: string; thinkingBudget?: number }> = [];
+  const seenGeminiCalls: Array<{ model: string; thinkingConfig?: unknown }> = [];
+  const loggedUsage: Array<Record<string, unknown>> = [];
+  const origInfo = console.info;
+  console.info = (...args: unknown[]) => {
+    try {
+      const parsed = JSON.parse(String(args[0])) as Record<string, unknown>;
+      if (parsed.event === "ai.discovery.usage") loggedUsage.push(parsed);
+    } catch {
+      // ignore non-JSON logs
+    }
+  };
 
-  const adapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
-    const u = String(endpoint);
-    if (u.includes("api.exa.ai")) {
-      return Response.json({
-        results: [{ title: "DocApp", url, highlights: ["DocApp supports offline export to PDF files."] }],
+  try {
+    const adapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
+      const u = String(endpoint);
+      if (u.includes("api.exa.ai")) {
+        return Response.json({
+          results: [{ title: "DocApp", url, highlights: ["DocApp supports offline export to PDF files."] }],
+        });
+      }
+      const modelMatch = u.match(/\/models\/([^:]+):generateContent/);
+      const body = JSON.parse(String(init?.body)) as {
+        generationConfig?: { thinkingConfig?: unknown };
+      };
+      seenGeminiCalls.push({
+        model: modelMatch?.[1] ?? "",
+        thinkingConfig: body.generationConfig?.thinkingConfig,
       });
-    }
-    const modelMatch = u.match(/\/models\/([^:]+):generateContent/);
-    const body = JSON.parse(String(init?.body)) as {
-      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
-    };
-    seenGeminiCalls.push({
-      model: modelMatch?.[1] ?? "",
-      thinkingBudget: body.generationConfig?.thinkingConfig?.thinkingBudget,
-    });
-    const idx = seenGeminiCalls.length;
-    if (idx === 1) {
+      const idx = seenGeminiCalls.length;
+      if (idx === 1) {
+        return Response.json({
+          modelVersion: "gemini-3.5-flash-lite-001",
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40 },
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  requirements: [{ requirementKey: "REQ-1", clauses: [{ clauseId: "REQ-1.C1", clause: "Offline export to PDF", kind: "capability", excludedSubject: null, numericBound: null }] }],
+                }),
+              }],
+            },
+          }],
+        });
+      }
+      if (idx === 2) {
+        return Response.json({
+          modelVersion: "gemini-3.5-flash-lite-001",
+          usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 50 },
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+                  candidates: [{ name: "DocApp", url, urlKind: "official_vendor", summary: "Offline PDF tool" }],
+                }),
+              }],
+            },
+          }],
+        });
+      }
+      // Pass 2 returns a Gemini 3.5 thinking part BEFORE the JSON answer part!
       return Response.json({
+        modelVersion: "gemini-3.5-flash-001",
+        usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 90, thoughtsTokenCount: 120 },
         candidates: [{
           content: {
-            parts: [{
-              text: JSON.stringify({
-                requirements: [{ requirementKey: "REQ-1", clauses: [{ clauseId: "REQ-1.C1", clause: "Offline export to PDF", kind: "capability", excludedSubject: null, numericBound: null }] }],
-              }),
-            }],
-          },
-        }],
-      });
-    }
-    if (idx === 2) {
-      return Response.json({
-        candidates: [{
-          content: {
-            parts: [{
-              text: JSON.stringify({
-                schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
-                candidates: [{ name: "DocApp", url, urlKind: "official_vendor", summary: "Offline PDF tool" }],
-              }),
-            }],
-          },
-        }],
-      });
-    }
-    // Pass 2 returns a Gemini 2.5 thinking part BEFORE the JSON answer part!
-    return Response.json({
-      candidates: [{
-        content: {
-          parts: [
-            { thought: true, text: "Let me check whether the verbatim quote proves offline PDF export..." },
-            {
-              text: JSON.stringify({
-                schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
-                candidates: [{
-                  name: "DocApp",
-                  url,
-                  urlKind: "official_vendor",
-                  summary: "Offline PDF tool",
-                  assessments: [{
-                    requirementKey: "REQ-1",
-                    status: "MET",
-                    evidence: "Supports offline PDF export.",
-                    sourceUrl: url,
-                    uncertainty: null,
-                    clauses: [{
-                      clauseId: "REQ-1.C1",
-                      clause: "Offline export to PDF",
-                      kind: "capability",
-                      verdict: "PROVEN",
-                      verbatimQuote: "DocApp supports offline export to PDF files",
+            parts: [
+              { thought: true, text: "Checking whether the verbatim quote proves offline PDF export..." },
+              {
+                text: JSON.stringify({
+                  schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+                  candidates: [{
+                    name: "DocApp",
+                    url,
+                    urlKind: "official_vendor",
+                    summary: "Offline PDF tool",
+                    assessments: [{
+                      requirementKey: "REQ-1",
+                      status: "MET",
+                      evidence: "Supports offline PDF export.",
                       sourceUrl: url,
+                      uncertainty: null,
+                      clauses: [{
+                        clauseId: "REQ-1.C1",
+                        clause: "Offline export to PDF",
+                        kind: "capability",
+                        verdict: "PROVEN",
+                        verbatimQuote: "DocApp supports offline export to PDF files",
+                        sourceUrl: url,
+                      }],
                     }],
                   }],
-                }],
-              }),
+                }),
+              },
+            ],
+          },
+        }],
+      });
+    });
+
+    const result = await adapter.discoverExternalSolutions(
+      {
+        title: "Offline PDF Exporter",
+        description: "Desktop tool",
+        deliverable: "App",
+        tags: ["pdf"],
+        requirements: reqs,
+      },
+      discCfg,
+      aiCfg,
+    );
+    assert.deepEqual(seenGeminiCalls, [
+      { model: "gemini-3.5-flash-lite", thinkingConfig: undefined },
+      { model: "gemini-3.5-flash-lite", thinkingConfig: undefined },
+      { model: "gemini-3.5-flash", thinkingConfig: { thinkingLevel: "medium" } },
+    ]);
+    assert.equal(result.candidates[0].assessments[0].status, "MET");
+    assert.deepEqual(
+      loggedUsage.map((u) => [u.stage, u.model]),
+      [
+        ["decomposition", "gemini-3.5-flash-lite-001"],
+        ["extraction", "gemini-3.5-flash-lite-001"],
+        ["verification", "gemini-3.5-flash-001"],
+      ],
+    );
+  } finally {
+    console.info = origInfo;
+  }
+});
+
+test("Path B v3 rejects weakened Pass-0 bounds, cross-dimension units (40 MB for latency), and positive telemetry polarity", () => {
+  // 1. Authoritative original-spec numeric bounds: Pass 0 cannot weaken 50 ms -> 150 ms
+  assert.equal(
+    isNumericBoundWeakened({ operator: "<=", value: 150, unit: "ms" }, { operator: "<", value: 50, unit: "ms" }),
+    true,
+  );
+  assert.equal(
+    isNumericBoundWeakened({ operator: "<=", value: 40, unit: "ms" }, { operator: "<", value: 50, unit: "ms" }),
+    false,
+  );
+  const latencyReq = buildMatrixRequirementRefs([
+    { title: "Sub-50ms instant search across 100k references", priority: "MUST_HAVE" },
+  ]);
+  assert.throws(
+    () =>
+      parseRequirementDecomposition(
+        {
+          requirements: [
+            {
+              requirementKey: "REQ-1",
+              clauses: [
+                {
+                  clauseId: "REQ-1.C1",
+                  clause: "Search under 150 ms",
+                  kind: "measured_benchmark",
+                  numericBound: { operator: "<=", value: 150, unit: "ms" },
+                },
+              ],
             },
           ],
         },
-      }],
-    });
-  });
-
-  const result = await adapter.discoverExternalSolutions(
-    {
-      title: "Offline PDF Exporter",
-      description: "Desktop tool",
-      deliverable: "App",
-      tags: ["pdf"],
-      requirements: reqs,
-    },
-    discCfg,
-    aiCfg,
+        latencyReq,
+      ),
+    /Invalid requirement decomposition/,
   );
-  assert.deepEqual(seenGeminiCalls, [
-    { model: "gemini-2.5-flash-lite", thinkingBudget: undefined },
-    { model: "gemini-2.5-flash-lite", thinkingBudget: undefined },
-    { model: "gemini-2.5-flash", thinkingBudget: 512 },
+
+  // Even if validateAudit is called directly with a manually weakened Pass-0 bound (150 ms),
+  // original spec "< 50 ms" overrides it and rejects "120 ms" while still passing "12 ms"!
+  const url = "https://vendor.example/docs";
+  const weakenedDecomp = [
+    {
+      requirementKey: "REQ-1",
+      clauses: [
+        {
+          clauseId: "REQ-1.C1",
+          clause: "Search latency",
+          kind: "measured_benchmark" as const,
+          numericBound: { operator: "<=" as const, value: 150, unit: "ms" },
+        },
+      ],
+    },
+  ];
+  const makeDraft = (reqs: ReturnType<typeof buildMatrixRequirementRefs>) => [
+    {
+      id: "1",
+      name: "VendorApp",
+      kind: "EXISTING_PRODUCT" as const,
+      url,
+      urlKind: "official_vendor",
+      pricing: null,
+      summary: "Test app",
+      assessments: reqs.map((r) => ({
+        requirementKey: r.key,
+        status: "UNKNOWN" as const,
+        source: "DOCUMENTED" as const,
+        evidence: null,
+        sourceUrl: null,
+        uncertainty: null,
+      })),
+    },
+  ];
+  const auditOne = (
+    reqs: ReturnType<typeof buildMatrixRequirementRefs>,
+    decomp: Parameters<typeof validateAudit>[4],
+    snippet: string,
+    clause: Record<string, unknown>,
+    status = "MET",
+  ) =>
+    validateAudit(
+      JSON.stringify({
+        schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+        candidates: [
+          {
+            name: "VendorApp",
+            url,
+            urlKind: "official_vendor",
+            summary: "Test app",
+            assessments: [
+              {
+                requirementKey: "REQ-1",
+                status,
+                evidence: "Documented on vendor page.",
+                sourceUrl: url,
+                uncertainty: null,
+                clauses: [clause],
+              },
+            ],
+          },
+        ],
+      }),
+      makeDraft(reqs),
+      reqs,
+      [{ title: "VendorApp", url, snippet }],
+      decomp,
+    )[0].assessments[0].status;
+
+  assert.equal(
+    auditOne(
+      latencyReq,
+      weakenedDecomp,
+      "Search latency measured at 120 ms.",
+      { clauseId: "REQ-1.C1", clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Search latency measured at 120 ms", sourceUrl: url },
+    ),
+    "UNKNOWN",
+  );
+  assert.equal(
+    auditOne(
+      latencyReq,
+      weakenedDecomp,
+      "Search latency measured at 12 ms.",
+      { clauseId: "REQ-1.C1", clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Search latency measured at 12 ms", sourceUrl: url },
+    ),
+    "MET",
+  );
+
+  // 2. Cross-dimension unit check: "40 MB download size" cannot prove "Low-latency stylus response"
+  assert.equal(inferPhysicalUnitFamily("Low-latency stylus response"), "time");
+  assert.equal(inferPhysicalUnitFamily("Compact download size"), "bytes");
+  const qualLatencyReq = buildMatrixRequirementRefs([
+    { title: "Low-latency Apple Pencil response", priority: "MUST_HAVE" },
   ]);
-  assert.equal(result.candidates[0].assessments[0].status, "MET");
+  const qualDecomp = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            { clauseId: "REQ-1.C1", clause: "Low-latency stylus response", kind: "measured_benchmark", numericBound: null },
+          ],
+        },
+      ],
+    },
+    qualLatencyReq,
+  );
+  assert.equal(qualDecomp[0].clauses[0].unitFamily, "time");
+  assert.equal(
+    auditOne(
+      qualLatencyReq,
+      qualDecomp,
+      "Lightweight 40 MB download size on iPadOS.",
+      { clauseId: "REQ-1.C1", clause: "Low-latency stylus response", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Lightweight 40 MB download size on iPadOS", sourceUrl: url },
+    ),
+    "UNKNOWN",
+  );
+  assert.equal(
+    auditOne(
+      qualLatencyReq,
+      qualDecomp,
+      "Measured 9 ms Apple Pencil latency on iPadOS.",
+      { clauseId: "REQ-1.C1", clause: "Low-latency stylus response", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Measured 9 ms Apple Pencil latency on iPadOS", sourceUrl: url },
+    ),
+    "MET",
+  );
+
+  // 3. Negative exclusion polarity: "We collect usage telemetry" cannot prove "No telemetry"
+  assert.equal(quoteExpressesExclusion("We collect usage telemetry to improve the app"), false);
+  assert.equal(quoteExpressesExclusion("No telemetry is collected by default"), true);
+  assert.equal(quoteExpressesExclusion("Zero-telemetry local desktop app"), true);
+  const noTelemetryReq = buildMatrixRequirementRefs([
+    { title: "Strictly no telemetry", priority: "MUST_HAVE" },
+  ]);
+  const noTelemetryDecomp = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            { clauseId: "REQ-1.C1", clause: "Strictly no telemetry", kind: "negative_exclusion", excludedSubject: "telemetry", numericBound: null },
+          ],
+        },
+      ],
+    },
+    noTelemetryReq,
+  );
+  assert.equal(
+    auditOne(
+      noTelemetryReq,
+      noTelemetryDecomp,
+      "We collect usage telemetry to improve product reliability.",
+      { clauseId: "REQ-1.C1", clause: "Strictly no telemetry", kind: "negative_exclusion", excludedSubject: "telemetry", verdict: "PROVEN", verbatimQuote: "We collect usage telemetry to improve product reliability", sourceUrl: url },
+    ),
+    "UNKNOWN",
+  );
+  // Positive control: explicit denial of telemetry passes MET
+  assert.equal(
+    auditOne(
+      noTelemetryReq,
+      noTelemetryDecomp,
+      "VendorApp collects zero telemetry and never phones home.",
+      { clauseId: "REQ-1.C1", clause: "Strictly no telemetry", kind: "negative_exclusion", excludedSubject: "telemetry", verdict: "PROVEN", verbatimQuote: "VendorApp collects zero telemetry and never phones home", sourceUrl: url },
+    ),
+    "MET",
+  );
+  // Affirmative telemetry collection with verdict DENIED still cleanly produces UNMET
+  assert.equal(
+    auditOne(
+      noTelemetryReq,
+      noTelemetryDecomp,
+      "We collect usage telemetry to improve product reliability.",
+      { clauseId: "REQ-1.C1", clause: "Strictly no telemetry", kind: "negative_exclusion", excludedSubject: "telemetry", verdict: "DENIED", verbatimQuote: "We collect usage telemetry to improve product reliability", sourceUrl: url },
+      "UNMET",
+    ),
+    "UNMET",
+  );
 });

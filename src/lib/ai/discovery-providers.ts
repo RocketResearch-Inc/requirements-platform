@@ -25,7 +25,7 @@ import {
 } from "../existing-solutions.ts";
 import { readBoundedJsonBody } from "../request-body.ts";
 import type { AiAssistConfig } from "./config.ts";
-import type { AiDiscoveryConfig } from "./discovery-config.ts";
+import type { AiDiscoveryConfig, GeminiThinkingLevel } from "./discovery-config.ts";
 import type { GroundedAnswerData, GroundedSupportSegment } from "./grounded-citations.ts";
 import { extractJsonObjectFromText } from "./providers.ts";
 
@@ -130,7 +130,7 @@ const DECOMPOSER_SYSTEM_PROMPT = [
   "  * `measured_benchmark`: ANY latency, speed, startup time, frame rate, refresh rate, memory, file size, throughput, battery, or percentage target—whether quantitative (\"under 50 ms\", \">= 120 Hz\") or qualitative (\"low latency\", \"fast startup\").",
   "  * `negative_exclusion`: ANY explicit absence/ban requirement (\"no telemetry\", \"no AI\", \"no cloud\", \"no ads\").",
   "  * `capability`: all other concrete functional, format, platform, or workflow clauses.",
-  "- When a `measured_benchmark` clause specifies a quantitative threshold, populate `numericBound`: `{ \"operator\": \"<\" | \"<=\" | \">\" | \">=\", \"value\": number, \"unit\": \"ms\" | \"s\" | \"hz\" | \"fps\" | \"mb\" | \"gb\" | \"%\" | ... }`. Otherwise set `numericBound: null`.",
+  "- When a `measured_benchmark` clause specifies a quantitative threshold, populate `numericBound`: `{ \"operator\": \"<\" | \"<=\" | \">\" | \">=\", \"value\": number, \"unit\": \"ms\" | \"s\" | \"hz\" | \"fps\" | \"mb\" | \"gb\" | \"%\" | ... }` (never weaken or widen a threshold stated in the requirement). Otherwise set `numericBound: null` and set `unitFamily` to the physical metric dimension (`\"time\" | \"frequency\" | \"fps\" | \"bytes\" | \"throughput\" | \"power\" | \"percent\" | null`).",
   "Exact JSON shape:",
   "{",
   '  "requirements": [',
@@ -142,6 +142,7 @@ const DECOMPOSER_SYSTEM_PROMPT = [
   '          "clause": "Short atomic condition (2-140 chars)",',
   '          "kind": "capability" | "measured_benchmark" | "negative_exclusion",',
   '          "excludedSubject": "literal subject for negative_exclusion or null",',
+  '          "unitFamily": "time" | "frequency" | "fps" | "bytes" | "throughput" | "power" | "percent" | null,',
   '          "numericBound": { "operator": "<=" , "value": 50, "unit": "ms" }',
   "        }",
   "      ]",
@@ -329,18 +330,58 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string>
  * `AI_SPEC_PROVIDER` (`gemini`, `openai`, `azure-openai`, `anthropic`,
  * `openai-compatible`).
  */
-// Log billing counters only. Never include provider text, prompts, links, or identifiers.
+// Log billing counters & returned model version only. Never include provider text, prompts, links, or user identifiers.
 type TokenCounts = { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+function sanitizeModelVersion(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return /^[A-Za-z0-9._:@/-]{1,80}$/.test(trimmed) ? trimmed : undefined;
+}
+
 function recordUsage(
   stage: "grounding" | "decomposition" | "extraction" | "verification",
   usage?: TokenCounts,
   queries?: number,
+  modelVersion?: unknown,
 ) {
   const count = (n?: number) => Number.isSafeInteger(n) && n! >= 0 ? n : undefined;
-  if (usage) console.info(JSON.stringify({
-    event: "ai.discovery.usage", stage, input: count(usage.promptTokenCount),
-    output: count(usage.candidatesTokenCount), thinking: count(usage.thoughtsTokenCount), queries: count(queries),
+  const model = sanitizeModelVersion(modelVersion);
+  if (usage || model) console.info(JSON.stringify({
+    event: "ai.discovery.usage", stage, model, input: count(usage?.promptTokenCount),
+    output: count(usage?.candidatesTokenCount), thinking: count(usage?.thoughtsTokenCount), queries: count(queries),
   }));
+}
+
+export function resolveGeminiThinkingConfig(
+  model: string,
+  explicitLevel: GeminiThinkingLevel | null,
+  explicitBudget: number | null,
+  isVerifier: boolean,
+): { thinkingLevel: GeminiThinkingLevel } | { thinkingBudget: number } | null {
+  if (!isVerifier) return null;
+  // Gemini 3.x / 3.5 / 4.x models use thinkingLevel (never mix with legacy thinkingBudget).
+  if (/^gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-/i.test(model)) {
+    if (explicitLevel) return { thinkingLevel: explicitLevel };
+    // Non-lite Gemini 3.5+ Flash/Pro verifiers default to "low" for focused reasoning with bounded latency.
+    if (!/-lite\b/i.test(model)) {
+      return { thinkingLevel: "low" };
+    }
+    return null;
+  }
+  // Legacy Gemini 2.5 models use numeric thinkingBudget.
+  if (/^gemini-2\.5-/i.test(model)) {
+    if (explicitBudget !== null) {
+      return {
+        thinkingBudget: /^gemini-2\.5-pro\b/i.test(model)
+          ? Math.max(128, Math.min(8192, explicitBudget))
+          : Math.max(0, Math.min(8192, explicitBudget)),
+      };
+    }
+    if (/^gemini-2\.5-(?:flash|pro)(?!-lite)\b/i.test(model)) {
+      return { thinkingBudget: 1024 };
+    }
+  }
+  return null;
 }
 
 export function resolveGeminiThinkingBudget(
@@ -348,22 +389,14 @@ export function resolveGeminiThinkingBudget(
   explicitBudget: number | null,
   isVerifier: boolean,
 ): number | null {
-  if (!isVerifier || !/^gemini-2\.5-/i.test(model)) return null;
-  if (explicitBudget !== null) {
-    return /^gemini-2\.5-pro\b/i.test(model)
-      ? Math.max(128, Math.min(8192, explicitBudget))
-      : Math.max(0, Math.min(8192, explicitBudget));
-  }
-  // Gemini 2.5 Flash & Pro enable thinking by default; cap it so Pass 2 stays fast and leaves JSON token headroom.
-  if (/^gemini-2\.5-(?:flash|pro)(?!-lite)\b/i.test(model)) {
-    return 1024;
-  }
-  return null;
+  const cfg = resolveGeminiThinkingConfig(model, null, explicitBudget, isVerifier);
+  return cfg && "thinkingBudget" in cfg ? cfg.thinkingBudget : null;
 }
 
 interface SpecModelCallOptions {
   stage?: "decomposition" | "extraction" | "verification";
   maxOutputTokens?: number;
+  geminiThinkingLevel?: GeminiThinkingLevel | null;
   geminiThinkingBudget?: number | null;
 }
 
@@ -393,8 +426,9 @@ async function callConfiguredSpecTextModel(
 
   if (provider === "gemini") {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(aiConfig.specModel)}:generateContent`;
-    const thinkingBudget = resolveGeminiThinkingBudget(
+    const thinkingConfig = resolveGeminiThinkingConfig(
       aiConfig.specModel,
+      options?.geminiThinkingLevel ?? null,
       options?.geminiThinkingBudget ?? null,
       isVerifier,
     );
@@ -403,8 +437,8 @@ async function callConfiguredSpecTextModel(
       temperature: 0.2,
       responseMimeType: "application/json",
     };
-    if (thinkingBudget !== null) {
-      generationConfig.thinkingConfig = { thinkingBudget };
+    if (thinkingConfig !== null) {
+      generationConfig.thinkingConfig = thinkingConfig;
     }
     const res = await fetchImpl(url, {
       method: "POST",
@@ -424,9 +458,10 @@ async function callConfiguredSpecTextModel(
     const data = JSON.parse(await readBoundedText(res, 256 * 1024)) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
       usageMetadata?: TokenCounts;
+      modelVersion?: string;
     };
     if (stage) {
-      recordUsage(stage, data.usageMetadata);
+      recordUsage(stage, data.usageMetadata, undefined, data.modelVersion ?? aiConfig.specModel);
     }
     const text =
       data.candidates?.[0]?.content?.parts
@@ -765,11 +800,21 @@ export interface NumericBound {
   unit: string;
 }
 
+export type MeasurementUnitFamily =
+  | "time"
+  | "frequency"
+  | "fps"
+  | "bytes"
+  | "throughput"
+  | "power"
+  | "percent";
+
 export interface MandatoryClauseSpec {
   clauseId: string;
   clause: string;
   kind: "capability" | "measured_benchmark" | "negative_exclusion";
   excludedSubject?: string;
+  unitFamily?: MeasurementUnitFamily | null;
   numericBound?: NumericBound | null;
 }
 
@@ -785,12 +830,13 @@ export interface VerifiedClauseEvidence {
   verdict: "PROVEN" | "DENIED" | "UNPROVEN";
   verbatimQuote: string | null;
   excludedSubject?: string;
+  unitFamily?: MeasurementUnitFamily | null;
   numericBound?: NumericBound | null;
   sourceUrl: string | null;
 }
 
 interface NormalizedUnit {
-  family: "time" | "frequency" | "fps" | "bytes" | "throughput" | "power" | "percent";
+  family: MeasurementUnitFamily;
   factor: number;
 }
 
@@ -1020,6 +1066,68 @@ export function quoteMatchesNumericBound(quote: string, bound: NumericBound): bo
   return true;
 }
 
+const VALID_UNIT_FAMILIES = new Set<MeasurementUnitFamily>([
+  "time",
+  "frequency",
+  "fps",
+  "bytes",
+  "throughput",
+  "power",
+  "percent",
+]);
+
+function parseUnitFamily(raw: unknown): MeasurementUnitFamily | null {
+  if (typeof raw !== "string") return null;
+  const key = raw.trim().toLowerCase() as MeasurementUnitFamily;
+  return VALID_UNIT_FAMILIES.has(key) ? key : null;
+}
+
+export function inferPhysicalUnitFamily(text: string): MeasurementUnitFamily | null {
+  if (/\b(?:latency|delay|startup|boot\s+time|response\s+time|load\s+time|render\s+time|duration)\b/i.test(text)) {
+    return "time";
+  }
+  if (/\b(?:frame\s*rate|fps|frames?\s+per\s+second)\b/i.test(text)) {
+    return "fps";
+  }
+  if (/\b(?:refresh\s+rate|polling\s+rate|sample\s+rate|hertz|frequency)\b/i.test(text)) {
+    return "frequency";
+  }
+  if (/\b(?:memory|ram|footprint|download\s+size|install\s+size|storage|disk\s+space|file\s+size|binary\s+size)\b/i.test(text)) {
+    return "bytes";
+  }
+  if (/\b(?:bandwidth|bitrate|throughput)\b/i.test(text)) {
+    return "throughput";
+  }
+  if (/\b(?:wattage|power\s+draw|power\s+consumption)\b/i.test(text)) {
+    return "power";
+  }
+  return null;
+}
+
+const EXCLUSION_POLARITY_RE =
+  /\b(?:no|not|never|zero|without|none|neither|nor|free\s+of|absence\s+of|does\s+not|doesn't|do\s+not|don't|cannot|can't|won't|will\s+not|excludes?|excluded|omits?|collects?\s+nothing|zero-[\p{L}]+|[\p{L}]+-free)\b/iu;
+
+export function quoteExpressesExclusion(quote: string): boolean {
+  return EXCLUSION_POLARITY_RE.test(normalizeForQuoteMatch(quote));
+}
+
+/**
+ * Returns true if `candidate` weakens or flips `authoritative` within the same
+ * physical unit family (e.g., Pass 0 loosening a 50 ms ceiling to 150 ms).
+ */
+export function isNumericBoundWeakened(candidate: NumericBound, authoritative: NumericBound): boolean {
+  const candNorm = normalizeMeasurementUnit(candidate.unit);
+  const authNorm = normalizeMeasurementUnit(authoritative.unit);
+  if (!candNorm || !authNorm || candNorm.family !== authNorm.family) return false;
+  const candBase = candidate.value * candNorm.factor;
+  const authBase = authoritative.value * authNorm.factor;
+  const eps = Math.max(1e-12, Math.abs(authBase) * 1e-9);
+  const authIsUpper = authoritative.operator === "<" || authoritative.operator === "<=";
+  const candIsUpper = candidate.operator === "<" || candidate.operator === "<=";
+  if (authIsUpper !== candIsUpper) return true;
+  return authIsUpper ? candBase > authBase + eps : candBase < authBase - eps;
+}
+
 function parseNumericBound(raw: unknown): NumericBound | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -1118,25 +1226,41 @@ export function parseRequirementDecomposition(
         kind === "negative_exclusion" && rawSubject.length >= 2 && containsPhrase(reqTitleNorm, rawSubject)
           ? rawSubject
           : "";
+      const explicitUnitFamily = parseUnitFamily(clRec.unitFamily);
+      const boundUnitFamily = numericBound ? (normalizeMeasurementUnit(numericBound.unit)?.family ?? null) : null;
+      const unitFamily =
+        kind === "measured_benchmark"
+          ? (boundUnitFamily ?? explicitUnitFamily ?? inferPhysicalUnitFamily(clause) ?? inferPhysicalUnitFamily(reqRef.title))
+          : null;
       clauses.push({
         clauseId,
         clause,
         kind,
         ...(excludedSubject ? { excludedSubject } : {}),
+        ...(unitFamily ? { unitFamily } : {}),
         numericBound,
       });
     }
 
-    // Safety net: if the requirement title states a single explicit numeric bound (e.g. "Sub-50ms ...")
-    // and Pass 0 forgot to attach numericBound, bind it deterministically.
+    // Authoritative spec-level numeric bounds: reject any Pass-0 clause that weakens or flips
+    // an explicit threshold stated in the original requirement, and bind omitted single bounds.
     const reqBounds = extractNumericBoundsFromRequirement(reqRef.title);
+    for (const specBound of reqBounds) {
+      for (const cl of clauses) {
+        if (cl.numericBound && isNumericBoundWeakened(cl.numericBound, specBound)) {
+          throw new Error("Invalid requirement decomposition");
+        }
+      }
+    }
     if (reqBounds.length === 1 && !clauses.some((c) => c.numericBound)) {
       const benchmarkClauses = clauses.filter((c) => c.kind === "measured_benchmark");
       if (benchmarkClauses.length === 1) {
         benchmarkClauses[0].numericBound = reqBounds[0];
+        benchmarkClauses[0].unitFamily = normalizeMeasurementUnit(reqBounds[0].unit)?.family ?? benchmarkClauses[0].unitFamily;
       } else if (clauses.length === 1) {
         clauses[0].kind = "measured_benchmark";
         clauses[0].numericBound = reqBounds[0];
+        clauses[0].unitFamily = normalizeMeasurementUnit(reqBounds[0].unit)?.family ?? clauses[0].unitFamily;
       }
     }
 
@@ -1362,6 +1486,7 @@ export function validateAudit(
       }
       const title = requirementTitles.get(cell.requirementKey) ?? "";
       const rawTitle = requirementRawTitles.get(cell.requirementKey) ?? "";
+      const specBounds = extractNumericBoundsFromRequirement(rawTitle);
 
       const verifySingleClause = (
         cl: VerifiedClauseEvidence,
@@ -1370,19 +1495,31 @@ export function validateAudit(
         const effectiveClause = authoritative?.clause ?? cl.clause;
         const effectiveKind = authoritative?.kind ?? cl.kind;
         const effectiveSubject = authoritative?.excludedSubject || cl.excludedSubject || "";
-        const reqBounds = extractNumericBoundsFromRequirement(rawTitle);
         const clauseBounds = extractNumericBoundsFromRequirement(effectiveClause);
-        const effectiveBound =
+        let effectiveBound =
           authoritative?.numericBound ??
           cl.numericBound ??
           (clauseBounds.length === 1 ? clauseBounds[0] : null) ??
-          (effectiveKind === "measured_benchmark" && reqBounds.length === 1 ? reqBounds[0] : null);
+          (effectiveKind === "measured_benchmark" && specBounds.length === 1 ? specBounds[0] : null);
+        // Never allow a weakened Pass-0 or Pass-2 bound to relax an explicit original-spec threshold.
+        if (effectiveBound) {
+          const stricterSpecBound = specBounds.find((sb) => isNumericBoundWeakened(effectiveBound!, sb));
+          if (stricterSpecBound) {
+            effectiveBound = stricterSpecBound;
+          }
+        }
+        const effectiveUnitFamily =
+          (effectiveBound ? (normalizeMeasurementUnit(effectiveBound.unit)?.family ?? null) : null) ??
+          authoritative?.unitFamily ??
+          inferPhysicalUnitFamily(effectiveClause) ??
+          (effectiveKind === "measured_benchmark" ? inferPhysicalUnitFamily(rawTitle) : null);
 
         const base: VerifiedClauseEvidence = {
           ...cl,
           clause: effectiveClause,
           kind: effectiveKind,
           excludedSubject: effectiveSubject,
+          unitFamily: effectiveUnitFamily,
           numericBound: effectiveBound,
         };
         if (cl.verdict === "UNPROVEN") return base;
@@ -1398,6 +1535,11 @@ export function validateAudit(
         if (effectiveKind === "measured_benchmark" && cl.verdict === "PROVEN") {
           if (effectiveBound) {
             if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound)) return unproven;
+          } else if (effectiveUnitFamily) {
+            // Block cross-dimension numbers (e.g. "40 MB download size" proving a "time" latency benchmark).
+            if (!extractMeasurementsFromText(cl.verbatimQuote ?? "").some((m) => m.family === effectiveUnitFamily)) {
+              return unproven;
+            }
           } else if (!MEASURED_VALUE_WITH_UNIT_RE.test(quote)) {
             // A version, sample count or product number is not a measured value.
             return unproven;
@@ -1408,6 +1550,10 @@ export function validateAudit(
             effectiveSubject.length < 2 ||
             ![title, normalizeForQuoteMatch(effectiveClause), quote].every((t) => containsPhrase(t, effectiveSubject))
           ) {
+            return unproven;
+          }
+          // Proving an exclusion requires negation/absence polarity (blocks "we collect telemetry" proving "no telemetry").
+          if (cl.verdict === "PROVEN" && !quoteExpressesExclusion(quote)) {
             return unproven;
           }
         }
@@ -1449,14 +1595,20 @@ export function validateAudit(
       if (denied) return { ...cell, status: "UNMET" as const, sourceUrl: denied.sourceUrl };
       const proven = checked.filter(cl => cl.verdict === "PROVEN");
       const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
+      // Every explicit numeric threshold in the original requirement must be satisfied by at least one proven quote.
+      const unsatisfiedSpecBounds = specBounds.filter(
+        (sb) => !proven.some((cl) => quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb)),
+      );
       // Do not upgrade a cautious verifier rating or attach a different page to its proof.
-      if (cell.status === "MET" && !missing.length && proven.length &&
+      if (cell.status === "MET" && !missing.length && !unsatisfiedSpecBounds.length && proven.length &&
           (!cell.sourceUrl || proven.some(cl => cl.sourceUrl === cell.sourceUrl))) {
         return { ...cell, sourceUrl: cell.sourceUrl ?? proven[0].sourceUrl };
       }
       const uncertain = unknown(missing.length
         ? "Unverified clauses: " + missing.map(cl => cl.clause).join("; ") + "."
-        : "Check the verdict and its cited evidence.");
+        : unsatisfiedSpecBounds.length
+          ? "Unverified numeric threshold from requirement."
+          : "Check the verdict and its cited evidence.");
       return cell.status === "PARTIAL" && proven.length
         ? { ...uncertain, status: "PARTIAL" as const, sourceUrl: proven[0].sourceUrl }
         : uncertain;
@@ -1657,6 +1809,7 @@ async function runGeminiGroundedDiscovery(
 
   const data = JSON.parse(await readBoundedText(res, 512 * 1024)) as {
     usageMetadata?: TokenCounts;
+    modelVersion?: string;
     candidates?: Array<{
       finishReason?: string;
       content?: { parts?: Array<{ text?: string; thought?: boolean }> };
@@ -1682,7 +1835,7 @@ async function runGeminiGroundedDiscovery(
   });
   const text = parts.map((p, i) => offsets[i] ? p.text : "").join("");
   const meta = first?.groundingMetadata;
-  recordUsage("grounding", data.usageMetadata, meta?.webSearchQueries?.length);
+  recordUsage("grounding", data.usageMetadata, meta?.webSearchQueries?.length, data.modelVersion ?? discoveryConfig.model);
   const suggestions = meta?.searchEntryPoint?.renderedContent;
   const sources = (meta?.groundingChunks ?? []).map(({ web }) => {
     const uri = web?.uri;
@@ -1915,6 +2068,7 @@ export function createDiscoveryProviderAdapter(
           {
             stage: "verification",
             maxOutputTokens: 8192,
+            geminiThinkingLevel: discoveryConfig.verifierThinkingLevel,
             geminiThinkingBudget: discoveryConfig.verifierThinkingBudget,
           },
         );
