@@ -1114,7 +1114,10 @@ export function parseAlternativesImportJson(
           : "UNKNOWN";
 
         const sourceUrl = sanitizeExternalHttpsUrl(cell.sourceUrl);
-        const importedHandsOnNotes = normalizeText(cell.handsOnNotes, 400);
+        const history = cell.previousObservation as Record<string, unknown> | null;
+        const notes = normalizeText(cell.handsOnNotes, 400);
+        const importedHandsOnNotes = notes || normalizeText(history?.handsOnNotes, 400);
+        const previousStatus = history?.status as AlternativeCellStatus;
         if (importedHandsOnNotes) preservedHandsOnCount += 1;
         assessments.push({
           requirementKey: key,
@@ -1128,7 +1131,7 @@ export function parseAlternativesImportJson(
           ...(importedHandsOnNotes
             ? {
                 previousObservation: {
-                  status,
+                  status: !notes && VALID_CELL_STATUSES.has(previousStatus) ? previousStatus : status,
                   handsOnNotes: importedHandsOnNotes,
                   verifiedContextKey: null,
                 },
@@ -1394,7 +1397,10 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
     const cells = new Map(current.assessments.map((cell) => [cell.requirementKey, cell]));
     for (const cell of next.assessments) {
       const prior = cells.get(cell.requirementKey);
-      if (!prior || prior.source === "DOCUMENTED") cells.set(cell.requirementKey, cell);
+      if (!prior || prior.source === "DOCUMENTED") {
+        cells.set(cell.requirementKey, prior?.previousObservation && !cell.previousObservation
+          ? { ...cell, previousObservation: prior.previousObservation } : cell);
+      }
     }
 
     // Reconcile pricing cleanly:
@@ -1548,6 +1554,12 @@ export function buildMatrixExportJson(input: MatrixExportInput) {
           source: cell.source,
           evidence: cell.evidence,
           handsOnNotes: cell.handsOnNotes ?? null,
+          ...(!cell.handsOnNotes && cell.previousObservation ? {
+            previousObservation: {
+              status: cell.previousObservation.status,
+              handsOnNotes: cell.previousObservation.handsOnNotes,
+            },
+          } : {}),
           sourceUrl: cell.sourceUrl,
           uncertainty: cell.uncertainty,
         };

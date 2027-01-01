@@ -2481,3 +2481,68 @@ test("Round 6 & 7 architecture: 5 mechanical invariants + Pass 2b blind entailme
   assert.doesNotMatch(matrixSource, /has evidence for 0\//);
   assert.match(matrixSource, /Unverified imported hands-on history/);
 });
+
+test("Round 7 rejects ambiguous decisions, incomplete denials and cross-dimension benchmark denials before judging", () => {
+  const id = "C0:REQ-1:REQ-1.C1";
+  const decisions = parseEntailmentJudgments({ decisions: [
+    { claimId: id, decision: "ACCEPT", reason: "yes" },
+    { claimId: id, decision: "REJECT", reason: "no" },
+  ] }, [id]);
+  assert.equal(decisions.get(id)?.decision, "REJECT");
+  const url = "https://vendor.example/docs";
+  const requirements = buildMatrixRequirementRefs([{ title: "Search under 50 ms", priority: "MUST_HAVE" }]);
+  const spec = { clauseId: "REQ-1.C1", clause: "Search under 50 ms", kind: "measured_benchmark" as const,
+    numericBound: { operator: "<" as const, value: 50, unit: "ms" } };
+  const run = (snippet: string, omit = false) => {
+    const row = { requirementKey: "REQ-1", status: "UNMET" as const, source: "DOCUMENTED" as const,
+      evidence: "Wrong prose", sourceUrl: url, uncertainty: null,
+      clauses: [{ ...spec, sourceUrl: url, verbatimQuote: snippet, verdict: "DENIED" }] };
+    const candidate = { id: "test", name: "Sample", kind: "EXISTING_PRODUCT" as const, url,
+      urlKind: "official_vendor", summary: null, pricing: null, assessments: [row] };
+    const pending: PendingEntailmentClaim[] = [];
+    const result = validateAudit(JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] }),
+      [candidate], requirements, [{ title: "Sample", url, snippet }],
+      [{ requirementKey: "REQ-1", clauses: omit ? [spec, { ...spec, clauseId: "REQ-1.C2" }] : [spec] }],
+      undefined, { collectPendingClaims: pending });
+    return [result[0].assessments[0].status, pending.length];
+  };
+  assert.deepEqual(run("Search takes 120 ms", true), ["UNKNOWN", 0]);
+  assert.deepEqual(run("Download size is 40 MB"), ["UNKNOWN", 0]);
+  assert.deepEqual(run("Search takes 120 ms"), ["UNMET", 1]);
+});
+
+test("Round 7 keeps quote qualifiers visible and strips rejected assertions from the displayed evidence", () => {
+  const url = "https://sample.example/info";
+  const requirements = buildMatrixRequirementRefs([{ title: "Editable text", priority: "MUST_HAVE" }]);
+  const spec = { clauseId: "REQ-1.C1", clause: "Editable text", kind: "capability" as const };
+  const row = { requirementKey: "REQ-1", status: "MET" as const, source: "DOCUMENTED" as const,
+    evidence: "Supports editing", sourceUrl: url, uncertainty: null,
+    clauses: [{ ...spec, sourceUrl: url, verbatimQuote: "Editable text", verdict: "PROVEN" }] };
+  const candidate = { id: "test", name: "Sample", kind: "EXISTING_PRODUCT" as const, url,
+    urlKind: "official_vendor", summary: null, pricing: null, assessments: [row] };
+  const pending: PendingEntailmentClaim[] = [];
+  const result = validateAudit(JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] }),
+    [candidate], requirements, [{ title: "Sample", url, snippet: "Editable text is not supported." }],
+    [{ requirementKey: "REQ-1", clauses: [spec] }], undefined,
+    { collectPendingClaims: pending, decisions: new Map() });
+  assert.match(buildEntailmentJudgeUserPrompt(pending), /is not supported/);
+  assert.equal(result[0].assessments[0].status, "UNKNOWN");
+  assert.equal(result[0].assessments[0].evidence, null);
+});
+
+test("Round 7 preserves unverified history through another JSON round trip", () => {
+  const requirements = buildMatrixRequirementRefs([{ title: "Offline", priority: "MUST_HAVE" }]);
+  const notes = "Tried a file on a disconnected device";
+  let data: unknown = { schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [{ name: "Test",
+    assessments: [{ requirementKey: "REQ-1", status: "MET", handsOnNotes: notes }] }] };
+  for (let i = 0; i < 2; i++) {
+    const parsed = parseAlternativesImportJson(JSON.stringify(data), requirements);
+    assert.ok(parsed.ok);
+    const cell = parsed.candidates[0].assessments[0];
+    assert.equal(cell.previousObservation?.handsOnNotes, notes);
+    assert.equal(cell.source, "DOCUMENTED");
+    const ranked = rankAlternativeCandidates(parsed.candidates, requirements);
+    assert.equal(ranked[0].verifiedMustMet, 0);
+    data = buildMatrixExportJson({ title: "Example", ranked, requirements });
+  }
+});
