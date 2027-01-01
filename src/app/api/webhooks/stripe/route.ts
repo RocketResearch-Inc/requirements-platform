@@ -69,11 +69,14 @@ export async function POST(request: Request) {
     allowLiveMode: isLiveKey,
     allowBountyPayments: config.bountyPayoutsEnabled,
     requiredAppTag: "getreqs",
+    identifyTopupIntent: async (id) => {
+      const payment = await stripe.paymentIntents.retrieve(id);
+      return payment.metadata.app === "getreqs" && payment.metadata.kind === "AI_DISCOVERY_TOPUP";
+    },
     expectedProPriceId: process.env.STRIPE_PRO_PRICE_ID?.trim(),
     ...(topupConfig.enabled && topupConfig.unitPriceId
       ? {
           expectedTopupUnitPriceId: topupConfig.unitPriceId,
-          topupCreditsPerDollar: topupConfig.creditsPerDollar,
           topupMinDollars: topupConfig.minDollars,
           topupMaxDollars: topupConfig.maxDollars,
           verifyTopupLineItems: async (sessionId: string) => {

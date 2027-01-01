@@ -491,6 +491,7 @@ export function ExistingSolutionsMatrix({
       setInternalError(`Choose a whole-dollar top-up between $${topupConfig.minDollars} and $${topupConfig.maxDollars}.`);
       return;
     }
+    if (sharedQuotaExhausted || aiDiscovering || startingTopup) return;
     setStartingTopup(true);
     setInternalError(null);
     try {
@@ -515,9 +516,8 @@ export function ExistingSolutionsMatrix({
   // Instant cross-tab quota sync via BroadcastChannel + resilient focus/visibility/pageshow fallback.
   useEffect(() => {
     if (!aiDiscoveryEnabled) return;
-    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("topup") === "returned") {
-      void handleRefreshQuota({ broadcast: true });
-    }
+    // Include purchased credits even when the first server snapshot has no included runs left.
+    void handleRefreshQuota({ broadcast: new URLSearchParams(window.location.search).get("topup") === "returned" });
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       try {
@@ -934,10 +934,13 @@ export function ExistingSolutionsMatrix({
                 <RefreshCw size={10} className={refreshingQuota ? "animate-spin" : ""} aria-hidden="true" />
                 {refreshingQuota ? "Refreshing..." : "Refresh balance"}
               </button>
-              {topupConfig?.enabled && (
+              {topupConfig?.enabled && !sharedQuotaExhausted && (
                 <button
                   type="button"
-                  onClick={() => setShowInlineTopup((prev) => !prev)}
+                  onClick={() => {
+                    if (!showInlineTopup) setInlineTopupDollars(String(topupConfig.minDollars));
+                    setShowInlineTopup((prev) => !prev);
+                  }}
                   className="inline-flex items-center gap-1 rounded border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:border-emerald-400/70"
                 >
                   {showInlineTopup ? "Hide top-up" : `Top up ($${topupConfig.minDollars}+)`}
@@ -950,10 +953,10 @@ export function ExistingSolutionsMatrix({
               )}
             </div>
           )}
-          {topupConfig?.enabled && (showInlineTopup || personalQuotaExhausted) && (
+          {topupConfig?.enabled && !sharedQuotaExhausted && (showInlineTopup || personalQuotaExhausted) && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-400/25 bg-emerald-400/5 px-3 py-2 text-[11px] text-slate-300">
               <span className="font-semibold text-emerald-200">
-                Add non-expiring discovery credits ({topupConfig.creditsPerDollar}/$1 · ${topupConfig.minDollars} min):
+                Active Pro or Official access required. Shared daily limits still apply. Add non-expiring discovery credits ({topupConfig.creditsPerDollar}/$1 · ${topupConfig.minDollars} min):
               </span>
               {[5, 10, 20]
                 .filter((amt) => amt >= topupConfig.minDollars && amt <= topupConfig.maxDollars)
@@ -985,7 +988,7 @@ export function ExistingSolutionsMatrix({
               />
               <button
                 type="button"
-                disabled={startingTopup}
+                disabled={startingTopup || aiDiscovering || sharedQuotaExhausted}
                 onClick={() => void handleStartInlineTopup()}
                 className="rounded border border-emerald-400/40 bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-100 hover:border-emerald-400/70 disabled:opacity-50"
               >

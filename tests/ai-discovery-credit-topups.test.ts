@@ -21,6 +21,7 @@ import {
   type TransactionalWebhookRunner,
 } from "../src/lib/billing/stripe-webhook.ts";
 import {
+  canBuyDiscoveryCredits,
   loadDiscoveryTopupConfig,
   validateTopupDollarAmount,
 } from "../src/lib/billing/topup-config.ts";
@@ -255,7 +256,6 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
     requiredAppTag: "getreqs",
     expectedProPriceId: "price_pro_annual",
     expectedTopupUnitPriceId: "price_unit_1usd",
-    topupCreditsPerDollar: 10,
     topupMinDollars: 5,
     topupMaxDollars: 100,
     runner,
@@ -278,10 +278,24 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
         amount_subtotal: 1200,
         amount_total: 1296,
         currency: "usd",
-        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId: "user_pro_1" },
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
       },
     },
   });
+  const deliver = (rawBody: string, extra = {}) => processStripeWebhookEvent({
+    ...baseWebhookOpts, rawBody, signatureHeader: signStripe(rawBody, secret), ...extra,
+  });
+  const price = async () => ({ hasMore: false, items: [
+    { priceId: "price_unit_1usd", unitAmountCents: 100, currency: "usd", quantity: 12 },
+  ] });
+  assert.equal((await deliver(topupEvent)).ok, false);
+  assert.equal((await deliver(topupEvent.replace("1296","100"), { verifyTopupLineItems: price })).ok, false);
+  assert.equal((await deliver(topupEvent.replace("amount_subtotal","missing"), { verifyTopupLineItems: price })).ok, false);
+  assert.equal((await deliver(topupEvent.replace('"creditsPerDollar":"10"', '"creditsPerDollar":"999"'), { verifyTopupLineItems: price })).ok, false);
+  const outage = await deliver(topupEvent, { verifyTopupLineItems: async () => { throw Error("offline"); } });
+  assert.equal(outage.statusCode, 503);
+  assert.equal(bonusBalance, 0);
+  assert.equal(processed.size, 0);
   const granted = await processStripeWebhookEvent({
     ...baseWebhookOpts,
     rawBody: topupEvent,
@@ -324,7 +338,7 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
         amount_subtotal: 1000,
         amount_total: 1000,
         currency: "usd",
-        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId: "user_pro_1" },
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
       },
     },
   });
@@ -357,7 +371,7 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
         amount_subtotal: 300,
         amount_total: 300,
         currency: "usd",
-        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId: "user_pro_1" },
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
       },
     },
   });
@@ -381,12 +395,13 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
         amount_refunded: 400,
         amount_captured: 1200,
         currency: "usd",
-        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId: "user_pro_1" },
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
       },
     },
   });
   const refRes = await processStripeWebhookEvent({
     ...baseWebhookOpts,
+    expectedTopupUnitPriceId: undefined, // disabling new sales must not disable reversals
     rawBody: partialRefundEvent,
     signatureHeader: signStripe(partialRefundEvent, secret),
   });
@@ -408,6 +423,10 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
       },
     },
   });
+  const early = disputeEvent.replace("pi_topup_12", "pi_not_yet");
+  assert.equal((await deliver(early, { identifyTopupIntent: async () => true })).statusCode, 409);
+  assert.equal((await deliver(early, { identifyTopupIntent: async () => false })).statusCode, 200);
+  assert.equal(processed.has("evt_topup_dispute_1"), false);
   const dispRes = await processStripeWebhookEvent({
     ...baseWebhookOpts,
     rawBody: disputeEvent,
@@ -427,14 +446,12 @@ test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonu
     async getBonusCredits() {
       return bonusBalance;
     },
-    async reserveBonusCredit() {
+    async reserveBonusCredit(_id, admit) {
       if (bonusBalance <= 0) return null;
+      const shared = await admit({} as Parameters<typeof admit>[0]);
+      if (!shared.ok) return shared;
       bonusBalance -= 1;
-      return bonusBalance;
-    },
-    async refundBonusCredit() {
-      bonusBalance += 1;
-      return bonusBalance;
+      return { ok: true, remaining: bonusBalance, release: async () => { bonusBalance += 1; } };
     },
   };
 
@@ -545,6 +562,13 @@ test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonu
   if (!r3.ok) assert.equal(r3.scope, "shared");
   assert.equal(bonusBalance, 2);
 
+  const unavailable = await reserveDiscoveryAllowance({
+    userId: "u1", monthlyLimit: 8, dailyAttempts: 12, enforceMonthly, creditRepo,
+    enforceSharedDaily: async () => { throw new Error("unavailable"); },
+  });
+  assert.ok(!unavailable.ok && unavailable.statusCode === 503);
+  assert.equal(bonusBalance, 2);
+
   // 4. Both monthly (0) and bonus (0) exhausted -> 429 personal with bonusCredits: 0
   bonusBalance = 0;
   sharedDailyRemaining = 5;
@@ -578,4 +602,17 @@ test("Migration #18 DDL and health route verify AiCreditPurchase and User.aiDisc
   assert.match(health, /'AiCreditPurchase'/);
   assert.match(health, /\('User', 'aiDiscoveryBonusCredits'\)/);
   assert.match(health, /has_table_privilege\('"AiCreditPurchase"', 'UPDATE'\)/);
+});
+
+test("discovery sales require discovery access and respect the $100 hard ceiling", () => {
+  const enabled = { aiDiscoveryEnabled: true, allowReadOnlyPreview: false, proBillingEnabled: true };
+  const user = makeProUser();
+  assert.equal(canBuyDiscoveryCredits(enabled, user, {}), true);
+  assert.equal(canBuyDiscoveryCredits(enabled, user, { AI_PILOT_EMAIL: "other@example.org" }), false);
+  assert.equal(canBuyDiscoveryCredits({ ...enabled, aiDiscoveryEnabled: false }, user, {}), false);
+  assert.equal(canBuyDiscoveryCredits({ ...enabled, allowReadOnlyPreview: true }, user, {}), false);
+  assert.equal(canBuyDiscoveryCredits(enabled, null, {}), false);
+  const cfg = loadDiscoveryTopupConfig({ AI_DISCOVERY_TOPUP_MAX_DOLLARS: "500" });
+  assert.equal(validateTopupDollarAmount(101, cfg).ok, false);
+  assert.deepEqual(validateTopupDollarAmount(100, cfg), { ok: true, dollars: 100, amountCents: 10000, credits: 1000 });
 });

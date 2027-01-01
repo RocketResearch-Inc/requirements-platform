@@ -429,7 +429,7 @@ export function ProMembershipPanel({
                     <strong className="text-emerald-200">
                       {discoveryBonusCredits} credit{discoveryBonusCredits === 1 ? "" : "s"}
                     </strong>{" "}
-                    (non-expiring; spent only after your monthly discovery allowance runs out).
+                    Credits do not expire. They require active Pro or Official access and are used after the included allowance. Shared daily limits still apply.
                   </p>
                 </div>
                 {discoveryTopupConfig?.enabled && (

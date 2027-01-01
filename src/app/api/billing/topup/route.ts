@@ -4,7 +4,7 @@ import {
   startDiscoveryTopupCheckout,
   type ProBillingRepository,
 } from "@/lib/billing/pro-billing-service";
-import { loadDiscoveryTopupConfig } from "@/lib/billing/topup-config";
+import { canBuyDiscoveryCredits, loadDiscoveryTopupConfig } from "@/lib/billing/topup-config";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { db } from "@/lib/db";
@@ -68,7 +68,7 @@ export async function POST(request: Request) {
 
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
   const topupConfig = loadDiscoveryTopupConfig(process.env, {
-    proBillingEnabled: config.proBillingEnabled,
+    proBillingEnabled: canBuyDiscoveryCredits(config, user),
   });
   if (
     !config.proBillingEnabled ||

@@ -7,6 +7,19 @@
  * without using unverified dynamic `price_data`.
  */
 
+import { canAccessAiPilot } from "../ai/pilot.ts";
+import { isProMemberActive, type EntitlementUser } from "../entitlements.ts";
+
+/** Never sell credits to a member who cannot use discovery on this deployment. */
+export function canBuyDiscoveryCredits(
+  config: { aiDiscoveryEnabled: boolean; allowReadOnlyPreview: boolean; proBillingEnabled: boolean },
+  user: EntitlementUser | null,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return config.proBillingEnabled && config.aiDiscoveryEnabled && !config.allowReadOnlyPreview &&
+    Boolean(user?.emailVerified) && isProMemberActive(user) && canAccessAiPilot(user, env);
+}
+
 export interface DiscoveryTopupConfig {
   enabled: boolean;
   unitPriceId: string | null;
@@ -49,8 +62,8 @@ export function loadDiscoveryTopupConfig(
   const rawPriceId = env.STRIPE_TOPUP_UNIT_PRICE_ID?.trim() || null;
   const unitPriceId = isValidStripePriceId(rawPriceId) ? rawPriceId : null;
   const creditsPerDollar = parseBoundedInt(env.AI_DISCOVERY_TOPUP_CREDITS_PER_DOLLAR, 10, 1, 100);
-  const minDollars = parseBoundedInt(env.AI_DISCOVERY_TOPUP_MIN_DOLLARS, 5, 5, 50);
-  const maxDollars = parseBoundedInt(env.AI_DISCOVERY_TOPUP_MAX_DOLLARS, 100, minDollars, 500);
+  const minDollars = parseBoundedInt(env.AI_DISCOVERY_TOPUP_MIN_DOLLARS, 5, 5, 100);
+  const maxDollars = parseBoundedInt(env.AI_DISCOVERY_TOPUP_MAX_DOLLARS, 100, minDollars, 100);
 
   return {
     enabled: Boolean(proBillingEnabled && unitPriceId),

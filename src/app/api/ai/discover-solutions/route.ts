@@ -7,9 +7,10 @@ import {
 } from "@/lib/ai/discovery-credits";
 import { discoverExternalAlternativeSolutions } from "@/lib/ai/discovery-service";
 import { canAccessAiPilot } from "@/lib/ai/pilot";
-import { loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
+import { canBuyDiscoveryCredits, loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
 import { isProMemberActive } from "@/lib/entitlements";
 import { getCurrentEntitlementUser } from "@/lib/auth";
+import { checkPostgresWriteRateLimit } from "@/lib/shared-write-rate-limit";
 import { db } from "@/lib/db";
 import { publicFeedWhere } from "@/lib/feed-selection";
 import { getConfig } from "@/lib/config";
@@ -82,7 +83,7 @@ export async function GET() {
     const creditRepo = createPrismaDiscoveryCreditRepo(db);
     const bonusCredits = await creditRepo.getBonusCredits(user.id);
     const topupConfig = loadDiscoveryTopupConfig(process.env, {
-      proBillingEnabled: config.proBillingEnabled,
+      proBillingEnabled: canBuyDiscoveryCredits(config, user),
     });
     return NextResponse.json(
       {
@@ -183,7 +184,7 @@ export async function POST(request: Request) {
   }
   const creditRepo = createPrismaDiscoveryCreditRepo(db);
   const topupConfig = loadDiscoveryTopupConfig(process.env, {
-    proBillingEnabled: config.proBillingEnabled,
+    proBillingEnabled: canBuyDiscoveryCredits(config, user),
   });
   let quotaBlockMeta: {
     scope?: "personal" | "shared";
@@ -209,11 +210,13 @@ export async function POST(request: Request) {
             dailyAttempts: discoveryConfig.dailyAttempts,
             featureLabel: "External Solution Discovery",
           }),
-        enforceSharedDaily: () =>
-          consumeSharedDailyCap({
-            bucket: "ai-discovery-daily",
-            dailyAttempts: discoveryConfig.dailyAttempts,
-          }),
+        enforceSharedDaily: (tx) =>
+          consumeSharedDailyCap(
+            { bucket: "ai-discovery-daily", dailyAttempts: discoveryConfig.dailyAttempts },
+            process.env.NODE_ENV === "production"
+              ? (params) => checkPostgresWriteRateLimit(tx, process.env.AUTH_SECRET?.trim(), params)
+              : undefined,
+          ),
         creditRepo,
       });
       if (!reserved.ok) {

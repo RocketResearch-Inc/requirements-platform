@@ -145,6 +145,7 @@ export interface DiscoveryTopupRefundInput {
 }
 
 export interface DiscoveryTopupDisputeInput {
+  resolution?: "won" | "lost";
   externalPaymentIntentId: string;
   amountDisputedCents: number;
   currency: string;
@@ -322,10 +323,9 @@ async function dispatchEventWithinTransaction(
     proOnly?: boolean;
     expectedProPriceId?: string;
     expectedTopupUnitPriceId?: string;
-    topupCreditsPerDollar?: number;
     topupMinDollars?: number;
     topupMaxDollars?: number;
-    verifyTopupLineItems?: VerifyTopupCheckoutLineItems;
+    verifiedLines?: Awaited<ReturnType<VerifyTopupCheckoutLineItems>>;
   } = { allowBountyPayments: true },
 ): Promise<{ ok: true; staleIgnored?: boolean; ignoredReason?: string } | { ok: false; statusCode: 400 | 409 | 501; error: string }> {
   const obj = asRecord(event.data?.object);
@@ -398,18 +398,20 @@ async function dispatchEventWithinTransaction(
           const stripeCustomerId = asNonEmptyString(obj.customer);
           const checkoutSessionId = asNonEmptyString(obj.id);
           const externalPaymentIntentId = asNonEmptyString(obj.payment_intent);
-          const amountSubtotalCents = asPositiveInt(obj.amount_subtotal ?? obj.amount_total);
+          const amountSubtotalCents = asPositiveInt(obj.amount_subtotal);
+          const total = asPositiveInt(obj.amount_total);
           const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
-          const minDollars = options.topupMinDollars ?? 5;
-          const maxDollars = options.topupMaxDollars ?? 100;
-          const creditsPerDollar = options.topupCreditsPerDollar ?? 10;
+          const minDollars = Math.max(5, options.topupMinDollars ?? 5);
+          const maxDollars = Math.min(100, options.topupMaxDollars ?? 100);
+          const quotedRate = asNonEmptyString(meta?.creditsPerDollar);
+          const creditsPerDollar = quotedRate && /^([1-9][0-9]?|100)$/.test(quotedRate) ? Number(quotedRate) : null;
 
           if (
             !userId ||
             !stripeCustomerId ||
             !checkoutSessionId ||
             !externalPaymentIntentId ||
-            amountSubtotalCents === null ||
+            amountSubtotalCents === null || total === null || total < amountSubtotalCents || !creditsPerDollar ||
             currency !== "usd"
           ) {
             return {
@@ -431,8 +433,11 @@ async function dispatchEventWithinTransaction(
             };
           }
           const dollars = amountSubtotalCents / 100;
-          if (options.verifyTopupLineItems) {
-            const lineItems = await options.verifyTopupLineItems(checkoutSessionId);
+          if (!options.verifiedLines) {
+            return { ok: false, statusCode: 501, error: "Top-up price verification is required." };
+          }
+          {
+            const lineItems = options.verifiedLines;
             const item = lineItems.items.length === 1 ? lineItems.items[0] : null;
             if (
               lineItems.hasMore ||
@@ -592,7 +597,6 @@ async function dispatchEventWithinTransaction(
 
       if (
         (isTopupMeta || !options.allowBountyPayments) &&
-        options.expectedTopupUnitPriceId &&
         tx.applyDiscoveryTopupRefunded
       ) {
         if (!paymentIntentId || amountRefundedCents === null || amountCapturedCents === null || !currency) {
@@ -649,7 +653,7 @@ async function dispatchEventWithinTransaction(
       return { ok: true };
     }
 
-    if (event.type === "charge.dispute.created") {
+    if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
       const paymentIntentId = asNonEmptyString(obj.payment_intent);
       const amountDisputedCents = asPositiveInt(obj.amount);
       const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
@@ -659,7 +663,6 @@ async function dispatchEventWithinTransaction(
 
       if (
         (isTopupMeta || !options.allowBountyPayments) &&
-        options.expectedTopupUnitPriceId &&
         tx.applyDiscoveryTopupDisputed
       ) {
         if (!paymentIntentId || amountDisputedCents === null || !currency) {
@@ -669,7 +672,12 @@ async function dispatchEventWithinTransaction(
             error: "charge.dispute.created missing required payment_intent, amount, or currency.",
           };
         }
+        const resolution = event.type === "charge.dispute.closed" ? asNonEmptyString(obj.status) : null;
+        if (event.type === "charge.dispute.closed" && resolution !== "won" && resolution !== "lost" && resolution !== "warning_closed") {
+          return { ok: false, statusCode: 400, error: "Unknown dispute outcome." };
+        }
         const topupRes = await tx.applyDiscoveryTopupDisputed({
+          ...(resolution ? { resolution: resolution === "lost" ? "lost" as const : "won" as const } : {}),
           externalPaymentIntentId: paymentIntentId,
           amountDisputedCents,
           currency,
@@ -683,11 +691,13 @@ async function dispatchEventWithinTransaction(
           };
         }
         if (options.proOnly && missingAppTag) {
-          return { ok: true, ignoredReason: "other_app" };
+          // An identified top-up dispute can arrive before fulfillment. Retry after the grant.
+          return { ok: false, statusCode: 409, error: "Awaiting discovery credit purchase." };
         }
+
       }
 
-      if (!options.allowBountyPayments) {
+      if (!options.allowBountyPayments || event.type === "charge.dispute.closed") {
         return {
           ok: false,
           statusCode: 501,
@@ -741,7 +751,7 @@ export async function processStripeWebhookEvent(params: {
   requiredAppTag?: string;
   expectedProPriceId?: string;
   expectedTopupUnitPriceId?: string;
-  topupCreditsPerDollar?: number;
+  identifyTopupIntent?: (id: string) => Promise<boolean>;
   topupMinDollars?: number;
   topupMaxDollars?: number;
   verifyTopupLineItems?: VerifyTopupCheckoutLineItems;
@@ -830,12 +840,10 @@ export async function processStripeWebhookEvent(params: {
     const obj = asRecord(event.data?.object);
     const meta = asRecord(obj?.metadata);
     const appTag = asNonEmptyString(meta?.app);
-    // Stripe disputes do not always inherit Charge.metadata; when top-ups are enabled,
-    // allow untagged dispute events to check AiCreditPurchase by payment_intent (ignoring if absent).
+    // Disputes may omit Charge.metadata. Continue reconciling purchases after sales stop.
     const allowUntaggedTopupDispute =
-      event.type === "charge.dispute.created" &&
-      !appTag &&
-      Boolean(params.expectedTopupUnitPriceId);
+      (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") &&
+      !appTag && params.requiredAppTag === "getreqs" && params.allowBountyPayments === false;
     if (appTag !== params.requiredAppTag && !allowUntaggedTopupDispute) {
       return {
         ok: true,
@@ -849,6 +857,20 @@ export async function processStripeWebhookEvent(params: {
     }
   }
 
+  // Verify with Stripe outside the DB transaction. A network delay must never
+  // hold the event claim or a connection from the small web pool.
+  const object = asRecord(event.data?.object);
+  const metadata = asRecord(object?.metadata);
+  let verifiedLines: Awaited<ReturnType<VerifyTopupCheckoutLineItems>> | undefined;
+  if (event.type === "checkout.session.completed" && object?.mode === "payment" &&
+      object.payment_status === "paid" && metadata?.kind === "AI_DISCOVERY_TOPUP" &&
+      params.expectedTopupUnitPriceId && params.verifyTopupLineItems && asNonEmptyString(object.id)) {
+    try {
+      verifiedLines = await params.verifyTopupLineItems(String(object.id));
+    } catch {
+      return { ok: false, statusCode: 503, retryable: true, error: "Top-up price check unavailable." };
+    }
+  }
   try {
     return await params.runner.runInTransaction(async (tx) => {
       const claim = await tx.claimEvent({
@@ -882,10 +904,9 @@ export async function processStripeWebhookEvent(params: {
         proOnly: params.requiredAppTag === "getreqs",
         expectedProPriceId: params.expectedProPriceId,
         expectedTopupUnitPriceId: params.expectedTopupUnitPriceId,
-        topupCreditsPerDollar: params.topupCreditsPerDollar,
         topupMinDollars: params.topupMinDollars,
         topupMaxDollars: params.topupMaxDollars,
-        verifyTopupLineItems: params.verifyTopupLineItems,
+        verifiedLines,
       });
       if (!dispatched.ok) {
         throw new RollbackSentinelError({
@@ -909,6 +930,20 @@ export async function processStripeWebhookEvent(params: {
     });
   } catch (err) {
     if (err instanceof RollbackSentinelError) {
+      // An untagged dispute may be for a separate app or may precede our checkout
+      // event. Resolve only unmatched intents, outside the rolled-back transaction.
+      const intent = asNonEmptyString(object?.payment_intent);
+      if (err.outcome.statusCode === 409 && event.type.startsWith("charge.dispute.") &&
+          !metadata?.app && intent && params.identifyTopupIntent) {
+        try {
+          if (!(await params.identifyTopupIntent(intent))) {
+            return { ok: true, statusCode: 200, duplicate: false, handled: false,
+              ignoredReason: "other_app", eventId: event.id, eventType: event.type };
+          }
+        } catch {
+          return { ok: false, statusCode: 503, retryable: true, error: "Payment binding unavailable." };
+        }
+      }
       return err.outcome;
     }
     const message = params.requiredAppTag ? "Subscription transaction failed." :

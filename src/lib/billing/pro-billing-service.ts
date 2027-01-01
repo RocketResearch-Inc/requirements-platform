@@ -49,6 +49,7 @@ export interface ProStripeGateway {
   createTopupCheckoutSession?(params: {
     customerId: string;
     unitPriceId: string;
+    creditsPerDollar: number;
     dollars: number;
     minDollars: number;
     maxDollars: number;
@@ -130,6 +131,7 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
     async createTopupCheckoutSession({
       customerId,
       unitPriceId,
+      creditsPerDollar,
       dollars,
       minDollars,
       maxDollars,
@@ -138,8 +140,15 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
       cancelUrl,
     }) {
       const stripe = await getClient();
+      const unit = await stripe.prices.retrieve(unitPriceId);
+      if (!unit.active || unit.type !== "one_time" || unit.currency !== "usd" || unit.unit_amount !== 100 ||
+          unit.unit_amount_decimal !== "100" || unit.billing_scheme !== "per_unit" ||
+          unit.transform_quantity || unit.custom_unit_amount) throw new Error("Invalid top-up price");
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
+        currency: "usd",
+        payment_method_types: ["card"],
+        adaptive_pricing: { enabled: false },
         customer: customerId,
         line_items: [
           {
@@ -153,9 +162,9 @@ export function createStripeSdkProGateway(secretKey: string): ProStripeGateway {
           },
         ],
         allow_promotion_codes: false,
-        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId },
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId, creditsPerDollar: String(creditsPerDollar) },
         payment_intent_data: {
-          metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId },
+          metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId, creditsPerDollar: String(creditsPerDollar) },
         },
         success_url: successUrl,
         cancel_url: cancelUrl,
@@ -383,6 +392,7 @@ export async function startDiscoveryTopupCheckout(params: {
     const session = await params.gateway.createTopupCheckoutSession({
       customerId,
       unitPriceId: params.topupConfig.unitPriceId,
+      creditsPerDollar: params.topupConfig.creditsPerDollar,
       dollars: amount.dollars,
       minDollars: params.topupConfig.minDollars,
       maxDollars: params.topupConfig.maxDollars,

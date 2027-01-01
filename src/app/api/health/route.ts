@@ -62,6 +62,8 @@ const dbHealthProbe = createCachedHealthProbe(async () => {
     AND has_table_privilege('"ProjectAlternative"', 'INSERT')
     AND has_table_privilege('"ProjectAlternative"', 'UPDATE')
     AND has_table_privilege('"ProjectAlternative"', 'DELETE')
+    AND has_column_privilege('"User"', 'aiDiscoveryBonusCredits', 'SELECT')
+    AND has_column_privilege('"User"', 'aiDiscoveryBonusCredits', 'UPDATE')
     AND has_table_privilege('"AiCreditPurchase"', 'SELECT')
     AND has_table_privilege('"AiCreditPurchase"', 'INSERT')
     AND has_table_privilege('"AiCreditPurchase"', 'UPDATE')

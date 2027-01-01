@@ -10,51 +10,69 @@
  * 3. Failed upstream discovery runs refund strictly to the bucket that paid.
  */
 
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import type { MonthlyQuotaOutcome, SharedDailyCapOutcome } from "../write-rate-limit.ts";
 import type { AiQuotaSnapshot } from "./service.ts";
 
 export interface DiscoveryBonusCreditRepository {
   getBonusCredits(userId: string): Promise<number>;
-  /** Atomically decrements 1 bonus credit if balance > 0; returns remaining balance or null if 0. */
-  reserveBonusCredit(userId: string): Promise<number | null>;
-  /** Atomically refunds 1 bonus credit; returns updated balance. */
-  refundBonusCredit(userId: string): Promise<number>;
+  reserveBonusCredit(
+    userId: string,
+    admit: (tx: Prisma.TransactionClient) => Promise<SharedDailyCapOutcome>,
+  ): Promise<null | { ok: false; response: Response } | { ok: true; remaining: number; release(): Promise<void> }>;
 }
 
-export function createPrismaDiscoveryCreditRepo(
-  prisma: PrismaClient,
-): DiscoveryBonusCreditRepository {
+// Always lock the account before its purchases. Reversals and provider refunds
+// must affect only the purchase that funded the request, even with overlapping scans.
+export function createPrismaDiscoveryCreditRepo(prisma: PrismaClient): DiscoveryBonusCreditRepository {
   return {
-    async getBonusCredits(userId: string): Promise<number> {
+    async getBonusCredits(userId) {
       const row = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { aiDiscoveryBonusCredits: true },
+        where: { id: userId }, select: { aiDiscoveryBonusCredits: true },
       });
-      return Math.max(0, row?.aiDiscoveryBonusCredits ?? 0);
+      return row?.aiDiscoveryBonusCredits ?? 0;
     },
 
-    async reserveBonusCredit(userId: string): Promise<number | null> {
-      const rows = await prisma.$queryRaw<Array<{ balance: number }>>`
-        UPDATE "User"
-        SET "aiDiscoveryBonusCredits" = "aiDiscoveryBonusCredits" - 1,
-            "updatedAt" = NOW() AT TIME ZONE 'UTC'
-        WHERE "id" = ${userId}
-          AND "aiDiscoveryBonusCredits" > 0
-        RETURNING "aiDiscoveryBonusCredits" AS "balance"
-      `;
-      return rows.length === 1 ? rows[0].balance : null;
-    },
-
-    async refundBonusCredit(userId: string): Promise<number> {
-      const rows = await prisma.$queryRaw<Array<{ balance: number }>>`
-        UPDATE "User"
-        SET "aiDiscoveryBonusCredits" = "aiDiscoveryBonusCredits" + 1,
-            "updatedAt" = NOW() AT TIME ZONE 'UTC'
-        WHERE "id" = ${userId}
-        RETURNING "aiDiscoveryBonusCredits" AS "balance"
-      `;
-      return rows[0]?.balance ?? 0;
+    async reserveBonusCredit(userId, admit) {
+      return prisma.$transaction(async (tx) => {
+        const [user] = await tx.$queryRaw<Array<{ balance: number }>>`
+          SELECT "aiDiscoveryBonusCredits" AS balance FROM "User" WHERE id = ${userId} FOR UPDATE
+        `;
+        if (!user?.balance) return null;
+        const [purchase] = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "AiCreditPurchase" WHERE "userId" = ${userId} AND "creditScope" = 'DISCOVERY'
+            AND "creditsSpent" + "creditsRevoked" < "creditsGranted"
+          ORDER BY "grantedAt", id LIMIT 1 FOR UPDATE
+        `;
+        if (!purchase) throw new Error("Discovery ledger requires reconciliation");
+        // The daily reservation and debit commit together. A rejection never needs compensation.
+        const shared = await admit(tx);
+        if (!shared.ok) return shared;
+        await tx.$executeRaw`UPDATE "AiCreditPurchase" SET "creditsSpent" = "creditsSpent" + 1,
+          "updatedAt" = NOW() AT TIME ZONE 'UTC' WHERE id = ${purchase.id}`;
+        await tx.user.update({ where: { id: userId }, data: { aiDiscoveryBonusCredits: { decrement: 1 } },
+          select: { id: true } });
+        return {
+          ok: true as const,
+          remaining: user.balance - 1,
+          release: async () => {
+            await prisma.$transaction(async (refund) => {
+              await refund.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+              const [row] = await refund.$queryRaw<Array<{ available: boolean }>>`
+                UPDATE "AiCreditPurchase" SET "creditsSpent" = "creditsSpent" - 1,
+                  "updatedAt" = NOW() AT TIME ZONE 'UTC'
+                WHERE id = ${purchase.id} AND "userId" = ${userId} AND "creditsSpent" > 0
+                RETURNING "creditsSpent" + "creditsRevoked" < "creditsGranted" AS available
+              `;
+              if (!row) throw new Error("Missing discovery reservation");
+              if (row.available) {
+                await refund.user.update({ where: { id: userId }, data: { aiDiscoveryBonusCredits: { increment: 1 } },
+                  select: { id: true } });
+              }
+            });
+          },
+        };
+      });
     },
   };
 }
@@ -82,7 +100,7 @@ export async function reserveDiscoveryAllowance(params: {
   monthlyLimit: number;
   dailyAttempts: number;
   enforceMonthly: () => Promise<MonthlyQuotaOutcome>;
-  enforceSharedDaily: () => Promise<SharedDailyCapOutcome>;
+  enforceSharedDaily: (tx: Prisma.TransactionClient) => Promise<SharedDailyCapOutcome>;
   creditRepo: DiscoveryBonusCreditRepository;
 }): Promise<DiscoveryAllowanceReservation> {
   const { userId, monthlyLimit, enforceMonthly, enforceSharedDaily, creditRepo } = params;
@@ -123,9 +141,9 @@ export async function reserveDiscoveryAllowance(params: {
     };
   }
 
-  let remainingBonus: number | null;
+  let reservation;
   try {
-    remainingBonus = await creditRepo.reserveBonusCredit(userId);
+    reservation = await creditRepo.reserveBonusCredit(userId, enforceSharedDaily);
   } catch {
     return {
       ok: false,
@@ -134,7 +152,7 @@ export async function reserveDiscoveryAllowance(params: {
     };
   }
 
-  if (remainingBonus === null) {
+  if (reservation === null) {
     return {
       ok: false,
       statusCode: 429,
@@ -147,13 +165,8 @@ export async function reserveDiscoveryAllowance(params: {
     };
   }
 
-  let refunded: Promise<void> | undefined;
-  const refundBonusOnce = () =>
-    (refunded ??= creditRepo.refundBonusCredit(userId).then(() => undefined));
-
-  const shared = await enforceSharedDaily();
-  if (!shared.ok) {
-    await refundBonusOnce().catch(() => {});
+  if (!reservation.ok) {
+    const shared = reservation;
     const sharedBody = (await shared.response.json().catch(() => ({}))) as {
       error?: string;
       scope?: "personal" | "shared";
@@ -167,15 +180,15 @@ export async function reserveDiscoveryAllowance(params: {
         "Shared daily AI capacity reached. Your bonus credits were not charged. Try again after the next reset.",
       scope: sharedBody.scope ?? "shared",
       ...(sharedBody.sharedQuota ? { sharedQuota: sharedBody.sharedQuota } : {}),
-      bonusCredits: remainingBonus + 1,
     };
   }
 
+  let released: Promise<void> | undefined;
   return {
     ok: true,
     source: "bonus",
     quota: body.quota ?? { remaining: 0, limit: monthlyLimit, windowDays: 30 },
-    bonusCredits: remainingBonus,
-    release: refundBonusOnce,
+    bonusCredits: reservation.remaining,
+    release: () => (released ??= reservation.release()),
   };
 }

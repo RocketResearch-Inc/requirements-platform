@@ -613,6 +613,9 @@ model AiCreditPurchase {
   amountCents             Int
   currency                String
   creditsGranted          Int
+  creditsRefunded         Int                    @default(0)
+  disputeClosed           Boolean                @default(false)
+  creditsSpent            Int                    @default(0)
   creditsRevoked          Int                    @default(0)
   status                  AiCreditPurchaseStatus @default(GRANTED)
   grantedAt               DateTime               @default(now())

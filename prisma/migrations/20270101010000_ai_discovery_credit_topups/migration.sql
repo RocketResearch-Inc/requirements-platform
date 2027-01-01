@@ -14,6 +14,9 @@ CREATE TABLE "AiCreditPurchase" (
   "amountCents" INTEGER NOT NULL,
   "currency" TEXT NOT NULL,
   "creditsGranted" INTEGER NOT NULL,
+  "creditsRefunded" INTEGER NOT NULL DEFAULT 0,
+  "disputeClosed" BOOLEAN NOT NULL DEFAULT false,
+  "creditsSpent" INTEGER NOT NULL DEFAULT 0,
   "creditsRevoked" INTEGER NOT NULL DEFAULT 0,
   "status" "AiCreditPurchaseStatus" NOT NULL DEFAULT 'GRANTED',
   "grantedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -22,6 +25,8 @@ CREATE TABLE "AiCreditPurchase" (
   CONSTRAINT "AiCreditPurchase_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "AiCreditPurchase_amountCents_positive" CHECK ("amountCents" > 0),
   CONSTRAINT "AiCreditPurchase_creditsGranted_positive" CHECK ("creditsGranted" > 0),
+  CONSTRAINT "AiCreditPurchase_refunded_bounds" CHECK ("creditsRefunded" >= 0 AND "creditsRefunded" <= "creditsRevoked"),
+  CONSTRAINT "AiCreditPurchase_creditsSpent_bounds" CHECK ("creditsSpent" >= 0 AND "creditsSpent" <= "creditsGranted"),
   CONSTRAINT "AiCreditPurchase_creditsRevoked_bounds" CHECK ("creditsRevoked" >= 0 AND "creditsRevoked" <= "creditsGranted")
 );
 

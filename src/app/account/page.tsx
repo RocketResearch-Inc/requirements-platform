@@ -22,7 +22,7 @@ import {
   selectVisibleStarredProjects,
 } from "@/lib/account-summary";
 import { formatBountyListLabel, isSimulatedBounty } from "@/lib/bounty-display";
-import { loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
+import { canBuyDiscoveryCredits, loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
 import { resolveEarnedCompletionBadge } from "@/lib/completion-badges";
 import { getConfig } from "@/lib/config";
 import { db } from "@/lib/db";
@@ -246,7 +246,7 @@ export default async function AccountPage({ searchParams }: {
       })
     : null;
   const discoveryTopupConfig = toPublicTopupConfig(
-    loadDiscoveryTopupConfig(process.env, { proBillingEnabled: config.proBillingEnabled }),
+    loadDiscoveryTopupConfig(process.env, { proBillingEnabled: canBuyDiscoveryCredits(config, user) }),
   );
 
   const moreShares = config.selfEnrollBeta && candidateInvites.length > sharesPerPage;
