@@ -10,11 +10,14 @@ import {
 import {
   buildDecomposerUserPrompt,
   buildExaQueriesFromSpec,
+  CANDIDATE_EXTRACTION_RESPONSE_SCHEMA,
   createDiscoveryProviderAdapter,
+  DECOMPOSER_RESPONSE_SCHEMA,
   enforceRetrievedSourceUrls,
   extractNumericBoundsFromRequirement,
   inferPhysicalUnitFamily,
   isNumericBoundWeakened,
+  normalizeExcludedSubject,
   parseRequirementDecomposition,
   quoteAppearsInPassage,
   quoteExpressesExclusion,
@@ -22,6 +25,7 @@ import {
   resolveGeminiThinkingBudget,
   resolveGeminiThinkingConfig,
   validateAudit,
+  VERIFIER_RESPONSE_SCHEMA,
 } from "../src/lib/ai/discovery-providers.ts";
 import {
   ALTERNATIVES_SCHEMA_VERSION,
@@ -1151,7 +1155,7 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
 
   const reqs = buildMatrixRequirementRefs([{ title: "Offline export to PDF", priority: "MUST_HAVE" }]);
   const url = "https://docapp.example/features";
-  const seenGeminiCalls: Array<{ model: string; thinkingConfig?: unknown }> = [];
+  const seenGeminiCalls: Array<{ model: string; thinkingConfig?: unknown; responseSchema?: unknown }> = [];
   const loggedUsage: Array<Record<string, unknown>> = [];
   const origInfo = console.info;
   console.info = (...args: unknown[]) => {
@@ -1173,11 +1177,12 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
       }
       const modelMatch = u.match(/\/models\/([^:]+):generateContent/);
       const body = JSON.parse(String(init?.body)) as {
-        generationConfig?: { thinkingConfig?: unknown };
+        generationConfig?: { thinkingConfig?: unknown; responseSchema?: unknown };
       };
       seenGeminiCalls.push({
         model: modelMatch?.[1] ?? "",
         thinkingConfig: body.generationConfig?.thinkingConfig,
+        responseSchema: body.generationConfig?.responseSchema,
       });
       const idx = seenGeminiCalls.length;
       if (idx === 1) {
@@ -1263,9 +1268,9 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
       aiCfg,
     );
     assert.deepEqual(seenGeminiCalls, [
-      { model: "gemini-3.5-flash-lite", thinkingConfig: undefined },
-      { model: "gemini-3.5-flash-lite", thinkingConfig: undefined },
-      { model: "gemini-3.5-flash", thinkingConfig: { thinkingLevel: "medium" } },
+      { model: "gemini-3.5-flash-lite", thinkingConfig: undefined, responseSchema: DECOMPOSER_RESPONSE_SCHEMA },
+      { model: "gemini-3.5-flash-lite", thinkingConfig: undefined, responseSchema: CANDIDATE_EXTRACTION_RESPONSE_SCHEMA },
+      { model: "gemini-3.5-flash", thinkingConfig: { thinkingLevel: "medium" }, responseSchema: VERIFIER_RESPONSE_SCHEMA },
     ]);
     assert.equal(result.candidates[0].assessments[0].status, "MET");
     assert.deepEqual(
@@ -1494,5 +1499,54 @@ test("Path B v3 rejects weakened Pass-0 bounds, cross-dimension units (40 MB for
       "UNMET",
     ),
     "UNMET",
+  );
+
+  // 4. Core excludedSubject normalization: "No cloud account is required." satisfies "No telemetry or mandatory cloud account"
+  assert.equal(normalizeExcludedSubject("mandatory cloud account"), "cloud account");
+  assert.equal(normalizeExcludedSubject("strictly any telemetry"), "telemetry");
+  const cloudAccountReq = buildMatrixRequirementRefs([
+    { title: "No telemetry or mandatory cloud account", priority: "MUST_HAVE" },
+  ]);
+  const cloudAccountDecomp = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", numericBound: null },
+          ],
+        },
+      ],
+    },
+    cloudAccountReq,
+  );
+  assert.equal(cloudAccountDecomp[0].clauses[0].excludedSubject, "cloud account");
+  assert.equal(
+    auditOne(
+      cloudAccountReq,
+      cloudAccountDecomp,
+      "Aster Cite runs locally offline. No cloud account is required.",
+      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "No cloud account is required", sourceUrl: url },
+    ),
+    "MET",
+  );
+  // Still fails closed if quote affirms a cloud account or only denies an unrelated subject
+  assert.equal(
+    auditOne(
+      cloudAccountReq,
+      cloudAccountDecomp,
+      "A mandatory cloud account is required to sync libraries.",
+      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "A mandatory cloud account is required to sync libraries", sourceUrl: url },
+    ),
+    "UNKNOWN",
+  );
+  assert.equal(
+    auditOne(
+      cloudAccountReq,
+      cloudAccountDecomp,
+      "No telemetry is collected by the desktop client.",
+      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "No telemetry is collected by the desktop client", sourceUrl: url },
+    ),
+    "UNKNOWN",
   );
 });

@@ -125,7 +125,7 @@ const DECOMPOSER_SYSTEM_PROMPT = [
   "  * Split bidirectional actions (e.g., import and export, read and write, two-way sync) into separate clauses.",
   "  * Split bundled capabilities or hardware attributes (e.g., pressure, tilt, and low latency; layers and undo/redo) into separate clauses.",
   "  * Split fidelity, scope, or mode qualifiers (e.g., lossless, layer-preserving, offline, local-only) into their own clause when they constrain an action.",
-  "  * Split distinct exclusions (e.g., no telemetry and no generative AI) into separate `negative_exclusion` clauses, each with `excludedSubject` set to a short literal word or phrase copied from the requirement (e.g., \"telemetry\", \"AI\").",
+  "  * Split distinct exclusions (e.g., no telemetry and no mandatory cloud account) into separate `negative_exclusion` clauses, each with `excludedSubject` set to the concise core noun phrase copied from the requirement—omit leading modality/quantifier words like \"mandatory\", \"required\", \"any\", or \"strictly\" (e.g., \"telemetry\", \"cloud account\", \"AI\").",
   "- Set `kind` strictly:",
   "  * `measured_benchmark`: ANY latency, speed, startup time, frame rate, refresh rate, memory, file size, throughput, battery, or percentage target—whether quantitative (\"under 50 ms\", \">= 120 Hz\") or qualitative (\"low latency\", \"fast startup\").",
   "  * `negative_exclusion`: ANY explicit absence/ban requirement (\"no telemetry\", \"no AI\", \"no cloud\", \"no ads\").",
@@ -223,7 +223,7 @@ const VERIFIER_SYSTEM_PROMPT = [
   "Your job is to audit EVERY mandatory `clauseId` from the checklist with an exact verbatim quote from the retrieved passages across ANY domain.",
   "Rules:",
   "- When a Mandatory Clause Checklist is provided, you MUST include an entry in `clauses` for EVERY mandatory `clauseId` of EVERY requirement without omitting, merging, renaming, or weakening its `kind`. Never return more than 8 clauses per assessment. Keep quotes short (4-25 words), contiguous and from the same product. Do not repeat quotes in the evidence summary.",
-  "- For each `negative_exclusion`, include `excludedSubject`, a short literal subject such as AI or telemetry named in the requirement, clause and quote. For `measured_benchmark`, quote the exact published measured value with units (never version numbers, sample counts, or GPU/Metal marketing blurbs) and mark `PROVEN` ONLY when the published value satisfies the required `numericBound` (if any).",
+  "- For each `negative_exclusion`, include `excludedSubject`, the concise core noun phrase named in the requirement, clause and quote—omit leading modality words like \"mandatory\" or \"required\" (e.g., \"cloud account\", \"telemetry\", \"AI\"). For `measured_benchmark`, quote the exact published measured value with units (never version numbers, sample counts, or GPU/Metal marketing blurbs) and mark `PROVEN` ONLY when the published value satisfies the required `numericBound` (if any).",
   "- Return ONLY valid JSON matching schema \"" + ALTERNATIVES_SCHEMA_VERSION + "\" (no markdown fences, no commentary).",
   "- For EVERY candidate, classify `urlKind` honestly: `official_vendor` (vendor's own site), `official_store` (Apple App Store / Google Play / Microsoft Store / Flathub), `official_repo` (official GitHub/GitLab repository), `third_party_directory` (aggregators, comparison sites, review blogs, download mirrors), or `unknown`. If `url` is a third-party directory and an official vendor/store/repo URL appears in the retrieved snippets, replace `url` with that exact retrieved official URL; otherwise set `urlKind: \"third_party_directory\"`.",
   "- For EVERY assessment in `assessments`, include `clauses` covering every mandatory `clauseId`:",
@@ -393,11 +393,150 @@ export function resolveGeminiThinkingBudget(
   return cfg && "thinkingBudget" in cfg ? cfg.thinkingBudget : null;
 }
 
+const PLAN_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  nullable: true,
+  properties: {
+    amount: { type: "NUMBER" },
+    currency: { type: "STRING", nullable: true },
+    cadence: { type: "STRING", enum: ["free", "one-time", "month", "year"] },
+    tierName: { type: "STRING", nullable: true },
+    isCompleteTotal: { type: "BOOLEAN" },
+  },
+  required: ["amount", "currency", "cadence", "isCompleteTotal"],
+};
+
+export const DECOMPOSER_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    requirements: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          requirementKey: { type: "STRING" },
+          clauses: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                clauseId: { type: "STRING" },
+                clause: { type: "STRING" },
+                kind: { type: "STRING", enum: ["capability", "measured_benchmark", "negative_exclusion"] },
+                excludedSubject: { type: "STRING", nullable: true },
+                unitFamily: { type: "STRING", nullable: true },
+                numericBound: {
+                  type: "OBJECT",
+                  nullable: true,
+                  properties: {
+                    operator: { type: "STRING", enum: ["<", "<=", ">", ">="] },
+                    value: { type: "NUMBER" },
+                    unit: { type: "STRING" },
+                  },
+                  required: ["operator", "value", "unit"],
+                },
+              },
+              required: ["clauseId", "clause", "kind", "excludedSubject", "unitFamily", "numericBound"],
+            },
+          },
+        },
+        required: ["requirementKey", "clauses"],
+      },
+    },
+  },
+  required: ["requirements"],
+};
+
+export const CANDIDATE_EXTRACTION_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    schemaVersion: { type: "STRING", enum: [ALTERNATIVES_SCHEMA_VERSION] },
+    candidates: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING" },
+          url: { type: "STRING", nullable: true },
+          urlKind: {
+            type: "STRING",
+            enum: ["official_vendor", "official_store", "official_repo", "third_party_directory", "unknown"],
+          },
+          pricing: { type: "STRING", nullable: true },
+          planSourceUrl: { type: "STRING", nullable: true },
+          plan: PLAN_RESPONSE_SCHEMA,
+          summary: { type: "STRING", nullable: true },
+        },
+        required: ["name", "url", "urlKind", "pricing", "planSourceUrl", "plan", "summary"],
+      },
+    },
+  },
+  required: ["schemaVersion", "candidates"],
+};
+
+export const VERIFIER_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    schemaVersion: { type: "STRING", enum: [ALTERNATIVES_SCHEMA_VERSION] },
+    candidates: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING" },
+          url: { type: "STRING", nullable: true },
+          urlKind: {
+            type: "STRING",
+            enum: ["official_vendor", "official_store", "official_repo", "third_party_directory", "unknown"],
+          },
+          pricing: { type: "STRING", nullable: true },
+          planSourceUrl: { type: "STRING", nullable: true },
+          plan: PLAN_RESPONSE_SCHEMA,
+          summary: { type: "STRING", nullable: true },
+          assessments: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                requirementKey: { type: "STRING" },
+                status: { type: "STRING", enum: ["MET", "PARTIAL", "UNMET", "UNKNOWN"] },
+                evidence: { type: "STRING", nullable: true },
+                sourceUrl: { type: "STRING", nullable: true },
+                uncertainty: { type: "STRING", nullable: true },
+                clauses: {
+                  type: "ARRAY",
+                  items: {
+                    type: "OBJECT",
+                    properties: {
+                      clauseId: { type: "STRING" },
+                      clause: { type: "STRING" },
+                      kind: { type: "STRING", enum: ["capability", "measured_benchmark", "negative_exclusion"] },
+                      verdict: { type: "STRING", enum: ["PROVEN", "DENIED", "UNPROVEN"] },
+                      verbatimQuote: { type: "STRING", nullable: true },
+                      excludedSubject: { type: "STRING", nullable: true },
+                      sourceUrl: { type: "STRING", nullable: true },
+                    },
+                    required: ["clauseId", "clause", "kind", "verdict", "verbatimQuote", "excludedSubject", "sourceUrl"],
+                  },
+                },
+              },
+              required: ["requirementKey", "status", "evidence", "sourceUrl", "uncertainty", "clauses"],
+            },
+          },
+        },
+        required: ["name", "url", "urlKind", "pricing", "planSourceUrl", "plan", "summary", "assessments"],
+      },
+    },
+  },
+  required: ["schemaVersion", "candidates"],
+};
+
 interface SpecModelCallOptions {
   stage?: "decomposition" | "extraction" | "verification";
   maxOutputTokens?: number;
   geminiThinkingLevel?: GeminiThinkingLevel | null;
   geminiThinkingBudget?: number | null;
+  geminiResponseSchema?: Record<string, unknown>;
 }
 
 async function callConfiguredSpecTextModel(
@@ -437,6 +576,9 @@ async function callConfiguredSpecTextModel(
       temperature: 0.2,
       responseMimeType: "application/json",
     };
+    if (options?.geminiResponseSchema) {
+      generationConfig.responseSchema = options.geminiResponseSchema;
+    }
     if (thinkingConfig !== null) {
       generationConfig.thinkingConfig = thinkingConfig;
     }
@@ -1104,6 +1246,16 @@ export function inferPhysicalUnitFamily(text: string): MeasurementUnitFamily | n
   return null;
 }
 
+const EXCLUDED_SUBJECT_MODIFIER_PREFIX_RE =
+  /^(?:(?:strictly|any|all|no|mandatory|required|forced|compulsory|unwanted|unsolicited|automatic|built-in|integrated|default|ongoing)\s+)+/i;
+
+export function normalizeExcludedSubject(raw: string): string {
+  const norm = normalizeForQuoteMatch(raw);
+  if (!norm) return "";
+  const stripped = norm.replace(EXCLUDED_SUBJECT_MODIFIER_PREFIX_RE, "").trim();
+  return stripped.length >= 2 ? stripped : norm;
+}
+
 const EXCLUSION_POLARITY_RE =
   /\b(?:no|not|never|zero|without|none|neither|nor|free\s+of|absence\s+of|does\s+not|doesn't|do\s+not|don't|cannot|can't|won't|will\s+not|excludes?|excluded|omits?|collects?\s+nothing|zero-[\p{L}]+|[\p{L}]+-free)\b/iu;
 
@@ -1221,7 +1373,7 @@ export function parseRequirementDecomposition(
         kind = "measured_benchmark";
       }
       const rawSubject =
-        typeof clRec.excludedSubject === "string" ? normalizeForQuoteMatch(clRec.excludedSubject) : "";
+        typeof clRec.excludedSubject === "string" ? normalizeExcludedSubject(clRec.excludedSubject) : "";
       const excludedSubject =
         kind === "negative_exclusion" && rawSubject.length >= 2 && containsPhrase(reqTitleNorm, rawSubject)
           ? rawSubject
@@ -1325,7 +1477,7 @@ function parseRawClauses(raw: unknown): VerifiedClauseEvidence[] {
     if (verdict !== "PROVEN" && verdict !== "DENIED" && verdict !== "UNPROVEN") return [];
     const verbatimQuote = typeof rec.verbatimQuote === "string" ? rec.verbatimQuote : null;
     const sourceUrl = sanitizeExternalHttpsUrl(rec.sourceUrl);
-    const excludedSubject = typeof rec.excludedSubject === "string" ? normalizeForQuoteMatch(rec.excludedSubject) : "";
+    const excludedSubject = typeof rec.excludedSubject === "string" ? normalizeExcludedSubject(rec.excludedSubject) : "";
     const numericBound = parseNumericBound(rec.numericBound);
     out.push({ clauseId, clause, kind, verdict, verbatimQuote, sourceUrl, excludedSubject, numericBound });
   }
@@ -1494,7 +1646,7 @@ export function validateAudit(
       ): VerifiedClauseEvidence => {
         const effectiveClause = authoritative?.clause ?? cl.clause;
         const effectiveKind = authoritative?.kind ?? cl.kind;
-        const effectiveSubject = authoritative?.excludedSubject || cl.excludedSubject || "";
+        const effectiveSubject = normalizeExcludedSubject(authoritative?.excludedSubject || cl.excludedSubject || "");
         const clauseBounds = extractNumericBoundsFromRequirement(effectiveClause);
         let effectiveBound =
           authoritative?.numericBound ??
@@ -2030,7 +2182,11 @@ export function createDiscoveryProviderAdapter(
             buildDecomposerUserPrompt(input),
             aiConfig,
             fetchImpl,
-            { stage: "decomposition", maxOutputTokens: 2048 },
+            {
+              stage: "decomposition",
+              maxOutputTokens: 2048,
+              geminiResponseSchema: DECOMPOSER_RESPONSE_SCHEMA,
+            },
           ),
         ]);
         const snippets = rawSnippets.filter((s) => s.snippet.trim() && s.url);
@@ -2048,7 +2204,11 @@ export function createDiscoveryProviderAdapter(
           buildDiscoveryUserPrompt(input, snippets),
           aiConfig,
           fetchImpl,
-          { stage: "extraction", maxOutputTokens: 2048 },
+          {
+            stage: "extraction",
+            maxOutputTokens: 2048,
+            geminiResponseSchema: CANDIDATE_EXTRACTION_RESPONSE_SCHEMA,
+          },
         );
         const drafts = parseCandidateIdentityDrafts(
           extractJsonObjectFromText(rawText),
@@ -2070,6 +2230,7 @@ export function createDiscoveryProviderAdapter(
             maxOutputTokens: 8192,
             geminiThinkingLevel: discoveryConfig.verifierThinkingLevel,
             geminiThinkingBudget: discoveryConfig.verifierThinkingBudget,
+            geminiResponseSchema: VERIFIER_RESPONSE_SCHEMA,
           },
         );
         const auditedCandidates = validateAudit(
