@@ -8,10 +8,15 @@ import {
   loadAiDiscoveryConfig,
 } from "../src/lib/ai/discovery-config.ts";
 import {
+  buildDecomposerUserPrompt,
   buildExaQueriesFromSpec,
   createDiscoveryProviderAdapter,
   enforceRetrievedSourceUrls,
+  extractNumericBoundsFromRequirement,
+  parseRequirementDecomposition,
   quoteAppearsInPassage,
+  quoteMatchesNumericBound,
+  resolveGeminiThinkingBudget,
   validateAudit,
 } from "../src/lib/ai/discovery-providers.ts";
 import {
@@ -157,46 +162,74 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
 
   const exaCalls: string[] = [];
   const llmSystemPrompts: string[] = [];
+  const llmUserPrompts: string[] = [];
   let llmCallIndex = 0;
 
-  // Pass 1 overclaims MET on REQ-2 (subjective speed) + REQ-3 (silence) + fabricates a URL
-  const pass1Json = JSON.stringify({
-    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
-    candidates: [
+  // Pass 0 (blind): sees ONLY spec requirements, emits fixed mandatory clauseIds + numericBound
+  const pass0Json = JSON.stringify({
+    requirements: [
       {
-        name: "CiteVault",
-        url: "https://citevault.example",
-        pricing: "Pro $59/year",
-        plan: { amount: 59, currency: "USD", cadence: "year", tierName: "Pro", isCompleteTotal: true },
-        summary: "Desktop citation library manager.",
-        assessments: [
+        requirementKey: "REQ-1",
+        clauses: [
           {
-            requirementKey: "REQ-1",
-            status: "MET",
-            evidence: "Docs confirm native offline read/write for .bib and .ris files.",
-            sourceUrl: "https://citevault.example/docs/formats",
-            uncertainty: null,
+            clauseId: "REQ-1.C1",
+            clause: "Read and write .bib and .ris files offline",
+            kind: "capability",
+            excludedSubject: null,
+            numericBound: null,
+          },
+        ],
+      },
+      {
+        requirementKey: "REQ-2",
+        clauses: [
+          {
+            clauseId: "REQ-2.C1",
+            clause: "Sub-50ms instant search across 100k references",
+            kind: "measured_benchmark",
+            excludedSubject: null,
+            numericBound: { operator: "<", value: 50, unit: "ms" },
+          },
+        ],
+      },
+      {
+        requirementKey: "REQ-3",
+        clauses: [
+          {
+            clauseId: "REQ-3.C1",
+            clause: "Strictly zero telemetry",
+            kind: "negative_exclusion",
+            excludedSubject: "telemetry",
+            numericBound: null,
           },
           {
-            requirementKey: "REQ-2",
-            status: "MET",
-            evidence: "Uses Rust indexing for fast search.",
-            sourceUrl: "https://citevault.example/docs/formats",
-            uncertainty: null,
-          },
-          {
-            requirementKey: "REQ-3",
-            status: "MET",
-            evidence: "Runs locally offline.",
-            sourceUrl: "https://hallucinated-domain.example/privacy",
-            uncertainty: null,
+            clauseId: "REQ-3.C2",
+            clause: "No generative AI",
+            kind: "negative_exclusion",
+            excludedSubject: "AI",
+            numericBound: null,
           },
         ],
       },
     ],
   });
 
-  // Pass 2 adversarial verifier supplies verbatim clause quotes, downgrades REQ-2 & REQ-3 to UNKNOWN, and flags uncertain tier
+  // Slim Pass 1: extracts ONLY candidate identity & pricing (no assessments!)
+  const pass1Json = JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [
+      {
+        name: "CiteVault",
+        url: "https://citevault.example",
+        urlKind: "official_vendor",
+        pricing: "Pro $59/year",
+        plan: { amount: 59, currency: "USD", cadence: "year", tierName: "Pro", isCompleteTotal: true },
+        summary: "Desktop citation library manager.",
+      },
+    ],
+  });
+
+  // Pass 2 adversarial verifier audits every mandatory Pass 0 clauseId with verbatim quotes
   const pass2Json = JSON.stringify({
     schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
     candidates: [
@@ -216,6 +249,7 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
             uncertainty: null,
             clauses: [
               {
+                clauseId: "REQ-1.C1",
                 clause: "Read and write .bib and .ris files offline",
                 kind: "capability",
                 verdict: "PROVEN",
@@ -232,6 +266,7 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
             uncertainty: "Benchmark search latency on a real 100k-entry library.",
             clauses: [
               {
+                clauseId: "REQ-2.C1",
                 clause: "Sub-50ms instant search across 100k references",
                 kind: "measured_benchmark",
                 verdict: "UNPROVEN",
@@ -248,17 +283,21 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
             uncertainty: "Check vendor privacy policy and settings for telemetry and AI tools.",
             clauses: [
               {
+                clauseId: "REQ-3.C1",
                 clause: "Strictly zero telemetry",
                 kind: "negative_exclusion",
                 verdict: "UNPROVEN",
                 verbatimQuote: null,
+                excludedSubject: "telemetry",
                 sourceUrl: null,
               },
               {
+                clauseId: "REQ-3.C2",
                 clause: "No generative AI",
                 kind: "negative_exclusion",
                 verdict: "UNPROVEN",
                 verbatimQuote: null,
+                excludedSubject: "AI",
                 sourceUrl: null,
               },
             ],
@@ -292,8 +331,9 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
       messages?: Array<{ role: string; content: string }>;
     };
     llmSystemPrompts.push(body.messages?.[0]?.content ?? "");
+    llmUserPrompts.push(body.messages?.[1]?.content ?? "");
     llmCallIndex += 1;
-    const payload = llmCallIndex === 1 ? pass1Json : pass2Json;
+    const payload = llmCallIndex === 1 ? pass0Json : llmCallIndex === 2 ? pass1Json : pass2Json;
     return new Response(
       JSON.stringify({ choices: [{ message: { content: payload } }] }),
       { status: 200, headers: { "Content-Type": "application/json" } },
@@ -316,8 +356,15 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
 
   const result = await adapter.discoverExternalSolutions(input, discoveryConfig, aiConfig);
   assert.equal(exaCalls.length, 2);
-  assert.equal(llmCallIndex, 2);
-  assert.match(llmSystemPrompts[1], /strict adversarial auditor/i);
+  assert.equal(llmCallIndex, 3);
+  // Pass 0 is blind: never sees vendor snippets or URLs
+  assert.match(llmSystemPrompts[0], /BEFORE seeing any vendor or product evidence/i);
+  assert.doesNotMatch(llmUserPrompts[0], /citevault\.example/i);
+  // Pass 1 is slim identity-only extraction
+  assert.match(llmSystemPrompts[1], /Do NOT include an `assessments` array/i);
+  // Pass 2 receives Pass 0's mandatory clause checklist
+  assert.match(llmSystemPrompts[2], /strict adversarial auditor/i);
+  assert.match(llmUserPrompts[2], /REQ-2\.C1/);
 
   assert.equal(result.candidates.length, 1);
   const cand = result.candidates[0];
@@ -385,6 +432,7 @@ test("Exa reserves once, refunds failures, and rejects partial, substituted or m
       evidence: "Offline read and write",
       clauses: [
         {
+          clauseId: "REQ-1.C1",
           clause: "Offline read and write",
           kind: "capability",
           verdict: "PROVEN",
@@ -394,8 +442,28 @@ test("Exa reserves once, refunds failures, and rejects partial, substituted or m
       ],
     },
   ] };
+  const pass0 = JSON.stringify({
+    requirements: [
+      {
+        requirementKey: "REQ-1",
+        clauses: [
+          {
+            clauseId: "REQ-1.C1",
+            clause: "Offline read and write",
+            kind: "capability",
+            excludedSubject: null,
+            numericBound: null,
+          },
+        ],
+      },
+    ],
+  });
+  const slimPass1 = JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [{ name: "Library", url, urlKind: "official_vendor", plan, planSourceUrl: url, summary: "Local library" }],
+  });
   const draft = JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] });
-  for (const mode of ["success", "no-pages", "bad-json", "timeout", "missing", "renamed", "invented"]) {
+  for (const mode of ["success", "no-pages", "bad-decomp", "bad-json", "timeout", "missing", "renamed", "invented"]) {
     let searches = 0, calls = 0, reserved = 0, released = 0;
     const adapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
       if (String(endpoint).includes("api.exa.ai")) {
@@ -404,8 +472,9 @@ test("Exa reserves once, refunds failures, and rejects partial, substituted or m
         return Response.json({ results: mode === "no-pages" ? [] : [{ title: "Library", url, highlights: ["Offline read and write, $15/year"] }] });
       }
       calls++;
-      let content = draft;
-      if (calls === 2) {
+      let content = calls === 1 ? pass0 : calls === 2 ? slimPass1 : draft;
+      if (calls === 1 && mode === "bad-decomp") content = JSON.stringify({ requirements: [] });
+      if (calls === 3) {
         if (mode === "timeout") throw new Error("Timeout");
         if (mode === "bad-json") content = "not JSON";
         if (mode === "missing") content = JSON.stringify({schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [{...candidate, assessments: []}]});
@@ -427,7 +496,8 @@ test("Exa reserves once, refunds failures, and rejects partial, substituted or m
       },
     });
     const success = mode === "success" || mode === "invented";
-    assert.deepEqual([searches, calls, reserved, released, result.ok], [2, mode === "no-pages" ? 0 : 2, 1, success ? 0 : 1, success], mode);
+    const expectedCalls = mode === "no-pages" || mode === "bad-decomp" ? 1 : 3;
+    assert.deepEqual([searches, calls, reserved, released, result.ok], [2, expectedCalls, 1, success ? 0 : 1, success], mode);
     if (result.ok) {
       assert.equal(result.candidates[0].plan?.isCompleteTotal, mode === "success");
       assert.equal(result.candidates[0].assessments[0].status, mode === "success" ? "MET" : "UNKNOWN");
@@ -597,6 +667,30 @@ test("Path B v2 clause verifier enforces verbatim quotes, numeric benchmarks, of
   // 3. Dedicated AI_DISCOVERY_VERIFIER_MODEL override & Exa excludeDomains
   const seenModels: string[] = [];
   const seenExaBodies: Array<{ excludeDomains?: string[] }> = [];
+  const pass0ModelPayload = JSON.stringify({
+    requirements: [
+      {
+        requirementKey: "REQ-1",
+        clauses: [
+          { clauseId: "REQ-1.C1", clause: "Apple Pencil support", kind: "capability", excludedSubject: null, numericBound: null },
+          { clauseId: "REQ-1.C2", clause: "Measured low latency", kind: "measured_benchmark", excludedSubject: null, numericBound: null },
+        ],
+      },
+      {
+        requirementKey: "REQ-2",
+        clauses: [
+          { clauseId: "REQ-2.C1", clause: "SVG import and export", kind: "capability", excludedSubject: null, numericBound: null },
+          { clauseId: "REQ-2.C2", clause: "Lossless layer-preserving round-trip fidelity", kind: "capability", excludedSubject: null, numericBound: null },
+        ],
+      },
+      {
+        requirementKey: "REQ-3",
+        clauses: [
+          { clauseId: "REQ-3.C1", clause: "No generative AI features", kind: "negative_exclusion", excludedSubject: "AI", numericBound: null },
+        ],
+      },
+    ],
+  });
   const modelAdapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
     const u = String(endpoint);
     if (u.includes("api.exa.ai")) {
@@ -607,12 +701,15 @@ test("Path B v2 clause verifier enforces verbatim quotes, numeric benchmarks, of
     }
     const body = JSON.parse(String(init?.body)) as { model?: string };
     seenModels.push(body.model ?? "");
-    const payload = seenModels.length === 1
-      ? JSON.stringify({
-          schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
-          candidates: [{ ...drafts[0], url: officialUrl }],
-        })
-      : auditPayload;
+    const payload =
+      seenModels.length === 1
+        ? pass0ModelPayload
+        : seenModels.length === 2
+          ? JSON.stringify({
+              schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+              candidates: [{ name: "Vendor App", url: officialUrl, urlKind: "official_vendor", summary: "Vector app" }],
+            })
+          : auditPayload;
     return Response.json({ choices: [{ message: { content: payload } }] });
   });
   const aiCfg = loadAiAssistConfig({
@@ -642,7 +739,7 @@ test("Path B v2 clause verifier enforces verbatim quotes, numeric benchmarks, of
     discCfg,
     aiCfg,
   );
-  assert.deepEqual(seenModels, ["gpt-4o-mini", "gpt-5-mini"]);
+  assert.deepEqual(seenModels, ["gpt-4o-mini", "gpt-4o-mini", "gpt-5-mini"]);
   assert.ok(seenExaBodies[0]?.excludeDomains?.includes("alternativeto.net"));
 
   // 4. Cross-tab quota sync wiring in ExistingSolutionsMatrix
@@ -704,4 +801,447 @@ test("an incomplete audit cannot promote missing, malformed, oversized or unrela
   assert.throws(() => audit([proven], { url: other }), /Invalid discovery audit/);
   assert.throws(() => audit([proven], { url: directory }), /Invalid discovery audit/);
   assert.equal(quoteAppearsInPassage("Search latency measured at 12 ms", "Search latency measured at 12 ms" + "ec"), false);
+});
+
+test("Path B v3 blind Pass 0 locks mandatory clauseIds so Pass 2 cannot omit unproven clauses or weaken kinds", () => {
+  // Reproduce the exact 3 live Exa v2 false-MET findings:
+  // 1. Doodle SVG compatibility: export evidence accepted as proof of import + export + layer preservation
+  // 2. Doodle Pencil support: pressure + tilt documented, low latency omitted
+  // 3. Handlebar Pencil support: Pencil support accepted without tilt and low latency
+  const reqs = buildMatrixRequirementRefs([
+    { title: "Lossless layer-preserving SVG import and export", priority: "MUST_HAVE" },
+    { title: "Apple Pencil support with pressure, tilt, and low latency", priority: "MUST_HAVE" },
+  ]);
+
+  const decomposed = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            { clauseId: "REQ-1.C1", clause: "Import SVG files", kind: "capability", excludedSubject: null, numericBound: null },
+            { clauseId: "REQ-1.C2", clause: "Export SVG files", kind: "capability", excludedSubject: null, numericBound: null },
+            { clauseId: "REQ-1.C3", clause: "Preserve layers across SVG round-trip", kind: "capability", excludedSubject: null, numericBound: null },
+          ],
+        },
+        {
+          requirementKey: "REQ-2",
+          clauses: [
+            { clauseId: "REQ-2.C1", clause: "Apple Pencil pressure sensitivity", kind: "capability", excludedSubject: null, numericBound: null },
+            { clauseId: "REQ-2.C2", clause: "Apple Pencil tilt support", kind: "capability", excludedSubject: null, numericBound: null },
+            { clauseId: "REQ-2.C3", clause: "Low-latency stylus response", kind: "measured_benchmark", excludedSubject: null, numericBound: null },
+          ],
+        },
+      ],
+    },
+    reqs,
+  );
+
+  const doodleUrl = "https://doodle.example/features";
+  const snippets = [
+    {
+      title: "Doodle Features",
+      url: doodleUrl,
+      snippet: "Export your artwork as SVG and PNG. Supports Apple Pencil pressure and tilt on iPad.",
+    },
+  ];
+  const drafts = [
+    {
+      id: "c1",
+      name: "Doodle",
+      kind: "EXISTING_PRODUCT" as const,
+      url: doodleUrl,
+      urlKind: "official_vendor",
+      pricing: null,
+      summary: "Vector app",
+      assessments: reqs.map((r) => ({
+        requirementKey: r.key,
+        status: "UNKNOWN" as const,
+        source: "DOCUMENTED" as const,
+        evidence: null,
+        sourceUrl: null,
+        uncertainty: null,
+      })),
+    },
+  ];
+
+  // Adversarial Pass 2 tries to:
+  // - Omit REQ-1.C1 (import) and REQ-1.C3 (layer preservation) and claim MET on REQ-1
+  // - Downgrade REQ-2.C3's kind from measured_benchmark -> capability to pass "pressure and tilt" as MET
+  const cheatingPass2 = JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [
+      {
+        name: "Doodle",
+        url: doodleUrl,
+        urlKind: "official_vendor",
+        summary: "Vector app",
+        assessments: [
+          {
+            requirementKey: "REQ-1",
+            status: "MET",
+            evidence: "Supports SVG export.",
+            sourceUrl: doodleUrl,
+            uncertainty: null,
+            clauses: [
+              {
+                clauseId: "REQ-1.C2",
+                clause: "Export SVG files",
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "Export your artwork as SVG and PNG",
+                sourceUrl: doodleUrl,
+              },
+            ],
+          },
+          {
+            requirementKey: "REQ-2",
+            status: "MET",
+            evidence: "Supports Apple Pencil pressure and tilt.",
+            sourceUrl: doodleUrl,
+            uncertainty: null,
+            clauses: [
+              {
+                clauseId: "REQ-2.C1",
+                clause: "Apple Pencil pressure sensitivity",
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "Supports Apple Pencil pressure and tilt on iPad",
+                sourceUrl: doodleUrl,
+              },
+              {
+                clauseId: "REQ-2.C2",
+                clause: "Apple Pencil tilt support",
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "Supports Apple Pencil pressure and tilt on iPad",
+                sourceUrl: doodleUrl,
+              },
+              {
+                clauseId: "REQ-2.C3",
+                clause: "Low-latency stylus response",
+                // Attempt to weaken kind from measured_benchmark -> capability!
+                kind: "capability",
+                verdict: "PROVEN",
+                verbatimQuote: "Supports Apple Pencil pressure and tilt on iPad",
+                sourceUrl: doodleUrl,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const audited = validateAudit(cheatingPass2, drafts, reqs, snippets, decomposed);
+  assert.equal(audited[0].assessments[0].status, "UNKNOWN");
+  assert.match(audited[0].assessments[0].uncertainty ?? "", /Import SVG files/);
+  assert.match(audited[0].assessments[0].uncertainty ?? "", /Preserve layers/);
+  assert.equal(audited[0].assessments[1].status, "UNKNOWN");
+  assert.match(audited[0].assessments[1].uncertainty ?? "", /Low-latency stylus response/);
+
+  // Duplicate, missing, or invented clauseIds fail closed to UNKNOWN
+  for (const badClauses of [
+    [
+      { clauseId: "REQ-1.C2", clause: "Export SVG files", kind: "capability", verdict: "PROVEN", verbatimQuote: "Export your artwork as SVG and PNG", sourceUrl: doodleUrl },
+      { clauseId: "REQ-1.C2", clause: "Export SVG files", kind: "capability", verdict: "PROVEN", verbatimQuote: "Export your artwork as SVG and PNG", sourceUrl: doodleUrl },
+    ],
+    [
+      { clauseId: "REQ-1.C99", clause: "Export SVG files", kind: "capability", verdict: "PROVEN", verbatimQuote: "Export your artwork as SVG and PNG", sourceUrl: doodleUrl },
+    ],
+    [
+      { clause: "Export SVG files", kind: "capability", verdict: "PROVEN", verbatimQuote: "Export your artwork as SVG and PNG", sourceUrl: doodleUrl },
+    ],
+  ]) {
+    const tampered = JSON.stringify({
+      schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+      candidates: [
+        {
+          name: "Doodle",
+          url: doodleUrl,
+          urlKind: "official_vendor",
+          summary: "Vector app",
+          assessments: [
+            { requirementKey: "REQ-1", status: "MET", evidence: "SVG", sourceUrl: doodleUrl, uncertainty: null, clauses: badClauses },
+            { requirementKey: "REQ-2", status: "UNKNOWN", evidence: null, sourceUrl: null, uncertainty: null, clauses: [] },
+          ],
+        },
+      ],
+    });
+    const res = validateAudit(tampered, drafts, reqs, snippets, decomposed);
+    assert.equal(res[0].assessments[0].status, "UNKNOWN");
+  }
+
+  // Blind Pass 0 prompt never includes vendor snippets or candidate names
+  const decomposerPrompt = buildDecomposerUserPrompt({
+    title: "iPad Vector Illustration",
+    description: "- **Platform / device & input:** iPad with Apple Pencil",
+    deliverable: "iPadOS app",
+    tags: ["vector"],
+    requirements: reqs,
+    existingCandidateNames: ["Doodle", "Handlebar"],
+  });
+  assert.doesNotMatch(decomposerPrompt, /Doodle|Handlebar/i);
+  assert.match(decomposerPrompt, /REQ-1 \(MUST\)/);
+
+  // Malformed Pass 0 numericBound throws cleanly (triggering quota refund)
+  assert.throws(
+    () =>
+      parseRequirementDecomposition(
+        {
+          requirements: [
+            {
+              requirementKey: "REQ-1",
+              clauses: [{ clauseId: "REQ-1.C1", clause: "Fast", kind: "measured_benchmark", numericBound: { operator: "under", value: 50, unit: "ms" } }],
+            },
+            {
+              requirementKey: "REQ-2",
+              clauses: [{ clauseId: "REQ-2.C1", clause: "Pencil", kind: "capability", numericBound: null }],
+            },
+          ],
+        },
+        reqs,
+      ),
+    /Invalid requirement decomposition/,
+  );
+});
+
+test("Path B v3 enforces deterministic unit-normalized numeric bounds (blocking 120 ms against 50 ms ceiling)", () => {
+  // Direct numeric bound checks across units, ranges, and directional modifiers
+  assert.equal(quoteMatchesNumericBound("Search latency measured at 120 ms", { operator: "<=", value: 50, unit: "ms" }), false);
+  assert.equal(quoteMatchesNumericBound("Search latency measured at 12 ms", { operator: "<=", value: 50, unit: "ms" }), true);
+  assert.equal(quoteMatchesNumericBound("Search latency measured at 0.12 seconds", { operator: "<=", value: 50, unit: "ms" }), false);
+  assert.equal(quoteMatchesNumericBound("Search latency measured at 0.04 seconds", { operator: "<=", value: 50, unit: "ms" }), true);
+  assert.equal(quoteMatchesNumericBound("Search latency measured at 50 ms", { operator: "<", value: 50, unit: "ms" }), false);
+  assert.equal(quoteMatchesNumericBound("Sub-50ms search latency across local libraries", { operator: "<", value: 50, unit: "ms" }), true);
+  assert.equal(quoteMatchesNumericBound("Latency ranges from 20-120 ms", { operator: "<=", value: 50, unit: "ms" }), false);
+  assert.equal(quoteMatchesNumericBound("Latency ranges from 15-45 ms", { operator: "<=", value: 50, unit: "ms" }), true);
+  assert.equal(quoteMatchesNumericBound("Latency is at least 20 ms", { operator: "<=", value: 50, unit: "ms" }), false);
+  assert.equal(quoteMatchesNumericBound("Supports up to 120 Hz", { operator: ">=", value: 120, unit: "hz" }), false);
+  assert.equal(quoteMatchesNumericBound("Maintains 120 Hz refresh rate", { operator: ">=", value: 120, unit: "hz" }), true);
+  assert.equal(quoteMatchesNumericBound("Uses 150 MiB of RAM", { operator: "<=", value: 200, unit: "mb" }), true);
+  assert.equal(quoteMatchesNumericBound("Uses 200 MiB of RAM", { operator: "<=", value: 200, unit: "mb" }), false);
+  assert.equal(quoteMatchesNumericBound("Uses 40 MB of RAM", { operator: "<=", value: 50, unit: "ms" }), false);
+  assert.equal(quoteMatchesNumericBound("Runs at 120 ms", { operator: "<=", value: 50, unit: "furlongs" }), false);
+
+  // Requirement fallback extractor parses comparators without being fooled by "100k references"
+  const extracted = extractNumericBoundsFromRequirement("Sub-50ms instant search across 100k references");
+  assert.deepEqual(extracted, [{ operator: "<", value: 50, unit: "ms" }]);
+
+  // Full validateAudit test: even if Pass 0 forgets numericBound AND Pass 2 marks 120 ms as PROVEN/MET,
+  // TypeScript deterministically extracts the bound and downgrades to UNKNOWN!
+  const reqs = buildMatrixRequirementRefs([
+    { title: "Sub-50ms instant search across 100k references", priority: "MUST_HAVE" },
+  ]);
+  const decomposedWithoutBound = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            {
+              clauseId: "REQ-1.C1",
+              clause: "Instant search latency",
+              kind: "measured_benchmark",
+              excludedSubject: null,
+              numericBound: null,
+            },
+          ],
+        },
+      ],
+    },
+    reqs,
+  );
+  // Safety net attached the bound from req.title!
+  assert.deepEqual(decomposedWithoutBound[0].clauses[0].numericBound, { operator: "<", value: 50, unit: "ms" });
+
+  const url = "https://citeapp.example/benchmarks";
+  const drafts = [
+    {
+      id: "1",
+      name: "CiteApp",
+      kind: "EXISTING_PRODUCT" as const,
+      url,
+      urlKind: "official_vendor",
+      pricing: null,
+      summary: "Citation manager",
+      assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN" as const, source: "DOCUMENTED" as const, evidence: null, sourceUrl: null, uncertainty: null }],
+    },
+  ];
+  const runBenchmarkAudit = (snippet: string, quote: string) =>
+    validateAudit(
+      JSON.stringify({
+        schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+        candidates: [
+          {
+            name: "CiteApp",
+            url,
+            urlKind: "official_vendor",
+            summary: "Citation manager",
+            assessments: [
+              {
+                requirementKey: "REQ-1",
+                status: "MET",
+                evidence: "Published search benchmark.",
+                sourceUrl: url,
+                uncertainty: null,
+                clauses: [
+                  {
+                    clauseId: "REQ-1.C1",
+                    clause: "Instant search latency",
+                    kind: "measured_benchmark",
+                    verdict: "PROVEN",
+                    verbatimQuote: quote,
+                    sourceUrl: url,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      drafts,
+      reqs,
+      [{ title: "CiteApp Benchmarks", url, snippet }],
+      decomposedWithoutBound,
+    )[0].assessments[0].status;
+
+  assert.equal(runBenchmarkAudit("Search latency measured at 120 ms on 100k items.", "Search latency measured at 120 ms"), "UNKNOWN");
+  assert.equal(runBenchmarkAudit("Search latency measured at 0.12 seconds on 100k items.", "Search latency measured at 0.12 seconds"), "UNKNOWN");
+  assert.equal(runBenchmarkAudit("Search latency measured at 12 ms on 100k items.", "Search latency measured at 12 ms"), "MET");
+  assert.equal(runBenchmarkAudit("Search latency measured at 0.03 seconds on 100k items.", "Search latency measured at 0.03 seconds"), "MET");
+});
+
+test("Gemini 2.5 verifier caps thinkingBudget safely and ignores thought parts in JSON responses", async () => {
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash", null, true), 1024);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-pro", null, true), 1024);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-pro", 0, true), 128);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash", 512, true), 512);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash-lite", null, true), null);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash-lite", 256, true), 256);
+  assert.equal(resolveGeminiThinkingBudget("gemini-3.5-flash-lite", 1024, true), null);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.0-flash", 1024, true), null);
+  assert.equal(resolveGeminiThinkingBudget("gemini-2.5-flash", 1024, false), null);
+
+  const aiCfg = loadAiAssistConfig({
+    AI_SPEC_ASSIST_ENABLED: "true",
+    AI_SPEC_PROVIDER: "gemini",
+    GEMINI_API_KEY: "gem-test",
+    AI_SPEC_MODEL: "gemini-2.5-flash-lite",
+  });
+  const discCfg = loadAiDiscoveryConfig(
+    {
+      AI_DISCOVERY_ENABLED: "true",
+      AI_DISCOVERY_PROVIDER: "exa",
+      EXA_API_KEY: "exa-test",
+      AI_DISCOVERY_VERIFIER_MODEL: "gemini-2.5-flash",
+      AI_DISCOVERY_VERIFIER_THINKING_BUDGET: "512",
+    },
+    { aiConfig: aiCfg },
+  );
+  assert.equal(discCfg.verifierModel, "gemini-2.5-flash");
+  assert.equal(discCfg.verifierThinkingBudget, 512);
+
+  const reqs = buildMatrixRequirementRefs([{ title: "Offline export to PDF", priority: "MUST_HAVE" }]);
+  const url = "https://docapp.example/features";
+  const seenGeminiCalls: Array<{ model: string; thinkingBudget?: number }> = [];
+
+  const adapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
+    const u = String(endpoint);
+    if (u.includes("api.exa.ai")) {
+      return Response.json({
+        results: [{ title: "DocApp", url, highlights: ["DocApp supports offline export to PDF files."] }],
+      });
+    }
+    const modelMatch = u.match(/\/models\/([^:]+):generateContent/);
+    const body = JSON.parse(String(init?.body)) as {
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+    };
+    seenGeminiCalls.push({
+      model: modelMatch?.[1] ?? "",
+      thinkingBudget: body.generationConfig?.thinkingConfig?.thinkingBudget,
+    });
+    const idx = seenGeminiCalls.length;
+    if (idx === 1) {
+      return Response.json({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                requirements: [{ requirementKey: "REQ-1", clauses: [{ clauseId: "REQ-1.C1", clause: "Offline export to PDF", kind: "capability", excludedSubject: null, numericBound: null }] }],
+              }),
+            }],
+          },
+        }],
+      });
+    }
+    if (idx === 2) {
+      return Response.json({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+                candidates: [{ name: "DocApp", url, urlKind: "official_vendor", summary: "Offline PDF tool" }],
+              }),
+            }],
+          },
+        }],
+      });
+    }
+    // Pass 2 returns a Gemini 2.5 thinking part BEFORE the JSON answer part!
+    return Response.json({
+      candidates: [{
+        content: {
+          parts: [
+            { thought: true, text: "Let me check whether the verbatim quote proves offline PDF export..." },
+            {
+              text: JSON.stringify({
+                schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+                candidates: [{
+                  name: "DocApp",
+                  url,
+                  urlKind: "official_vendor",
+                  summary: "Offline PDF tool",
+                  assessments: [{
+                    requirementKey: "REQ-1",
+                    status: "MET",
+                    evidence: "Supports offline PDF export.",
+                    sourceUrl: url,
+                    uncertainty: null,
+                    clauses: [{
+                      clauseId: "REQ-1.C1",
+                      clause: "Offline export to PDF",
+                      kind: "capability",
+                      verdict: "PROVEN",
+                      verbatimQuote: "DocApp supports offline export to PDF files",
+                      sourceUrl: url,
+                    }],
+                  }],
+                }],
+              }),
+            },
+          ],
+        },
+      }],
+    });
+  });
+
+  const result = await adapter.discoverExternalSolutions(
+    {
+      title: "Offline PDF Exporter",
+      description: "Desktop tool",
+      deliverable: "App",
+      tags: ["pdf"],
+      requirements: reqs,
+    },
+    discCfg,
+    aiCfg,
+  );
+  assert.deepEqual(seenGeminiCalls, [
+    { model: "gemini-2.5-flash-lite", thinkingBudget: undefined },
+    { model: "gemini-2.5-flash-lite", thinkingBudget: undefined },
+    { model: "gemini-2.5-flash", thinkingBudget: 512 },
+  ]);
+  assert.equal(result.candidates[0].assessments[0].status, "MET");
 });

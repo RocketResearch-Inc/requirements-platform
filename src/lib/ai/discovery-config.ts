@@ -31,6 +31,7 @@ export interface AiDiscoveryConfig {
   apiKey: string | null;
   model: string;
   verifierModel: string | null;
+  verifierThinkingBudget: number | null;
   requirePro: boolean;
   allowPrivateProjects: boolean;
   monthlyLimit: number;
@@ -73,6 +74,14 @@ function parseMonthlyQuota(raw: string | undefined, defaultLimit: number): numbe
 function attemptCap(raw: string | undefined, fallback: number): number {
   if (raw === undefined) return fallback;
   return /^(?:[1-9]|[1-5]\d|60)$/.test(raw.trim()) ? Number(raw) : 0;
+}
+
+function parseVerifierThinkingBudget(raw: string | undefined): number | null {
+  if (!raw?.trim()) return null;
+  if (!/^\d+$/.test(raw.trim())) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 8192) return null;
+  return parsed;
 }
 
 function parseProvider(raw: string | undefined): AiDiscoveryProvider | null {
@@ -157,6 +166,9 @@ export function loadAiDiscoveryConfig(
     needsSpecSynthesizer &&
     (provider === "exa" || parseOptInBoolean(explicitVerify));
   const verifierModel = verifyClaims ? firstNonEmpty(env.AI_DISCOVERY_VERIFIER_MODEL) : null;
+  const verifierThinkingBudget = verifyClaims
+    ? parseVerifierThinkingBudget(env.AI_DISCOVERY_VERIFIER_THINKING_BUDGET)
+    : null;
 
   return {
     enabled: requested && credentialsReady && dailyAttempts > 0,
@@ -164,6 +176,7 @@ export function loadAiDiscoveryConfig(
     apiKey,
     model,
     verifierModel,
+    verifierThinkingBudget,
     requirePro: hosted || aiConfig.requirePro,
     allowPrivateProjects,
     monthlyLimit,
