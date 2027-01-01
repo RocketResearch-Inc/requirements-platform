@@ -1432,7 +1432,7 @@ export interface MatrixExportInput {
 
 function escapeCsvCell(raw: string | null | undefined): string {
   const text = String(raw ?? "").replace(/\r\n/g, "\n");
-  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  const safe = /^(?:[\t\r\n]|[\s\u0000-\u001f\u200b]*[=+\-@＝＋－＠])/.test(text) ? `'${text}` : text;
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 

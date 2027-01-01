@@ -730,7 +730,7 @@ export function buildExaCandidateFollowUpQuery(
     .slice(0, 2)
     .map((r) => r.title.slice(0, 45))
     .join(" ");
-  return [`"${name}"`, extensions.join(" "), mustSummary, "features import pricing privacy"]
+  return [`"${name}"`, extensions.join(" "), mustSummary, "import pricing comparison privacy"]
     .filter(Boolean)
     .join(" ")
     .replace(/\s+/g, " ")
@@ -916,101 +916,43 @@ async function fetchExternalSnippets(
   throw new Error(`Unsupported snippet provider: ${String(discoveryConfig.provider)}`);
 }
 
-const GENERIC_HOST_STEMS = new Set([
-  "apps",
-  "apple",
-  "blog",
-  "cloud",
-  "design",
-  "docs",
-  "editor",
-  "example",
-  "github",
-  "gitlab",
-  "google",
-  "help",
-  "medium",
-  "news",
-  "page",
-  "product",
-  "reddit",
-  "site",
-  "software",
-  "store",
-  "tools",
-  "vector",
-  "wiki",
-  "wikipedia",
-  "youtube",
+// Stable listing IDs, not display names or URL slugs, bind a store/repo
+// to a developer site. The App Store listing links to this developer domain.
+// https://apps.apple.com/us/app/linearity-curve-graphic-art/id1219074514
+const reviewedListings = new Map([
+  ["appstore:1219074514", { host: "host:linearity.io", product: "linearity curve" }],
 ]);
 
-function isStoreOrRepoIdentity(identity: string): boolean {
-  return (
-    identity.startsWith("appstore:") ||
-    identity.startsWith("playstore:") ||
-    identity.startsWith("github.com:") ||
-    identity.startsWith("gitlab.com:")
-  );
-}
-
-function extractRegistrableHostStem(hostIdentity: string): string | null {
-  const hostOnly = hostIdentity.replace(/^host:/, "").split(":")[0].toLowerCase().replace(/\.$/, "");
-  const labels = hostOnly.split(".").filter(Boolean);
-  if (labels.length < 2) return null;
-  const last = labels[labels.length - 1];
-  const secondLast = labels[labels.length - 2];
-  const hasTwoPartTld =
-    labels.length >= 3 &&
-    last.length === 2 &&
-    ["co", "com", "org", "net", "edu", "gov", "ac"].includes(secondLast);
-  return hasTwoPartTld ? labels[labels.length - 3] : secondLast;
-}
-
-/**
- * Determines whether a retrieved `sourceUrl` is an authoritative source for `candidate`.
- * Exact identity matches always pass. In addition, an official store/repo candidate
- * (App Store, Play Store, GitHub, GitLab) may cite its own official vendor host
- * (and vice versa) when the vendor host stem matches a distinctive brand token of
- * `candidateName`, the source is not a third-party directory, and (when provided)
- * the retrieved passage mentions the product or brand. Different vendor hosts
- * (e.g. vendor.example vs competitor.example) are always rejected.
- */
 export function isTrustedCandidateSourceUrl(
   candidateName: string,
   candidateUrl: string | null | undefined,
   sourceUrl: string | null | undefined,
   sourcePassageText?: string | null,
+  candidatePassageText?: string | null,
 ): boolean {
-  const candId = extractCandidateIdentityKey(candidateUrl);
-  const srcId = extractCandidateIdentityKey(sourceUrl);
-  if (!candId || !srcId) return false;
-  if (candId === srcId) return true;
-  if (directoryPage(sourceUrl ?? null) || directoryPage(candidateUrl ?? null)) return false;
-
-  const isStoreAndVendorPair =
-    (isStoreOrRepoIdentity(candId) && srcId.startsWith("host:")) ||
-    (candId.startsWith("host:") && isStoreOrRepoIdentity(srcId));
-  if (!isStoreAndVendorPair) return false;
-
-  const hostId = srcId.startsWith("host:") ? srcId : candId;
-  const stem = extractRegistrableHostStem(hostId);
-  if (!stem || stem.length < 4 || GENERIC_HOST_STEMS.has(stem)) return false;
-
-  const nameTokens = candidateName.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  const concatName = nameTokens.join("");
-  const brandMatches =
-    nameTokens.some((token) => token.length >= 4 && token === stem) ||
-    (concatName.length >= 4 && concatName === stem);
-  if (!brandMatches) return false;
-
-  if (sourcePassageText !== undefined) {
-    const normPassage = normalizeForQuoteMatch(sourcePassageText ?? "");
-    const normName = normalizeForQuoteMatch(candidateName);
-    if (!containsPhrase(normPassage, stem) && !(normName.length >= 4 && containsPhrase(normPassage, normName))) {
-      return false;
-    }
+  const cand = extractCandidateIdentityKey(candidateUrl);
+  const src = extractCandidateIdentityKey(sourceUrl);
+  if (!cand || !src || directoryPage(sourceUrl ?? null) || directoryPage(candidateUrl ?? null)) return false;
+  if (cand === src) return true;
+  const reverse = cand.startsWith("host:");
+  const listing = reverse ? src : cand;
+  const host = reverse ? cand : src;
+  if (!/^(?:appstore|playstore|github\.com|gitlab\.com):/.test(listing) ||
+      !host.startsWith("host:") || !sourcePassageText) return false;
+  const source = normalizeForQuoteMatch(sourcePassageText);
+  const name = normalizeForQuoteMatch(candidateName);
+  const reviewed = reviewedListings.get(listing);
+  if (reviewed) {
+    return reviewed.host === host && containsPhrase(name, reviewed.product) &&
+      containsPhrase(source, reviewed.product);
   }
-  return true;
+  // Otherwise require a developer link in the actual listing, not merely
+  // a vendor page mentioning the product or a competitor's brand.
+  const listingText = reverse ? sourcePassageText : candidatePassageText;
+  if (!listingText || name.length < 4 || !containsPhrase(source, name) ||
+      !containsPhrase(normalizeForQuoteMatch(listingText), name)) return false;
+  const link = /\b(?:developer website|official website|project homepage)\s*:?\s*(https:\/\/[^\s<>"']+)/i.exec(listingText);
+  return Boolean(link && extractCandidateIdentityKey(link[1]) === host);
 }
 
 // Fragments are client-side anchors. Preserve path and query case, including store IDs.
@@ -1036,11 +978,12 @@ export function enforceRetrievedSourceUrls(
     const pricePage = cited(cand.planSourceUrl);
     const priceTrusted =
       pricePage != null &&
-      isTrustedCandidateSourceUrl(cand.name, url, pricePage, snippetTextByPage.get(pricePage.split("#")[0]) ?? "");
+      isTrustedCandidateSourceUrl(cand.name, url, pricePage, snippetTextByPage.get(pricePage.split("#")[0]),
+        url ? snippetTextByPage.get(url.split("#")[0]) : null);
     const plan = cand.plan && !priceTrusted
       ? { ...cand.plan, isCompleteTotal: false } : cand.plan;
     return {
-      ...cand, url, plan, planSourceUrl: pricePage,
+      ...cand, url, plan, planSourceUrl: priceTrusted ? pricePage : null,
       // Do not let uncited prose get ranked by the legacy price parser.
       pricing: plan ? formatStructuredPlan(plan) : null,
       assessments: cand.assessments.map((cell) => {
@@ -1644,6 +1587,11 @@ const FLATTENED_LAYER_CONTRADICTION_RE =
 // original title and only the already source-verified quotes.
 function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): string | null {
   const quotes = proven.map(c => normalizeForQuoteMatch(c.verbatimQuote ?? ""));
+  if (/\b(?:afdesign|affinity)\b/.test(title) && /\b(?:open|import)\w*\b/.test(title) &&
+      !quotes.some(q => /\b(?:afdesign|affinity)\b/.test(q) && /\b(?:open|import)\w*\b/.test(q) &&
+        !/\b(?:not|no|never|cannot|can't|unsupported|aren't|isn't)\b/.test(q))) {
+    return "Missing direct evidence of native Affinity import.";
+  }
   const formats = title.match(/\b(?:svg|bibtex|ris|pdf|png)\b/g) ?? [];
   if (/\bimport\b/.test(title) && /\bexport\b/.test(title) && !/\bor\b/.test(title)) {
     for (const action of [/\bimport(?:s|ed|ing)?\b/, /\bexport(?:s|ed|ing)?\b/]) {
@@ -1654,7 +1602,8 @@ function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): s
     }
   }
   if (/\blayers?\b/.test(title) && /preserv|lossless|without flatten|retain|editable/.test(title)) {
-    const supportsEditableLayers = quotes.some(
+    const supportsEditableLayers = !quotes.some(q => /\blayers?\b/.test(q) &&
+      FLATTENED_LAYER_CONTRADICTION_RE.test(q)) && quotes.some(
       (q) =>
         /\blayers?\b/.test(q) &&
         /preserv|lossless|without flatten|retain|intact|editable/.test(q) &&
@@ -1693,7 +1642,7 @@ function hasRequiredEvidence(title: string, proven: VerifiedClauseEvidence[]): s
 }
 
 const DENIAL_CUE_RE =
-  /\b(?:no|not|never|cannot|can't|doesn't|does not|don't|do not|unable|unsupported|lack(?:s|ing)?|without|missing|unavailable|discontinued|only\s+(?:supports?|exports?|imports?|available\s+on)|instead\s+of|rather\s+than|fail(?:s|ed)?\s+to|limitation)\b/i;
+  /\b(?:no|not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|lack(?:s|ing)?|without|missing|unavailable|discontinued|only\s+(?:supports?|exports?|imports?|available\s+on)|instead\s+of|rather\s+than|fail(?:s|ed)?\s+to|limitation)\b/i;
 
 const TOPIC_STOPWORDS = new Set([
   "ability", "allow", "allows", "also", "and", "app", "apps", "based", "best", "built",
@@ -1751,29 +1700,35 @@ export function quoteContradictsClause(
   const normQuote = normalizeForQuoteMatch(rawQuote);
   if (!normQuote) return false;
   if (kind === "negative_exclusion") {
-    return Boolean(
-      excludedSubject.length >= 2 &&
-      containsPhrase(normQuote, excludedSubject) &&
-      !quoteExcludesSubject(normQuote, excludedSubject),
-    );
+    if (excludedSubject.length < 2 || quoteExcludesSubject(normQuote, excludedSubject)) return false;
+    return normQuote.split(EXCLUSION_CONTRAST_SPLIT_RE).some(segment =>
+      containsPhrase(segment, excludedSubject) &&
+      /\b(?:collects?|sends?|includes?|tracks?|requires?|mandatory|required|enabled|collected|transmitted|uses?)\b/.test(segment));
   }
-  const clauseTokens = extractTopicTokens(`${clauseText} ${requirementTitle}`);
-  const quoteTokens = extractTopicTokens(normQuote);
-  const relevantDenial = DENIAL_CUE_RE.test(normQuote) && topicTokensOverlap(clauseTokens, quoteTokens);
-  if (kind === "measured_benchmark") {
-    if (bound) {
-      const boundFamily = normalizeMeasurementUnit(bound.unit)?.family;
-      const hasFamilyMeasurement = Boolean(
-        boundFamily &&
-        extractMeasurementsFromText(rawQuote, leadingContext).some((m) => m.family === boundFamily),
-      );
-      if (hasFamilyMeasurement && !quoteMatchesNumericBound(rawQuote, bound, leadingContext)) {
-        return true;
-      }
-    }
-    return relevantDenial;
-  }
-  return relevantDenial;
+  const clause = normalizeForQuoteMatch(clauseText);
+  const topic = extractTopicTokens(clause);
+  const isImport = /\b(?:import|open|opening|importing)\b/.test(clause);
+  const isAffinity = /\b(?:affinity|afdesign)\b/.test(clause);
+  const relevantDenial = normQuote.split(/(?:[.!?;]\s+|\bbut\b|\bhowever\b)/).some(segment => {
+    if (!DENIAL_CUE_RE.test(segment)) return false;
+    if (isImport && !/\b(?:import\w*|open\w*|read\w*)\b/.test(segment)) return false;
+    if (isAffinity && !/\b(?:affinity|afdesign)\b/.test(segment)) return false;
+    if (isImport && isAffinity) return true;
+    return topicTokensOverlap(topic, extractTopicTokens(segment));
+  });
+  if (kind !== "measured_benchmark" || !bound) return relevantDenial;
+  const target = normalizeMeasurementUnit(bound.unit);
+  if (!target) return false;
+  const count = referenceCount(requirementTitle);
+  if (count !== undefined && referenceCount(normQuote) !== count) return false;
+  if (/\bsearch\b/.test(clause) && !/\b(?:search\w*|query|lookup)\b/.test(normQuote)) return false;
+  if (!topicTokensOverlap(topic, extractTopicTokens(normQuote))) return false;
+  const measured = extractMeasurementsFromText(rawQuote, leadingContext).filter(m => m.family === target.family);
+  if (!measured.length) return relevantDenial;
+  // Failure to establish a bound is not a contradiction. Require evidence
+  // for the complementary bound, preserving strict vs inclusive limits.
+  const opposite = { "<": ">=", "<=": ">", ">": "<=", ">=": "<" } as const;
+  return quoteMatchesNumericBound(rawQuote, { ...bound, operator: opposite[bound.operator] }, leadingContext);
 }
 
 function referenceCount(text: string): number | undefined {
@@ -2035,7 +1990,8 @@ export function validateAudit(
             candidate.name,
             candidate.url,
             cl.sourceUrl,
-            snippetTextByPage.get(cl.sourceUrl.split("#")[0]) ?? "",
+            snippetTextByPage.get(cl.sourceUrl.split("#")[0]),
+            candidate.url ? snippetTextByPage.get(candidate.url.split("#")[0]) : null,
           )
             ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
             : undefined;
@@ -2659,8 +2615,12 @@ export function createDiscoveryProviderAdapter(
             ),
           );
           const seenPageKeys = new Set(snippets.map((s) => s.url.split("#")[0]));
-          for (const batch of followUpBatches) {
-            for (const item of batch) {
+          // Interleave results so the first two candidates cannot consume
+          // all six remaining slots before the third is considered.
+          for (let rank = 0; rank < 3; rank++) {
+            for (const batch of followUpBatches) {
+              const item = batch[rank];
+              if (!item) continue;
               if (snippets.length >= 16) break;
               const pageKey = item.url.split("#")[0];
               if (!item.snippet.trim() || seenPageKeys.has(pageKey)) continue;

@@ -303,7 +303,7 @@ export function ExistingSolutionsMatrix({
         if (mounted.current) setSummaryCopied(false);
       }, 2200);
     } catch {
-      // Fallback: ignore if clipboard API is unavailable
+      setInternalError("Could not copy the summary. Allow clipboard access or download the matrix.");
     }
   }
 
@@ -327,7 +327,7 @@ export function ExistingSolutionsMatrix({
     });
     triggerTextDownload(
       `${getExportFileStem()}.json`,
-      JSON.stringify(payload, null, 2),
+      JSON.stringify(payload),
       "application/json;charset=utf-8",
     );
   }

@@ -2033,6 +2033,12 @@ test("Round 6 fixes: editable-layer wording, flattened traps, store<->vendor ide
   // Leading '=' in evidence is neutralized with a leading apostrophe against spreadsheet formula injection
   assert.match(csvExport, /'=CMD\(\) Official comparison page denies \.afdesign import\./);
 
+  for (const name of ["  =SUM(1)", "\n+1", "\t@cell", "＝1"]) {
+    const csv = formatMatrixExportCsv({ requirements: afReq, ranked: rankedExport.map(entry =>
+      ({ ...entry, candidate: { ...entry.candidate, name } })) });
+    assert.ok(csv.includes("'" + name));
+  }
+
   const matrixSource = readFileSync(
     path.join(process.cwd(), "src/components/ExistingSolutionsMatrix.tsx"),
     "utf8",
@@ -2042,4 +2048,55 @@ test("Round 6 fixes: editable-layer wording, flattened traps, store<->vendor ide
   assert.match(matrixSource, /Download CSV/);
   assert.match(matrixSource, /to investigate/);
   assert.match(matrixSource, /Source \/ Provenance/);
+});
+
+test("four mandatory Affinity clauses distinguish editable import, missing evidence and denial", () => {
+  const requirements = buildMatrixRequirementRefs([{
+    title: "Import .afdesign files with editable vector paths, layers and text", priority: "MUST_HAVE",
+  }]);
+  const specs = ["Import .afdesign files", "Editable vector paths", "Editable layers", "Editable text"]
+    .map((clause, i) => ({ clause, clauseId: "REQ-1.C" + (i + 1), kind: "capability" as const }));
+  const graphic = "https://www.graphic.com/ipad";
+  const store = "https://apps.apple.com/us/app/linearity-curve-graphic-art/id1219074514";
+  const vendor = "https://www.linearity.io/comparison/affinity-designer/";
+  const editable = "Open .af and .afdesign documents with editable vector paths, layers, and text.";
+  const denial = "Affinity files aren't currently supported for direct import";
+  function evaluate(quote: string, count = 4, status = "MET", url = graphic, sourceUrl = url) {
+    const name = url === graphic ? "Graphic" : "Linearity Curve";
+    const draft = { id: "one", name, url, urlKind: url === store ? "official_store" : "official_vendor",
+      summary: "Vector editor", kind: "EXISTING_PRODUCT" as const, pricing: null,
+      assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN" as const, source: "DOCUMENTED" as const,
+        evidence: null, sourceUrl: null, uncertainty: null }] };
+    const clauses = specs.map((spec,i) => ({ ...spec, sourceUrl, verbatimQuote: i < count ? quote : null,
+      verdict: i >= count ? "UNPROVEN" : status === "UNMET" ? "DENIED" : "PROVEN" }));
+    const candidate = { ...draft, assessments: [{ requirementKey: "REQ-1", status, sourceUrl,
+      evidence: "Vendor documentation", uncertainty: null, clauses }] };
+    return validateAudit(JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] }),
+      [draft], requirements, [{ title: name, url: sourceUrl, snippet: quote }],
+      [{ requirementKey: "REQ-1", clauses: specs }])[0].assessments[0].status;
+  }
+  assert.equal(evaluate(editable), "MET");
+  assert.equal(evaluate(editable.replace("with", "retaining")), "MET");
+  assert.equal(evaluate(editable, 3), "UNKNOWN");
+  assert.equal(evaluate(editable, 1), "UNKNOWN");
+  assert.equal(evaluate(editable, 2, "PARTIAL"), "PARTIAL");
+  assert.equal(evaluate("Opens .afdesign files. Layers are retained as a single flattened image."), "UNKNOWN");
+  assert.equal(evaluate(denial, 1, "UNMET", vendor), "UNMET");
+  assert.equal(evaluate(denial, 1, "UNMET", store, vendor), "UNMET");
+  assert.equal(evaluate(denial, 1, "UNMET", store), "UNMET");
+  assert.equal(evaluate("Vector brushes do not support bitmap textures.", 1, "UNMET", store, vendor), "UNKNOWN");
+  assert.equal(evaluate("Cannot export .afdesign files.", 1, "UNMET", store, vendor), "UNKNOWN");
+  assert.equal(evaluate(denial, 1, "UNMET", store.replace("1219074514", "1522113334"), vendor), "UNKNOWN");
+  assert.equal(evaluate("Editable layers are available.", 4), "UNKNOWN");
+});
+
+test("a denial needs a contradiction of the requested measurement or exclusion", () => {
+  const denied = (text: string) => quoteContradictsClause(text, "Search latency", "Search 100,000 references under 50 ms",
+    "measured_benchmark", "", { operator: "<", value: 50, unit: "ms" });
+  assert.equal(denied("Search latency is at least 20 ms on 100k references"), false);
+  assert.equal(denied("Startup takes 120 ms on 100k references"), false);
+  assert.equal(denied("Search takes 120 ms on 100 references"), false);
+  assert.equal(denied("Search takes 120 ms on 100k references"), true);
+  assert.equal(quoteContradictsClause("Read our telemetry policy", "No telemetry", "No telemetry",
+    "negative_exclusion", "telemetry", null), false);
 });
