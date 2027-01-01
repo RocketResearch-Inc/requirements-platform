@@ -9,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
   FileJson,
   HelpCircle,
@@ -23,11 +24,14 @@ import {
   areCandidateIdentitiesCompatible,
   buildAlternativesResearchPrompt,
   buildInternalCatalogQuery,
+  buildMatrixExportJson,
   buildMatrixRequirementRefs,
   computeVerificationContextKey,
   canConfirmObservation,
   extractBudgetFromDescription,
   extractCandidateIdentityKey,
+  formatMatrixExportCsv,
+  formatMatrixSummaryText,
   getCandidateCell,
   isCellHumanVerified,
   isCellSubstantiated,
@@ -219,8 +223,9 @@ export function ExistingSolutionsMatrix({
   const [newSummary, setNewSummary] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
 
-  // BYO-AI research prompt & JSON import state
+  // BYO-AI research prompt, portable export & JSON import state
   const [promptCopied, setPromptCopied] = useState(false);
+  const [summaryCopied, setSummaryCopied] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -275,6 +280,62 @@ export function ExistingSolutionsMatrix({
   useEffect(() => {
     setSelectedCell(null);
   }, [requirements]);
+
+  function getExportFileStem(): string {
+    const slug = draft.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    return `${slug || "getreqs"}-alternatives-matrix`;
+  }
+
+  async function handleCopyMatrixSummary() {
+    const text = formatMatrixSummaryText({
+      title: draft.title,
+      requirements,
+      ranked,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setSummaryCopied(true);
+      setTimeout(() => {
+        if (mounted.current) setSummaryCopied(false);
+      }, 2200);
+    } catch {
+      // Fallback: ignore if clipboard API is unavailable
+    }
+  }
+
+  function triggerTextDownload(filename: string, content: string, mimeType: string) {
+    const blob = new Blob([content], { type: mimeType });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+
+  function handleDownloadMatrixJson() {
+    const payload = buildMatrixExportJson({
+      title: draft.title,
+      requirements,
+      ranked,
+    });
+    triggerTextDownload(
+      `${getExportFileStem()}.json`,
+      JSON.stringify(payload, null, 2),
+      "application/json;charset=utf-8",
+    );
+  }
+
+  function handleDownloadMatrixCsv() {
+    const csv = formatMatrixExportCsv({ requirements, ranked });
+    triggerTextDownload(`${getExportFileStem()}.csv`, csv, "text/csv;charset=utf-8");
+  }
 
   async function handleRunAiWebDiscovery() {
     scanBusyRef.current = true;
@@ -1137,6 +1198,22 @@ export function ExistingSolutionsMatrix({
                         </>
                       )}
                     </>
+                  ) : topScore.verifiedMustMet + topScore.documentedMustMet === 0 ? (
+                    <>
+                      <strong>
+                        {ranked.length} lead{ranked.length === 1 ? "" : "s"} to investigate ({topScore.candidate.name}):
+                      </strong>{" "}
+                      0/{topScore.mustTotal} Must-Haves substantiated yet
+                      {topScore.mustPartial > 0 ? ` (${topScore.mustPartial} partial` : " ("}
+                      {topScore.mustPartial > 0 && topScore.unknownMustKeys.length > 0 ? " · " : ""}
+                      {topScore.unknownMustKeys.length > 0
+                        ? `${topScore.unknownMustKeys.length} unknown: ${topScore.unknownMustKeys.join(", ")}`
+                        : ""}
+                      {topScore.unverifiedMustMet > 0
+                        ? ` · ${topScore.unverifiedMustMet} unverified claim${topScore.unverifiedMustMet === 1 ? "" : "s"}`
+                        : ""}
+                      ). Click cells below to inspect evidence or confirm hands-on.
+                    </>
                   ) : (
                     <>
                       <strong>Partial match ({topScore.candidate.name}):</strong>{" "}
@@ -1174,6 +1251,47 @@ export function ExistingSolutionsMatrix({
                 )}
             </div>
           )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-400">
+              Export this comparison matrix for your notes, issues, or spreadsheets:
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyMatrixSummary()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-semibold text-slate-200 hover:border-sky-400/50"
+              >
+                {summaryCopied ? (
+                  <>
+                    <Check size={11} className="text-emerald-400" aria-hidden="true" />
+                    Copied Summary
+                  </>
+                ) : (
+                  <>
+                    <Copy size={11} aria-hidden="true" />
+                    Copy Summary
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadMatrixJson}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-semibold text-slate-200 hover:border-sky-400/50"
+              >
+                <Download size={11} aria-hidden="true" />
+                Download JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadMatrixCsv}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-semibold text-slate-200 hover:border-sky-400/50"
+              >
+                <Download size={11} aria-hidden="true" />
+                Download CSV
+              </button>
+            </div>
+          </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-800">
             <table className="w-full min-w-[540px] border-collapse text-left text-xs">
@@ -1569,7 +1687,7 @@ export function ExistingSolutionsMatrix({
 
                 <div className="space-y-1">
                   <label htmlFor="cell-source" className="block font-semibold text-slate-300">
-                    Verification Level
+                    Source / Provenance
                   </label>
                   <select
                     id="cell-source"

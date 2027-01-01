@@ -386,9 +386,12 @@ export function parseStructuredCandidatePlan(raw: unknown): StructuredCandidateP
 }
 
 export function formatStructuredPlan(plan: StructuredCandidatePlan): string {
-  const tierPrefix = plan.tierName ? `${plan.tierName}: ` : "";
+  const trimmedTier = plan.tierName?.trim() ?? "";
+  const isFree = plan.cadence === "free" || plan.amount === 0;
+  const redundantFreeTier = isFree && /^free(?:\s+(?:tier|plan|edition|version))?$/i.test(trimmedTier);
+  const tierPrefix = trimmedTier && !redundantFreeTier ? `${trimmedTier}: ` : "";
   const suffix = plan.isCompleteTotal ? "" : " (starting / incomplete total)";
-  if (plan.cadence === "free" || plan.amount === 0) {
+  if (isFree) {
     return `${tierPrefix}Free${suffix}`;
   }
   const symbol = plan.currency === "EUR" ? "€" : plan.currency === "GBP" ? "£" : "$";
@@ -1418,4 +1421,161 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
     };
   }
   return result;
+}
+
+export interface MatrixExportInput {
+  title: string;
+  requirements: readonly MatrixRequirementRef[];
+  ranked: readonly CandidateCoverageScore[];
+  exportedAt?: string;
+}
+
+function escapeCsvCell(raw: string | null | undefined): string {
+  const text = String(raw ?? "").replace(/\r\n/g, "\n");
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/**
+ * Formats the current Existing Solutions Coverage Matrix as a clean,
+ * shareable plain-text / Markdown summary for pasting into issues or notes.
+ */
+export function formatMatrixSummaryText(input: MatrixExportInput): string {
+  const title = input.title.trim() || "Untitled Specification";
+  const lines: string[] = [`# Existing Solutions Coverage Matrix: ${title}`, ""];
+
+  if (input.ranked.length === 0) {
+    lines.push("No candidates evaluated yet.");
+    return lines.join("\n");
+  }
+
+  for (const [index, entry] of input.ranked.entries()) {
+    const { candidate } = entry;
+    const substantiated = entry.verifiedMustMet + entry.documentedMustMet;
+    const headerParts = [`${index + 1}. ${candidate.name}`];
+    if (candidate.url) headerParts.push(`(${candidate.url})`);
+    if (candidate.rejected) headerParts.push("[REJECTED]");
+    lines.push(headerParts.join(" "));
+
+    const metaParts: string[] = [
+      `Must-Haves: ${substantiated}/${entry.mustTotal} substantiated (${entry.verifiedMustMet} verified, ${entry.mustPartial} partial, ${entry.mustUnmet} unmet, ${entry.mustUnknown} unknown)`,
+    ];
+    if (candidate.pricing) metaParts.push(`Pricing: ${candidate.pricing}`);
+    if (candidate.rejected && candidate.rejectionReason) {
+      metaParts.push(`Rejection reason: ${candidate.rejectionReason}`);
+    }
+    lines.push(`   ${metaParts.join(" | ")}`);
+
+    for (const req of input.requirements) {
+      const cell = getCandidateCell(candidate, req.key);
+      const tag = req.priority === "MUST_HAVE" ? "MUST" : "NICE";
+      const detail = cell.handsOnNotes?.trim() || cell.evidence?.trim() || cell.uncertainty?.trim() || "";
+      const urlSuffix = cell.sourceUrl ? ` [${cell.sourceUrl}]` : "";
+      lines.push(
+        `   - ${req.key} (${tag}) ${req.title}: ${cell.status} (${cell.source})${detail ? ` — ${detail}` : ""}${urlSuffix}`,
+      );
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n").trimEnd();
+}
+
+/**
+ * Produces a portable JSON export preserving the `getreqs.alternatives.v1`
+ * import contract alongside requirement references and computed scores.
+ */
+export function buildMatrixExportJson(input: MatrixExportInput) {
+  return {
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    specTitle: input.title.trim() || "Untitled Specification",
+    exportedAt: input.exportedAt ?? new Date().toISOString(),
+    requirements: input.requirements.map((r) => ({
+      key: r.key,
+      priority: r.priority,
+      title: r.title,
+    })),
+    candidates: input.ranked.map((entry) => ({
+      name: entry.candidate.name,
+      kind: entry.candidate.kind,
+      url: entry.candidate.url,
+      pricing: entry.candidate.pricing,
+      plan: entry.candidate.plan ?? null,
+      planSourceUrl: entry.candidate.planSourceUrl ?? null,
+      summary: entry.candidate.summary,
+      rejected: Boolean(entry.candidate.rejected),
+      rejectionReason: entry.candidate.rejectionReason ?? null,
+      score: {
+        outcome: entry.outcome,
+        mustTotal: entry.mustTotal,
+        verifiedMustMet: entry.verifiedMustMet,
+        documentedMustMet: entry.documentedMustMet,
+        mustPartial: entry.mustPartial,
+        mustUnmet: entry.mustUnmet,
+        mustUnknown: entry.mustUnknown,
+        budgetStatus: entry.budgetEvaluation.status,
+      },
+      assessments: input.requirements.map((req) => {
+        const cell = getCandidateCell(entry.candidate, req.key);
+        return {
+          requirementKey: req.key,
+          status: cell.status,
+          source: cell.source,
+          evidence: cell.evidence,
+          handsOnNotes: cell.handsOnNotes ?? null,
+          sourceUrl: cell.sourceUrl,
+          uncertainty: cell.uncertainty,
+        };
+      }),
+    })),
+  };
+}
+
+/**
+ * Formats the Existing Solutions Coverage Matrix as an RFC-4180 CSV with
+ * spreadsheet formula-injection protection.
+ */
+export function formatMatrixExportCsv(input: Omit<MatrixExportInput, "title" | "exportedAt">): string {
+  const headers = [
+    "Candidate",
+    "Candidate URL",
+    "Pricing",
+    "Rejected",
+    "Requirement Key",
+    "Priority",
+    "Requirement",
+    "Status",
+    "Provenance",
+    "Evidence",
+    "Hands-On Notes",
+    "Source URL",
+    "Uncertainty",
+  ];
+  const rows: string[] = [headers.map(escapeCsvCell).join(",")];
+  for (const entry of input.ranked) {
+    const { candidate } = entry;
+    for (const req of input.requirements) {
+      const cell = getCandidateCell(candidate, req.key);
+      rows.push(
+        [
+          candidate.name,
+          candidate.url ?? "",
+          candidate.pricing ?? "",
+          candidate.rejected ? "Yes" : "No",
+          req.key,
+          req.priority,
+          req.title,
+          cell.status,
+          cell.source,
+          cell.evidence ?? "",
+          cell.handsOnNotes ?? "",
+          cell.sourceUrl ?? "",
+          cell.uncertainty ?? "",
+        ]
+          .map(escapeCsvCell)
+          .join(","),
+      );
+    }
+  }
+  return rows.join("\r\n");
 }
