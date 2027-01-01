@@ -725,6 +725,8 @@ export function ExistingSolutionsMatrix({
       : null;
 
   const topScore = ranked[0] ?? null;
+  const leadCount = ranked.filter(({ candidate, outcome }) =>
+    !candidate.rejected && outcome !== "DEALBREAKER_FAILED").length;
 
   return (
     <section
@@ -1131,6 +1133,12 @@ export function ExistingSolutionsMatrix({
                   <AlertTriangle size={15} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
                 )}
                 <div>
+                  {leadCount > 0 && topScore.mustTotal > 0 &&
+                    topScore.verifiedMustMet + topScore.documentedMustMet === 0 && (
+                      <strong className="block">
+                        {leadCount} lead{leadCount === 1 ? "" : "s"} to investigate
+                      </strong>
+                    )}
                   {topScore.candidate.rejected ? (
                     <>
                       <strong>All listed candidates rejected:</strong> You ruled out the existing candidates
@@ -1200,10 +1208,7 @@ export function ExistingSolutionsMatrix({
                     </>
                   ) : topScore.verifiedMustMet + topScore.documentedMustMet === 0 ? (
                     <>
-                      <strong>
-                        {ranked.length} lead{ranked.length === 1 ? "" : "s"} to investigate ({topScore.candidate.name}):
-                      </strong>{" "}
-                      0/{topScore.mustTotal} Must-Haves substantiated yet
+                      {topScore.candidate.name} has evidence for 0/{topScore.mustTotal} Must-Haves
                       {topScore.mustPartial > 0 ? ` (${topScore.mustPartial} partial` : " ("}
                       {topScore.mustPartial > 0 && topScore.unknownMustKeys.length > 0 ? " · " : ""}
                       {topScore.unknownMustKeys.length > 0

@@ -2047,6 +2047,8 @@ test("Round 6 fixes: editable-layer wording, flattened traps, store<->vendor ide
   assert.match(matrixSource, /Download JSON/);
   assert.match(matrixSource, /Download CSV/);
   assert.match(matrixSource, /to investigate/);
+  assert.ok(matrixSource.indexOf("to investigate") < matrixSource.indexOf("<strong>Unassessed"),
+    "Zero substantiated leads must also be visible for all-unknown matrices");
   assert.match(matrixSource, /Source \/ Provenance/);
 });
 
