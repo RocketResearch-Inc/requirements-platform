@@ -10,14 +10,12 @@ import { canAccessAiPilot } from "@/lib/ai/pilot";
 import { canBuyDiscoveryCredits, loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
 import { isProMemberActive } from "@/lib/entitlements";
 import { getCurrentEntitlementUser } from "@/lib/auth";
-import { checkPostgresWriteRateLimit } from "@/lib/shared-write-rate-limit";
 import { db } from "@/lib/db";
 import { publicFeedWhere } from "@/lib/feed-selection";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { readBoundedJsonBody } from "@/lib/request-body";
 import {
-  consumeSharedDailyCap,
   enforcePerUserMonthlyQuota,
   enforceWriteRateLimit,
   peekPerUserMonthlyQuota,
@@ -201,7 +199,7 @@ export async function POST(request: Request) {
       const reserved = await reserveDiscoveryAllowance({
         userId: user.id,
         monthlyLimit: discoveryConfig.monthlyLimit,
-        dailyAttempts: discoveryConfig.dailyAttempts,
+        allowPaidCredit: request.headers.get("X-Use-Discovery-Credit") === "1",
         enforceMonthly: () =>
           enforcePerUserMonthlyQuota({
             bucket: "ai-discovery-monthly",
@@ -210,13 +208,6 @@ export async function POST(request: Request) {
             dailyAttempts: discoveryConfig.dailyAttempts,
             featureLabel: "External Solution Discovery",
           }),
-        enforceSharedDaily: (tx) =>
-          consumeSharedDailyCap(
-            { bucket: "ai-discovery-daily", dailyAttempts: discoveryConfig.dailyAttempts },
-            process.env.NODE_ENV === "production"
-              ? (params) => checkPostgresWriteRateLimit(tx, process.env.AUTH_SECRET?.trim(), params)
-              : undefined,
-          ),
         creditRepo,
       });
       if (!reserved.ok) {

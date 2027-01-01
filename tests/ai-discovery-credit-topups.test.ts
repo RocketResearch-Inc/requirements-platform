@@ -26,7 +26,7 @@ import {
   validateTopupDollarAmount,
 } from "../src/lib/billing/topup-config.ts";
 import type { EntitlementUser } from "../src/lib/entitlements.ts";
-import type { MonthlyQuotaOutcome, SharedDailyCapOutcome } from "../src/lib/write-rate-limit.ts";
+import type { MonthlyQuotaOutcome } from "../src/lib/write-rate-limit.ts";
 
 function signStripe(rawBody: string, secret: string, ts = 1_767_225_600): string {
   const sig = createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex");
@@ -436,20 +436,18 @@ test("Stripe webhook grants variable top-up credits idempotently, rejects wrong 
   assert.equal(bonusBalance, 0);
 });
 
-test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonus credits, respects shared daily cap, and refunds exact bucket", async () => {
+test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonus credits, bypasses shared capacity only with paid consent, and refunds exact bucket", async () => {
   let monthlyRemaining = 1;
   let monthlyRefunds = 0;
   let bonusBalance = 2;
-  let sharedDailyRemaining = 2;
+
 
   const creditRepo: DiscoveryBonusCreditRepository = {
     async getBonusCredits() {
       return bonusBalance;
     },
-    async reserveBonusCredit(_id, admit) {
+    async reserveBonusCredit() {
       if (bonusBalance <= 0) return null;
-      const shared = await admit({} as Parameters<typeof admit>[0]);
-      if (!shared.ok) return shared;
       bonusBalance -= 1;
       return { ok: true, remaining: bonusBalance, release: async () => { bonusBalance += 1; } };
     },
@@ -482,31 +480,12 @@ test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonu
     };
   };
 
-  const enforceSharedDaily = async (): Promise<SharedDailyCapOutcome> => {
-    if (sharedDailyRemaining > 0) {
-      sharedDailyRemaining -= 1;
-      return { ok: true, remaining: sharedDailyRemaining, limit: 12, resetAtMs: Date.now() + 86_400_000 };
-    }
-    return {
-      ok: false,
-      response: Response.json(
-        {
-          error: "Shared daily capacity reached.",
-          scope: "shared",
-          sharedQuota: { remaining: 0, limit: 12 },
-        },
-        { status: 429 },
-      ),
-    };
-  };
-
   // 1. First call spends monthly bucket (bonus untouched at 2)
   const r1 = await reserveDiscoveryAllowance({
     userId: "u1",
     monthlyLimit: 8,
-    dailyAttempts: 12,
+    allowPaidCredit: true,
     enforceMonthly,
-    enforceSharedDaily,
     creditRepo,
   });
   assert.equal(r1.ok, true);
@@ -523,9 +502,8 @@ test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonu
   const r1b = await reserveDiscoveryAllowance({
     userId: "u1",
     monthlyLimit: 8,
-    dailyAttempts: 12,
+    allowPaidCredit: true,
     enforceMonthly,
-    enforceSharedDaily,
     creditRepo,
   });
   assert.equal(r1b.ok, true);
@@ -535,9 +513,8 @@ test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonu
   const r2 = await reserveDiscoveryAllowance({
     userId: "u1",
     monthlyLimit: 8,
-    dailyAttempts: 12,
+    allowPaidCredit: true,
     enforceMonthly,
-    enforceSharedDaily,
     creditRepo,
   });
   assert.equal(r2.ok, true);
@@ -548,36 +525,35 @@ test("reserveDiscoveryAllowance spends monthly credits first, falls back to bonu
   assert.equal(bonusBalance, 2);
   assert.equal(monthlyRemaining, 0);
 
-  // 3. Shared daily cap exhaustion refunds the bonus credit immediately!
-  sharedDailyRemaining = 0;
-  const r3 = await reserveDiscoveryAllowance({
-    userId: "u1",
-    monthlyLimit: 8,
-    dailyAttempts: 12,
-    enforceMonthly,
-    enforceSharedDaily,
-    creditRepo,
+  const reserve = (allowPaidCredit: boolean, status: 429 | 503) => reserveDiscoveryAllowance({
+    userId: "u1", monthlyLimit: 8, creditRepo, allowPaidCredit,
+    enforceMonthly: async () => ({ ok: false, response: Response.json({
+      scope: "shared", quota: { remaining: 6, limit: 8, windowDays: 30 },
+      sharedQuota: { remaining: 0, limit: 12 },
+    }, { status }) }),
   });
-  assert.equal(r3.ok, false);
-  if (!r3.ok) assert.equal(r3.scope, "shared");
+  const prompt = await reserve(false, 429);
+  assert.ok(!prompt.ok && prompt.scope === "shared" && prompt.bonusCredits === 2);
   assert.equal(bonusBalance, 2);
-
-  const unavailable = await reserveDiscoveryAllowance({
-    userId: "u1", monthlyLimit: 8, dailyAttempts: 12, enforceMonthly, creditRepo,
-    enforceSharedDaily: async () => { throw new Error("unavailable"); },
-  });
+  const paid = await reserve(true, 429);
+  assert.ok(paid.ok && paid.source === "bonus" && paid.quota.remaining === 6);
+  assert.equal(bonusBalance, 1);
+  await Promise.all([paid.release(), paid.release()]);
+  const unavailable = await reserve(true, 503);
   assert.ok(!unavailable.ok && unavailable.statusCode === 503);
   assert.equal(bonusBalance, 2);
+  const noConsent = await reserveDiscoveryAllowance({
+    userId: "u1", monthlyLimit: 8, creditRepo, allowPaidCredit: false, enforceMonthly,
+  });
+  assert.ok(!noConsent.ok && noConsent.scope === "personal" && noConsent.bonusCredits === 2);
 
   // 4. Both monthly (0) and bonus (0) exhausted -> 429 personal with bonusCredits: 0
   bonusBalance = 0;
-  sharedDailyRemaining = 5;
   const r4 = await reserveDiscoveryAllowance({
     userId: "u1",
     monthlyLimit: 8,
-    dailyAttempts: 12,
+    allowPaidCredit: true,
     enforceMonthly,
-    enforceSharedDaily,
     creditRepo,
   });
   assert.equal(r4.ok, false);

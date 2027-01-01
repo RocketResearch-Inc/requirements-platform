@@ -200,12 +200,14 @@ export async function enforcePerUserMonthlyQuota(
     }) ?? quotaLimiter(daily, maxRequests, day).check(daily, now);
     if (!global.allowed) {
       await release();
+      if (global.saturated) return unavailable();
       return {
         ok: false,
         response: Response.json(
           {
             error: "Shared daily AI capacity reached. Your personal allowance was not charged. Try again after the next reset.",
             scope: "shared",
+            quota: { remaining: Math.min(limit, decision.remaining + 1), limit, windowDays: 30 },
             sharedQuota: {
               remaining: 0,
               limit: maxRequests,
@@ -221,71 +223,6 @@ export async function enforcePerUserMonthlyQuota(
     return unavailable();
   }
   return { ok: true, remaining: decision.remaining, limit, resetAtMs: decision.resetAtMs, release };
-}
-
-export type SharedDailyCapOutcome =
-  | { ok: true; remaining: number; limit: number; resetAtMs: number }
-  | { ok: false; response: Response };
-
-/**
- * Enforces the shared 24-hour deployment capacity cap for AI operations
- * (used when a member spends non-expiring bonus top-up credits after their
- * rolling 30-day allowance is exhausted).
- */
-export async function consumeSharedDailyCap(
-  params: {
-    bucket: "ai-spec-daily" | "ai-discovery-daily" | "ai-art-daily";
-    dailyAttempts?: number;
-    nowMs?: number;
-  },
-  checkSharedLimit: SharedWriteRateLimit = checkProductionSharedLimit,
-): Promise<SharedDailyCapOutcome> {
-  const { bucket } = params;
-  const headers = { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie" };
-  const maxRequests = params.dailyAttempts ?? WRITE_LIMITS[bucket].maxRequests;
-  const now = params.nowMs ?? Date.now();
-  const day = 86_400_000;
-  try {
-    if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 60) {
-      throw new Error("Invalid daily cap");
-    }
-    const global =
-      (await checkSharedLimit({
-        bucket,
-        userId: "deployment",
-        clientIp: "all",
-        maxRequests,
-        windowMs: day,
-        maxKeys: MAX_KEYS_PER_BUCKET,
-      })) ?? quotaLimiter(bucket, maxRequests, day).check(bucket, now);
-    if (!global.allowed) {
-      return {
-        ok: false,
-        response: Response.json(
-          {
-            error:
-              "Shared daily AI capacity reached. Your personal allowance and bonus credits were not charged. Try again after the next reset.",
-            scope: "shared",
-            sharedQuota: {
-              remaining: 0,
-              limit: maxRequests,
-              resetAt: new Date(global.resetAtMs).toISOString(),
-            },
-          },
-          { status: 429, headers: { ...headers, ...buildRateLimitHeaders(global) } },
-        ),
-      };
-    }
-    return { ok: true, remaining: global.remaining, limit: maxRequests, resetAtMs: global.resetAtMs };
-  } catch {
-    return {
-      ok: false,
-      response: Response.json(
-        { error: "AI quota checks are temporarily unavailable." },
-        { status: 503, headers: { ...headers, "Retry-After": "5" } },
-      ),
-    };
-  }
 }
 
 export interface PeekedQuotaSnapshot {

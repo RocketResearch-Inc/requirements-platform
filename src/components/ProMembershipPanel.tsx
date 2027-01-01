@@ -429,7 +429,7 @@ export function ProMembershipPanel({
                     <strong className="text-emerald-200">
                       {discoveryBonusCredits} credit{discoveryBonusCredits === 1 ? "" : "s"}
                     </strong>{" "}
-                    Credits do not expire. They require active Pro or Official access and are used after the included allowance. Shared daily limits still apply.
+                    Credits do not expire. They require active Pro or Official access and are used only when you choose a paid search. Shared daily limits apply only to included runs. Short-term request limits still apply.
                   </p>
                 </div>
                 {discoveryTopupConfig?.enabled && (

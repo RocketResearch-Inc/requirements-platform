@@ -220,7 +220,9 @@ export function ExistingSolutionsMatrix({
   const personalQuotaExhausted =
     discoveryQuota !== null && discoveryQuota.remaining === 0 && (bonusCredits ?? 0) === 0;
   const sharedQuotaExhausted = sharedDiscoveryQuota !== null && sharedDiscoveryQuota.remaining === 0;
-  const discoveryQuotaExhausted = personalQuotaExhausted || sharedQuotaExhausted;
+  const usePaidCredit = (bonusCredits ?? 0) > 0 &&
+    (sharedQuotaExhausted || discoveryQuota?.remaining === 0);
+  const discoveryQuotaExhausted = !usePaidCredit && (personalQuotaExhausted || sharedQuotaExhausted);
 
   // Manual candidate form state
   const [localGroundedDiscovery, setLocalGroundedDiscovery] = useState<GroundedDiscoveryState | null>(null);
@@ -362,7 +364,10 @@ export function ExistingSolutionsMatrix({
     try {
       const res = await fetch("/api/ai/discover-solutions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(usePaidCredit ? { "X-Use-Discovery-Credit": "1" } : {}),
+        },
         body: JSON.stringify({
           title: draft.title,
           description: draft.description,
@@ -491,7 +496,7 @@ export function ExistingSolutionsMatrix({
       setInternalError(`Choose a whole-dollar top-up between $${topupConfig.minDollars} and $${topupConfig.maxDollars}.`);
       return;
     }
-    if (sharedQuotaExhausted || aiDiscovering || startingTopup) return;
+    if (aiDiscovering || startingTopup) return;
     setStartingTopup(true);
     setInternalError(null);
     try {
@@ -830,10 +835,11 @@ export function ExistingSolutionsMatrix({
               <Sparkles size={13} aria-hidden="true" />
               {aiDiscovering
                 ? "Searching web..."
+                : usePaidCredit ? "Search with 1 paid credit"
                 : personalQuotaExhausted
                   ? "Discovery Allowance Used (0 left)"
                   : sharedQuotaExhausted
-                    ? "Daily Site Capacity Reached"
+                    ? "Included daily capacity reached"
                     : isProActive
                       ? "1-Click AI Web Discovery"
                       : "1-Click AI Web Discovery (Pro)"}
@@ -910,12 +916,12 @@ export function ExistingSolutionsMatrix({
               )}
               {typeof bonusCredits === "number" && bonusCredits > 0 && (
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
-                  +{bonusCredits} bonus credit{bonusCredits === 1 ? "" : "s"}
+                  +{bonusCredits} paid credit{bonusCredits === 1 ? "" : "s"}
                 </span>
               )}
               {sharedDiscoveryQuota && (
                 <span>
-                  Shared daily site capacity:{" "}
+                  Shared daily site capacity for included runs:{" "}
                   <strong className={sharedQuotaExhausted ? "text-amber-300" : "text-slate-200"}>
                     {sharedDiscoveryQuota.remaining} of {sharedDiscoveryQuota.limit}
                   </strong>{" "}
@@ -934,7 +940,7 @@ export function ExistingSolutionsMatrix({
                 <RefreshCw size={10} className={refreshingQuota ? "animate-spin" : ""} aria-hidden="true" />
                 {refreshingQuota ? "Refreshing..." : "Refresh balance"}
               </button>
-              {topupConfig?.enabled && !sharedQuotaExhausted && (
+              {topupConfig?.enabled && (
                 <button
                   type="button"
                   onClick={() => {
@@ -953,10 +959,10 @@ export function ExistingSolutionsMatrix({
               )}
             </div>
           )}
-          {topupConfig?.enabled && !sharedQuotaExhausted && (showInlineTopup || personalQuotaExhausted) && (
+          {topupConfig?.enabled && (showInlineTopup || personalQuotaExhausted) && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-400/25 bg-emerald-400/5 px-3 py-2 text-[11px] text-slate-300">
               <span className="font-semibold text-emerald-200">
-                Active Pro or Official access required. Shared daily limits still apply. Add non-expiring discovery credits ({topupConfig.creditsPerDollar}/$1 · ${topupConfig.minDollars} min):
+                Active Pro or Official access required. Paid runs bypass the shared daily cap. Short-term request limits apply. Add non-expiring discovery credits ({topupConfig.creditsPerDollar}/$1 · ${topupConfig.minDollars} min):
               </span>
               {[5, 10, 20]
                 .filter((amt) => amt >= topupConfig.minDollars && amt <= topupConfig.maxDollars)
@@ -988,7 +994,7 @@ export function ExistingSolutionsMatrix({
               />
               <button
                 type="button"
-                disabled={startingTopup || aiDiscovering || sharedQuotaExhausted}
+                disabled={startingTopup || aiDiscovering}
                 onClick={() => void handleStartInlineTopup()}
                 className="rounded border border-emerald-400/40 bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-100 hover:border-emerald-400/70 disabled:opacity-50"
               >
