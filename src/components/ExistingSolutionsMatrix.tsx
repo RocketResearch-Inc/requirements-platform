@@ -177,43 +177,29 @@ export function ExistingSolutionsMatrix({
   const quotaChannelRef = useRef<BroadcastChannel | null>(null);
   const lastAutoRefreshRef = useRef(0);
   const refreshBusyRef = useRef(false);
-  const hasQuotaRef = useRef(false);
-  refreshBusyRef.current = aiDiscovering || refreshingQuota;
-  hasQuotaRef.current = Boolean(discoveryQuota || sharedDiscoveryQuota);
+  const refreshPendingRef = useRef(false);
+  const scanBusyRef = useRef(false);
+  const hasQuota = Boolean(discoveryQuota || sharedDiscoveryQuota);
 
-  const broadcastQuotaUpdate = useCallback(
-    (personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) => {
-      try {
-        quotaChannelRef.current?.postMessage({
-          type: "discovery-quota",
-          personal,
-          shared,
-          at: Date.now(),
-        });
-      } catch {
-        // Non-fatal if BroadcastChannel is unavailable or closed
-      }
-    },
-    [],
-  );
+  // An invalidation is sufficient. Neither account data nor a potentially
+  // stale reservation-time balance should travel between tabs.
+  const broadcastQuotaUpdate = useCallback(() => {
+    try {
+      quotaChannelRef.current?.postMessage({ type: "discovery-quota" });
+    } catch {
+      // Closed or unsupported channel. Focus and manual refresh still work.
+    }
+  }, []);
 
   const applyQuotaUpdate = useCallback(
-    (
-      personal: QuotaBadge | null | undefined,
-      shared?: QuotaBadge | null,
-      options?: { broadcast?: boolean },
-    ) => {
-      if (onUpdateQuota) {
-        onUpdateQuota(personal, shared);
-      } else {
+    (personal: QuotaBadge | null | undefined, shared?: QuotaBadge | null) => {
+      if (onUpdateQuota) onUpdateQuota(personal, shared);
+      else {
         if (personal !== undefined) setLocalDiscoveryQuota(personal);
         if (shared !== undefined) setLocalSharedQuota(shared);
       }
-      if (options?.broadcast) {
-        broadcastQuotaUpdate(personal, shared);
-      }
     },
-    [onUpdateQuota, broadcastQuotaUpdate],
+    [onUpdateQuota],
   );
 
   const personalQuotaExhausted = discoveryQuota !== null && discoveryQuota.remaining === 0;
@@ -291,6 +277,7 @@ export function ExistingSolutionsMatrix({
   }, [requirements]);
 
   async function handleRunAiWebDiscovery() {
+    scanBusyRef.current = true;
     setAiDiscovering(true);
     setInternalError(null);
     setAiDiscoveryNote(null);
@@ -333,7 +320,7 @@ export function ExistingSolutionsMatrix({
           ? json.sharedQuota
           : undefined;
       if (nextPersonal !== undefined || nextShared !== undefined) {
-        applyQuotaUpdate(nextPersonal, nextShared, { broadcast: true });
+        if (mounted.current) applyQuotaUpdate(nextPersonal, nextShared);
       }
       if (!mounted.current) return;
       if (res.ok && json.groundedAnswer) {
@@ -359,35 +346,50 @@ export function ExistingSolutionsMatrix({
     } catch {
       setInternalError("Network error while running external AI discovery.");
     } finally {
+      scanBusyRef.current = false;
       setAiDiscovering(false);
+      broadcastQuotaUpdate();
+      // Failures can refund only the personal slot. Also reconcile if another
+      // tab completed while this scan was in flight.
+      if (mounted.current) void handleRefreshQuota();
     }
   }
 
   const handleRefreshQuota = useCallback(
     async (options?: { broadcast?: boolean }) => {
+      if (refreshBusyRef.current || scanBusyRef.current) {
+        refreshPendingRef.current = true;
+        return;
+      }
+      refreshBusyRef.current = true;
       setRefreshingQuota(true);
-      lastAutoRefreshRef.current = Date.now();
       try {
-        const res = await fetch("/api/ai/discover-solutions", {
-          method: "GET",
-          cache: "no-store",
-          credentials: "same-origin",
-        });
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          quota?: QuotaBadge | null;
-          sharedQuota?: QuotaBadge | null;
-        };
-        applyQuotaUpdate(json.quota ?? null, json.sharedQuota ?? null, {
-          broadcast: options?.broadcast ?? false,
-        });
+        do {
+          refreshPendingRef.current = false;
+          lastAutoRefreshRef.current = Date.now();
+          const res = await fetch("/api/ai/discover-solutions", {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as {
+            quota?: QuotaBadge | null;
+            sharedQuota?: QuotaBadge | null;
+          };
+          if (mounted.current && !refreshPendingRef.current && !scanBusyRef.current) {
+            applyQuotaUpdate(json.quota ?? null, json.sharedQuota ?? null);
+          }
+        } while (mounted.current && refreshPendingRef.current && !scanBusyRef.current);
+        if (options?.broadcast) broadcastQuotaUpdate();
       } catch {
-        // Non-fatal read-only balance refresh
+        // Keep the last known values on network failure.
       } finally {
-        setRefreshingQuota(false);
+        refreshBusyRef.current = false;
+        if (mounted.current) setRefreshingQuota(false);
       }
     },
-    [applyQuotaUpdate],
+    [applyQuotaUpdate, broadcastQuotaUpdate],
   );
 
   // Instant cross-tab quota sync via BroadcastChannel + resilient focus/visibility/pageshow fallback.
@@ -399,14 +401,7 @@ export function ExistingSolutionsMatrix({
         channel = new BroadcastChannel("getreqs-ai-quota");
         quotaChannelRef.current = channel;
         channel.onmessage = (event: MessageEvent) => {
-          const data = event.data as {
-            type?: string;
-            personal?: QuotaBadge | null;
-            shared?: QuotaBadge | null;
-          } | null;
-          if (data?.type !== "discovery-quota") return;
-          lastAutoRefreshRef.current = Date.now();
-          applyQuotaUpdate(data.personal, data.shared, { broadcast: false });
+          if (event.data?.type === "discovery-quota") void handleRefreshQuota();
         };
       } catch {
         channel = null;
@@ -414,7 +409,7 @@ export function ExistingSolutionsMatrix({
     }
     const syncOnReturn = () => {
       if (document.visibilityState === "hidden") return;
-      if (!hasQuotaRef.current || refreshBusyRef.current) return;
+      if (!hasQuota || refreshBusyRef.current || scanBusyRef.current) return;
       if (Date.now() - lastAutoRefreshRef.current < 1_500) return;
       void handleRefreshQuota({ broadcast: false });
     };
@@ -430,7 +425,7 @@ export function ExistingSolutionsMatrix({
         if (quotaChannelRef.current === channel) quotaChannelRef.current = null;
       }
     };
-  }, [aiDiscoveryEnabled, applyQuotaUpdate, handleRefreshQuota]);
+  }, [aiDiscoveryEnabled, hasQuota, handleRefreshQuota]);
 
   async function handleSearchInternal() {
     setSearchingInternal(true);

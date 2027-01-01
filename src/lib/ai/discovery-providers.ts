@@ -159,6 +159,8 @@ const VERIFIER_SYSTEM_PROMPT = [
   "You are a strict adversarial auditor verifying software candidate assessments against retrieved primary web passages.",
   "Your job is to decompose EVERY requirement into atomic clauses and verify each clause with an exact verbatim quote from the retrieved passages across ANY domain.",
   "Rules:",
+  "- Use at most 8 clauses per assessment. When that is insufficient, return UNKNOWN with empty clauses and describe the missing coverage. Never omit decisive conditions. Keep quotes short, contiguous and from the same product. Do not repeat quotes in the evidence summary.",
+  "- For each negative_exclusion include excludedSubject, a short literal subject such as AI or telemetry named in the requirement, clause and quote. For benchmarks include the measured value with units, not version numbers or sample counts.",
   "- Return ONLY valid JSON matching schema \"" + ALTERNATIVES_SCHEMA_VERSION + "\" (no markdown fences, no commentary).",
   "- For EVERY candidate, classify `urlKind` honestly: `official_vendor` (vendor's own site), `official_store` (Apple App Store / Google Play / Microsoft Store / Flathub), `official_repo` (official GitHub/GitLab repository), `third_party_directory` (aggregators, comparison sites, review blogs, download mirrors), or `unknown`. If `url` is a third-party directory and an official vendor/store/repo URL appears in the retrieved snippets, replace `url` with that exact retrieved official URL; otherwise set `urlKind: \"third_party_directory\"`.",
   "- For EVERY assessment in `assessments`, include a `clauses` array decomposing the requirement into its atomic decisive parts (never lump two capabilities or a capability + latency/fidelity/exclusion into one clause):",
@@ -300,7 +302,7 @@ async function callConfiguredSpecTextModel(
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
         generationConfig: {
-          maxOutputTokens: 4096,
+          maxOutputTokens: systemPrompt === VERIFIER_SYSTEM_PROMPT ? 8192 : 4096,
           temperature: 0.2,
           responseMimeType: "application/json",
         },
@@ -331,7 +333,7 @@ async function callConfiguredSpecTextModel(
       },
       body: JSON.stringify({
         model: aiConfig.specModel,
-        max_tokens: 1800,
+        max_tokens: systemPrompt === VERIFIER_SYSTEM_PROMPT ? 8192 : 1800,
         temperature: 0.2,
         system: systemPrompt,
         messages: [{ role: "user", content: userPrompt }],
@@ -429,7 +431,14 @@ const EXA_EXCLUDED_DIRECTORY_DOMAINS = [
   "slant.co",
   "softpedia.com",
   "trustradius.com",
+  "linuxlinks.com",
 ];
+
+function directoryPage(url: string | null): boolean {
+  if (!url) return false;
+  const host = new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+  return EXA_EXCLUDED_DIRECTORY_DOMAINS.some(domain => host === domain || host.endsWith("." + domain));
+}
 
 async function fetchExaQuery(
   query: string,
@@ -482,7 +491,7 @@ async function fetchExaQuery(
         snippet: passage.replace(/\s+/g, " ").trim().slice(0, 1200),
       };
     })
-    .filter((r) => r.title && r.url && r.snippet);
+    .filter((r) => r.title && r.url && r.snippet && !directoryPage(r.url));
 }
 
 async function fetchExternalSnippets(
@@ -638,6 +647,7 @@ export interface VerifiedClauseEvidence {
   kind: "capability" | "measured_benchmark" | "negative_exclusion";
   verdict: "PROVEN" | "DENIED" | "UNPROVEN";
   verbatimQuote: string | null;
+  excludedSubject?: string;
   sourceUrl: string | null;
 }
 
@@ -662,31 +672,55 @@ export function quoteAppearsInPassage(
 ): boolean {
   if (!quote || !passage) return false;
   const normQuote = normalizeForQuoteMatch(quote).replace(/^[.,;:!?'"()\[\]]+|[.,;:!?'"()\[\]]+$/g, "");
-  if (normQuote.length < 10) return false;
+  if (quote.length > 260 || normQuote.length < 10 || normQuote.split(" ").length > 25) return false;
   const normPassage = normalizeForQuoteMatch(passage);
-  return normPassage.includes(normQuote);
+  return containsPhrase(normPassage, normQuote);
+}
+
+function containsPhrase(text: string, phrase: string): boolean {
+  if (!phrase) return false;
+  for (let i = text.indexOf(phrase); i >= 0; i = text.indexOf(phrase, i + 1)) {
+    const word = /[\p{L}\p{N}_]/u;
+    if (!(word.test(phrase[0]) && word.test(text[i - 1] ?? "")) &&
+        !(word.test(phrase.at(-1)!) && word.test(text[i + phrase.length] ?? ""))) return true;
+  }
+  return false;
 }
 
 function parseRawClauses(raw: unknown): VerifiedClauseEvidence[] {
-  if (!Array.isArray(raw)) return [];
+  // Never accept a prefix of an audit. One dropped clause can reverse its conclusion.
+  if (!Array.isArray(raw) || raw.length > 8) return [];
   const out: VerifiedClauseEvidence[] = [];
-  for (const item of raw.slice(0, 8)) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const rec = item as Record<string, unknown>;
-    const clause = typeof rec.clause === "string" ? rec.clause.replace(/\s+/g, " ").trim().slice(0, 140) : "";
-    if (clause.length < 3) continue;
-    const rawKind = typeof rec.kind === "string" ? rec.kind.trim().toLowerCase() : "";
-    const kind: VerifiedClauseEvidence["kind"] =
-      rawKind === "measured_benchmark" || rawKind === "negative_exclusion" ? rawKind : "capability";
-    const rawVerdict = typeof rec.verdict === "string" ? rec.verdict.trim().toUpperCase() : "";
-    const verdict: VerifiedClauseEvidence["verdict"] =
-      rawVerdict === "PROVEN" || rawVerdict === "DENIED" ? rawVerdict : "UNPROVEN";
-    const verbatimQuote =
-      typeof rec.verbatimQuote === "string" ? rec.verbatimQuote.replace(/\s+/g, " ").trim().slice(0, 260) || null : null;
+    const clause = typeof rec.clause === "string" ? rec.clause.replace(/\s+/g, " ").trim() : "";
+    if (clause.length < 2 || clause.length > 140) return [];
+    const { kind, verdict } = rec;
+    if (kind !== "capability" && kind !== "measured_benchmark" && kind !== "negative_exclusion") return [];
+    if (verdict !== "PROVEN" && verdict !== "DENIED" && verdict !== "UNPROVEN") return [];
+    const verbatimQuote = typeof rec.verbatimQuote === "string" ? rec.verbatimQuote : null;
     const sourceUrl = sanitizeExternalHttpsUrl(rec.sourceUrl);
-    out.push({ clause, kind, verdict, verbatimQuote, sourceUrl });
+    const excludedSubject = typeof rec.excludedSubject === "string" ? normalizeForQuoteMatch(rec.excludedSubject) : "";
+    out.push({ clause, kind, verdict, verbatimQuote, sourceUrl, excludedSubject });
   }
   return out;
+}
+
+type AuditDraft = AlternativeCandidate & { urlKind?: string };
+function officialKind(kind: unknown) {
+  return kind === "official_vendor" || kind === "official_store" || kind === "official_repo";
+}
+
+// Retain the first pass classification for identity reconciliation only.
+// An unclassified host is never permission to replace an existing identity.
+function classifyDrafts(raw: unknown, parsed: AlternativeCandidate[]): AuditDraft[] {
+  const items = (raw as { candidates?: unknown[] })?.candidates;
+  if (!Array.isArray(items) || items.length !== parsed.length) throw new Error("Invalid discovery audit");
+  return parsed.map((candidate, index) => {
+    const item = items[index] as Record<string, unknown>;
+    return { ...candidate, urlKind: typeof item.urlKind === "string" ? item.urlKind : undefined };
+  });
 }
 
 // The manual importer is intentionally forgiving. A verifier response must be a
@@ -694,7 +728,7 @@ function parseRawClauses(raw: unknown): VerifiedClauseEvidence[] {
 // Enforces clause-level verbatim quote grounding and strips third-party directory URLs.
 export function validateAudit(
   raw: string,
-  drafts: AlternativeCandidate[],
+  drafts: AuditDraft[],
   requirements: readonly MatrixRequirementRef[],
   snippets: readonly SearchSnippet[] = [],
 ): AlternativeCandidate[] {
@@ -709,23 +743,21 @@ export function validateAudit(
     throw new Error("Incomplete discovery audit");
   }
 
-  const passageByPage = new Map<string, string>();
+  const passageByPage = new Map<string, string[]>();
   for (const s of snippets) {
     const clean = sanitizeExternalHttpsUrl(s.url);
     if (!clean || !s.snippet.trim()) continue;
     const pageKey = clean.split("#")[0];
-    const prior = passageByPage.get(pageKey);
-    passageByPage.set(pageKey, prior ? `${prior} ${s.snippet}` : s.snippet);
+    const passages = passageByPage.get(pageKey) ?? [];
+    passages.push(...s.snippet.split(" ... "));
+    passageByPage.set(pageKey, passages);
   }
-  const hasSnippets = passageByPage.size > 0;
-  const lookupPassage = (url: string | null | undefined): string | null => {
-    if (!url) return null;
-    return passageByPage.get(url.split("#")[0]) ?? null;
-  };
+  const lookupPassage = (url?: string | null) => url ? passageByPage.get(url.split("#")[0]) : undefined;
+  const requirementTitles = new Map(requirements.map(r => [r.key, normalizeForQuoteMatch(r.title)]));
 
   // Match by exact candidate name + identity when unchanged, allowing Pass 2 to
   // replace a third-party directory URL with a retrieved official vendor URL.
-  const expectedByName = new Map<string, AlternativeCandidate[]>();
+  const expectedByName = new Map<string, AuditDraft[]>();
   for (const d of drafts) {
     const list = expectedByName.get(d.name) ?? [];
     list.push(d);
@@ -740,19 +772,17 @@ export function validateAudit(
       throw new Error("Invalid discovery audit");
     }
     const candIdentity = extractCandidateIdentityKey(candidate.url);
+    const rawUrlKind = rawCandidate.urlKind;
     let matchIdx = bucket.findIndex((d) => extractCandidateIdentityKey(d.url) === candIdentity);
     if (matchIdx < 0) {
-      // Allow identity update ONLY if Pass 2 upgraded/cleared a URL using a retrieved official URL or directory flag.
-      const rawKind = typeof rawCandidate.urlKind === "string" ? rawCandidate.urlKind.trim().toLowerCase() : "";
-      const isOfficialUpgrade =
-        (rawKind === "official_vendor" || rawKind === "official_store" || rawKind === "official_repo") &&
-        Boolean(lookupPassage(candidate.url));
-      const isDirectoryStrip = rawKind === "third_party_directory";
-      if (bucket.length === 1 && (isOfficialUpgrade || isDirectoryStrip)) {
-        matchIdx = 0;
-      } else {
+      const original = bucket[0];
+      const upgrade = officialKind(rawUrlKind) && lookupPassage(candidate.url) && !directoryPage(candidate.url) &&
+        (!original.url || original.urlKind === "third_party_directory" || directoryPage(original.url));
+      const strip = !candidate.url && !officialKind(rawUrlKind);
+      if (bucket.length !== 1 || drafts.filter(d => d.name === candidate.name).length !== 1 || (!upgrade && !strip)) {
         throw new Error("Invalid discovery audit");
       }
+      matchIdx = 0;
     }
     const draft = bucket.splice(matchIdx, 1)[0];
 
@@ -760,79 +790,54 @@ export function validateAudit(
     if (
       !rows.length ||
       rows.length !== candidate.assessments.length ||
+      rows.length !== draft.assessments.length ||
       draft.assessments.some((a) => !candidate.assessments.some((b) => b.requirementKey === a.requirementKey)) ||
       candidate.assessments.some((cell, i) => rows[i]?.status !== cell.status)
     ) {
       throw new Error("Invalid discovery audit");
     }
 
-    const rawUrlKind = typeof rawCandidate.urlKind === "string" ? rawCandidate.urlKind.trim().toLowerCase() : "";
-    const resolvedUrl = rawUrlKind === "third_party_directory" ? null : candidate.url;
-
+    const resolvedUrl = officialKind(rawUrlKind) && !directoryPage(candidate.url) ? candidate.url : null;
     const verifiedAssessments = candidate.assessments.map((cell, i) => {
-      const rawRow = rows[i] ?? {};
-      const clauses = parseRawClauses(rawRow.clauses);
-
-      // If snippets are available, every MET or UNMET verdict MUST be backed by
-      // decomposed atomic clauses with verified verbatim quotes from retrieved passages.
-      if (hasSnippets) {
-        if (clauses.length === 0) {
-          if (cell.status === "MET" || cell.status === "UNMET") {
-            return {
-              ...cell,
-              status: "UNKNOWN" as const,
-              uncertainty:
-                cell.uncertainty ||
-                "Missing clause-level verbatim evidence from retrieved passages. Verify directly.",
-            };
-          }
-          return cell;
-        }
-
-        const checked = clauses.map((cl) => {
-          if (cl.verdict === "UNPROVEN") return cl;
-          const urlToCheck = cl.sourceUrl ?? cell.sourceUrl;
-          const passage = lookupPassage(urlToCheck);
-          if (!passage || !quoteAppearsInPassage(cl.verbatimQuote, passage)) {
-            return { ...cl, verdict: "UNPROVEN" as const };
-          }
-          // Structural benchmark sanity check: a claimed measured benchmark must quote a numeric measurement.
-          if (cl.kind === "measured_benchmark" && cl.verdict === "PROVEN" && !/\d/.test(cl.verbatimQuote ?? "")) {
-            return { ...cl, verdict: "UNPROVEN" as const };
-          }
-          return { ...cl, sourceUrl: urlToCheck };
-        });
-
-        const denied = checked.find((cl) => cl.verdict === "DENIED");
-        const proven = checked.filter((cl) => cl.verdict === "PROVEN");
-        const unproven = checked.filter((cl) => cl.verdict === "UNPROVEN");
-
-        if (denied) {
-          return {
-            ...cell,
-            status: "UNMET" as const,
-            sourceUrl: denied.sourceUrl ?? cell.sourceUrl,
-          };
-        }
-        if (unproven.length === 0 && proven.length > 0) {
-          return {
-            ...cell,
-            status: "MET" as const,
-            sourceUrl: cell.sourceUrl ?? proven[0].sourceUrl,
-          };
-        }
-        const unprovenSummary = unproven.map((cl) => cl.clause).join("; ");
-        const nextStatus = cell.status === "PARTIAL" && proven.length > 0 ? ("PARTIAL" as const) : ("UNKNOWN" as const);
-        return {
-          ...cell,
-          status: nextStatus,
-          uncertainty:
-            cell.uncertainty ||
-            `Unverified clauses: ${unprovenSummary}. Verify directly.`,
-        };
+      const clauses = parseRawClauses(rows[i].clauses);
+      const unknown = (reason: string) => ({
+        ...cell, status: "UNKNOWN" as const,
+        uncertainty: [reason, cell.uncertainty].filter(Boolean).join(" ").slice(0, 300),
+      });
+      if (!resolvedUrl || !clauses.length || !passageByPage.size) {
+        return unknown("Missing or malformed clause-level evidence. Verify directly.");
       }
-
-      return cell;
+      const title = requirementTitles.get(cell.requirementKey) ?? "";
+      const checked = clauses.map((cl) => {
+        if (cl.verdict === "UNPROVEN") return cl;
+        const quote = normalizeForQuoteMatch(cl.verbatimQuote ?? "");
+        const unproven = { ...cl, verdict: "UNPROVEN" as const };
+        if (!cl.sourceUrl || extractCandidateIdentityKey(cl.sourceUrl) !== candIdentity ||
+            !lookupPassage(cl.sourceUrl)?.some(p => quoteAppearsInPassage(cl.verbatimQuote, p))) return unproven;
+        // A version, sample count or product number is not a measured value.
+        if (cl.kind === "measured_benchmark" && cl.verdict === "PROVEN" &&
+            !/\b\d+(?:[.,]\d+)?\s*(?:[µμumn]?s|(?:milli|micro|nano)?seconds?|sec|fps|[kmg]?hz|[kmgt]?i?b|[kmgt]?bytes?|minutes?|hours?|watts?|[km]?bps|%)(?![\p{L}\p{N}])/iu.test(quote)) return unproven;
+        if (cl.kind === "negative_exclusion") {
+          const subject = cl.excludedSubject ?? "";
+          if (subject.length < 2 || ![title, normalizeForQuoteMatch(cl.clause), quote].every(t => containsPhrase(t, subject))) return unproven;
+        }
+        return cl;
+      });
+      const denied = checked.find(cl => cl.verdict === "DENIED");
+      if (denied) return { ...cell, status: "UNMET" as const, sourceUrl: denied.sourceUrl };
+      const proven = checked.filter(cl => cl.verdict === "PROVEN");
+      const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
+      // Do not upgrade a cautious verifier rating or attach a different page to its proof.
+      if (cell.status === "MET" && !missing.length && proven.length &&
+          (!cell.sourceUrl || proven.some(cl => cl.sourceUrl === cell.sourceUrl))) {
+        return { ...cell, sourceUrl: cell.sourceUrl ?? proven[0].sourceUrl };
+      }
+      const uncertain = unknown(missing.length
+        ? "Unverified clauses: " + missing.map(cl => cl.clause).join("; ") + "."
+        : "Check the verdict and its cited evidence.");
+      return cell.status === "PARTIAL" && proven.length
+        ? { ...uncertain, status: "PARTIAL" as const, sourceUrl: proven[0].sourceUrl }
+        : uncertain;
     });
 
     audited.push({
@@ -846,7 +851,7 @@ export function validateAudit(
 
 export function buildVerifierUserPrompt(
   input: ExternalDiscoveryInput,
-  draftCandidates: readonly AlternativeCandidate[],
+  draftCandidates: readonly AuditDraft[],
   snippets: readonly SearchSnippet[],
 ): string {
   const specPrompt = buildDiscoveryUserPrompt(input, snippets);
@@ -856,6 +861,7 @@ export function buildVerifierUserPrompt(
       candidates: draftCandidates.map((c) => ({
         name: c.name,
         url: c.url,
+        urlKind: c.urlKind,
         pricing: c.pricing,
         plan: c.plan ?? null,
         planSourceUrl: c.planSourceUrl ?? null,
@@ -1263,18 +1269,19 @@ export function createDiscoveryProviderAdapter(
       // Pass 2 (Path B): adversarial semantic verifier checking every atomic clause
       // & plan directly against retrieved passages with verbatim quote grounding.
       if (discoveryConfig.verifyClaims) {
+        const drafts = classifyDrafts(pass1Parsed, pass1Validated.candidates);
         const verifierAiConfig = discoveryConfig.verifierModel
           ? { ...aiConfig, specModel: discoveryConfig.verifierModel }
           : aiConfig;
         const verifiedRaw = await callConfiguredSpecTextModel(
           VERIFIER_SYSTEM_PROMPT,
-          buildVerifierUserPrompt(input, pass1Validated.candidates, snippets),
+          buildVerifierUserPrompt(input, drafts, snippets),
           verifierAiConfig,
           fetchImpl,
         );
         finalCandidates = validateAudit(
           verifiedRaw,
-          pass1Validated.candidates,
+          drafts,
           input.requirements,
           snippets,
         );

@@ -477,6 +477,7 @@ test("Path B v2 clause verifier enforces verbatim quotes, numeric benchmarks, of
       name: "Vendor App",
       kind: "EXISTING_PRODUCT" as const,
       url: dirUrl,
+      urlKind: "third_party_directory",
       pricing: null,
       summary: "Vector app",
       assessments: reqs.map((r) => ({
@@ -652,4 +653,55 @@ test("Path B v2 clause verifier enforces verbatim quotes, numeric benchmarks, of
   assert.match(matrix, /BroadcastChannel\("getreqs-ai-quota"\)/);
   assert.match(matrix, /cache:\s*"no-store"/);
   assert.match(matrix, /addEventListener\("pageshow"/);
+  assert.match(matrix, /postMessage\(\{ type: "discovery-quota" \}\)/);
+  assert.doesNotMatch(matrix, /applyQuotaUpdate\(data\.personal/);
+  assert.match(matrix, /event\.data\?\.type === "discovery-quota"\) void handleRefreshQuota\(\)/);
+  const route = readFileSync(path.join(process.cwd(), "src/app/api/ai/discover-solutions/route.ts"), "utf8");
+  assert.match(route, /quota: snapshot\.personal, sharedQuota: snapshot\.shared/);
+});
+
+test("an incomplete audit cannot promote missing, malformed, oversized or unrelated evidence", () => {
+  const reqs = buildMatrixRequirementRefs([{ title: "Measure offline search latency", priority: "MUST_HAVE" }]);
+  const url = "https://vendor.example/docs";
+  const other = "https://competitor.example/product";
+  const directory = "https://www.alternativeto.net/software/product";
+  const snippet = "Search latency measured at 12 ms. Version 12 uses Metal acceleration. Offline search is not supported.";
+  const snippets = [url, other, directory].map(url => ({ url, snippet, title: "Example" }));
+  const cell = { requirementKey: "REQ-1", status: "MET" as const, source: "DOCUMENTED" as const,
+    sourceUrl: url, evidence: "Example search", uncertainty: null };
+  const product = { id: "1", name: "Product", kind: "EXISTING_PRODUCT" as const, url, pricing: null,
+    summary: null, assessments: [cell], urlKind: "official_vendor" };
+  const proven = { clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN",
+    verbatimQuote: "Search latency measured at 12 ms", sourceUrl: url };
+  const denied = { ...proven, clause: "Offline search", kind: "capability",
+    verbatimQuote: "Offline search is not supported", verdict: "DENIED" };
+  const audit = (clauses: unknown[], changes = {}, fields = {}, pages = snippets) => validateAudit(JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [{...product, ...changes, assessments: [{...cell, ...fields, clauses}]}],
+  }), [product], reqs, pages)[0];
+  assert.equal(audit([proven]).assessments[0].status, "MET");
+  const exclusion = { ...proven, kind: "negative_exclusion", clause: "No telemetry", excludedSubject: "telemetry",
+    verbatimQuote: "Offline search is not supported" };
+  const exclusionAudit = (quote: string) => validateAudit(JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [{...product, assessments: [{...cell, clauses: [{...exclusion, verbatimQuote: quote}]}]}],
+  }), [product], buildMatrixRequirementRefs([{title: "No telemetry", priority: "MUST_HAVE"}]),
+    [{url, title: "Example", snippet: "No telemetry is collected. Offline search is not supported."}]);
+  assert.equal(exclusionAudit("No telemetry is collected")[0].assessments[0].status, "MET");
+  assert.equal(exclusionAudit(exclusion.verbatimQuote)[0].assessments[0].status, "UNKNOWN");
+  assert.equal(audit([proven, denied]).assessments[0].status, "UNMET");
+  assert.notEqual(audit([...Array(8).fill(proven), denied]).assessments[0].status, "MET");
+  for (const clauses of [
+    [proven, null], [proven, {}], [{ ...proven, kind: "bogus" }],
+    [{ ...proven, verbatimQuote: "Version 12 uses Metal acceleration" }],
+    [{ ...proven, sourceUrl: other }], [{ ...proven, sourceUrl: null }],
+    [{ ...proven, kind: "negative_exclusion", clause: "No AI", excludedSubject: "AI" }],
+    [{ ...proven, verbatimQuote: "Search latency measured at 12 ms" + " ".repeat(260) + "invented" }],
+  ]) assert.equal(audit(clauses).assessments[0].status, "UNKNOWN", JSON.stringify(clauses));
+  assert.equal(audit([proven], {}, {}, []).assessments[0].status, "UNKNOWN");
+  assert.equal(audit([proven], {}, { status: "UNKNOWN" }).assessments[0].status, "UNKNOWN");
+  assert.equal(audit([proven], { urlKind: "unknown" }).url, null);
+  assert.throws(() => audit([proven], { url: other }), /Invalid discovery audit/);
+  assert.throws(() => audit([proven], { url: directory }), /Invalid discovery audit/);
+  assert.equal(quoteAppearsInPassage("Search latency measured at 12 ms", "Search latency measured at 12 ms" + "ec"), false);
 });

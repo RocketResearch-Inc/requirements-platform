@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -96,6 +96,10 @@ export function SpecBuilderWorkbench({
   const [sharedDiscoveryQuota, setSharedDiscoveryQuota] = useState<QuotaView | null>(
     initialSharedDiscoveryQuota,
   );
+  const updateDiscoveryQuota = useCallback((personal?: QuotaView | null, shared?: QuotaView | null) => {
+    if (personal !== undefined) setDiscoveryQuota(personal);
+    if (shared !== undefined) setSharedDiscoveryQuota(shared);
+  }, []);
   const [interviewQuota, setInterviewQuota] = useState<QuotaView | null>(initialInterviewQuota);
   const [interviewAnswers, setInterviewAnswers] = useState<GuidedInterviewAnswers>(() =>
     createInitialInterviewAnswers(),
@@ -782,10 +786,7 @@ export function SpecBuilderWorkbench({
         sharedDiscoveryQuota={sharedDiscoveryQuota}
         groundedDiscovery={groundedDiscovery}
         onChangeGroundedDiscovery={setGroundedDiscovery}
-        onUpdateQuota={(personal, shared) => {
-          if (personal !== undefined) setDiscoveryQuota(personal);
-          if (shared !== undefined) setSharedDiscoveryQuota(shared);
-        }}
+        onUpdateQuota={updateDiscoveryQuota}
       />
     </div>
   );

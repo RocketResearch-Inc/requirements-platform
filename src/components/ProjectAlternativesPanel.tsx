@@ -364,6 +364,13 @@ export function ProjectAlternativesPanel({
       setError("Network error while running external solution discovery.");
     } finally {
       setAiScanning(false);
+      try {
+        const channel = new BroadcastChannel("getreqs-ai-quota");
+        channel.postMessage({ type: "discovery-quota" });
+        channel.close();
+      } catch {
+        // Other tabs can still refresh when they regain focus.
+      }
     }
   }
 

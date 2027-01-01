@@ -225,7 +225,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const sharedSnap = await peekPerUserMonthlyQuota({
+  const snapshot = await peekPerUserMonthlyQuota({
     bucket: "ai-discovery-monthly",
     userId: user.id,
     maxRequests: discoveryConfig.monthlyLimit,
@@ -240,8 +240,8 @@ export async function POST(request: Request) {
       provider: outcome.provider,
       processorLabel: outcome.processorLabel,
       transientOnly: outcome.transientOnly,
-      ...(outcome.quota ? { quota: outcome.quota } : {}),
-      ...(sharedSnap ? { sharedQuota: sharedSnap.shared } : {}),
+      ...(snapshot ? { quota: snapshot.personal, sharedQuota: snapshot.shared }
+        : outcome.quota ? { quota: outcome.quota } : {}),
     },
     { status: 200, headers: NO_STORE_HEADERS },
   );
