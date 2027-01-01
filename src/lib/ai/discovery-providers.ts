@@ -340,7 +340,7 @@ function sanitizeModelVersion(raw: unknown): string | undefined {
 }
 
 function recordUsage(
-  stage: "grounding" | "decomposition" | "extraction" | "verification",
+  stage: "grounding" | "decomposition" | "extraction" | "verification" | "entailment",
   usage?: TokenCounts,
   queries?: number,
   modelVersion?: unknown,
@@ -534,8 +534,41 @@ export const VERIFIER_RESPONSE_SCHEMA = {
   required: ["schemaVersion", "candidates"],
 };
 
+export const ENTAILMENT_JUDGE_SYSTEM_PROMPT = [
+  "You are a strict, blind natural-language entailment auditor.",
+  "You receive isolated claims in JSON. Each claim has claimId, requirementTitle, clause, kind, claimedVerdict (PROVEN or DENIED), verbatimQuote, and optional leadingContext immediately preceding the quote.",
+  "You do NOT know which product each claim is about. Judge EACH claim strictly from verbatimQuote (and leadingContext if present) alone.",
+  "Rules for claimedVerdict = PROVEN:",
+  "- ACCEPT only if verbatimQuote directly and explicitly entails the specific clause, covering its required action, object, editability/preservation property, and stated workload or scope.",
+  "- Genuine synonyms and natural paraphrases ARE valid (e.g., 'works without internet' entails 'offline operation').",
+  "- REJECT if the quote discusses a different feature or object, omits a required part of the clause, describes a future/planned/roadmap/beta capability, contradicts editability or preservation (such as flattening, rasterizing, read-only output, or lossy conversion), or measures a different metric or smaller workload than specified.",
+  "Rules for claimedVerdict = DENIED:",
+  "- ACCEPT only if verbatimQuote explicitly denies, excludes, or contradicts the specific clause for the same action, object/format, and workload or scope.",
+  "- REJECT if the quote denies an unrelated feature, denies a different format or opposite direction (e.g., export when the clause asks about import), merely omits the feature, or measures a different metric or workload.",
+  "Return ONLY valid JSON matching the schema with one decision for EVERY claimId. Never omit a claimId.",
+].join("\n");
+
+export const ENTAILMENT_JUDGE_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    decisions: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          claimId: { type: "STRING" },
+          decision: { type: "STRING", enum: ["ACCEPT", "REJECT"] },
+          reason: { type: "STRING" },
+        },
+        required: ["claimId", "decision", "reason"],
+      },
+    },
+  },
+  required: ["decisions"],
+};
+
 interface SpecModelCallOptions {
-  stage?: "decomposition" | "extraction" | "verification";
+  stage?: "decomposition" | "extraction" | "verification" | "entailment";
   maxOutputTokens?: number;
   geminiThinkingLevel?: GeminiThinkingLevel | null;
   geminiThinkingBudget?: number | null;
@@ -557,13 +590,15 @@ async function callConfiguredSpecTextModel(
   const stage = options?.stage ?? (
     systemPrompt === VERIFIER_SYSTEM_PROMPT
       ? "verification"
-      : systemPrompt === DECOMPOSER_SYSTEM_PROMPT
-        ? "decomposition"
-        : systemPrompt === DISCOVERY_SYSTEM_PROMPT || systemPrompt === CANDIDATE_EXTRACTION_SYSTEM_PROMPT
-          ? "extraction"
-          : undefined
+      : systemPrompt === ENTAILMENT_JUDGE_SYSTEM_PROMPT
+        ? "entailment"
+        : systemPrompt === DECOMPOSER_SYSTEM_PROMPT
+          ? "decomposition"
+          : systemPrompt === DISCOVERY_SYSTEM_PROMPT || systemPrompt === CANDIDATE_EXTRACTION_SYSTEM_PROMPT
+            ? "extraction"
+            : undefined
   );
-  const isVerifier = stage === "verification";
+  const isVerifier = stage === "verification" || stage === "entailment";
   const maxOutputTokens = options?.maxOutputTokens ?? (isVerifier ? 8192 : 4096);
 
   if (provider === "gemini") {
@@ -1672,330 +1707,74 @@ export function quoteAppearsInPassage(
   return containsPhrase(normPassage, normQuote);
 }
 
-const LOSSY_CONVERSION_CONTRADICTION_RE =
-  /(?<!\bwithout\s+)(?:\bflattened\b|\bflatten(?:s|ed|ing)?\s+(?:to|into|as)\b)|\brasteriz(?:e|ed|ing)\b|\bnon-?editable\b|\bread-?only\b|\bsingle\s+(?:flattened\s+)?image\b|\bimage\s+only\b|\bconverted\s+(?:to|into)\b|\blost\b|\bstripped\b|\bdiscarded\b/i;
-
-const EDITABLE_PRESERVATION_INTENT_RE =
-  /\b(?:editable|live|preserv\w*|retain\w*|lossless|intact|non-?destructive)\b/i;
-
-const IMPORT_ACTION_RE = /\b(?:import\w*|open\w*|load\w*|read\w*)\b/i;
-const EXPORT_ACTION_RE = /\b(?:export\w*|sav(?:e|es|ed|ing)|writ(?:e|es|ing|ten))\b/i;
-
-// Clause IDs guarantee checklist coverage, but a fallback check guards against
-// malformed single-clause Pass-0 decompositions that collapse compound rules.
-function hasRequiredEvidence(title: string, rawTitle: string, proven: VerifiedClauseEvidence[]): string | null {
-  const quotes = proven.map(c => normalizeForQuoteMatch(c.verbatimQuote ?? ""));
-  const explicitExts = (rawTitle.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.toLowerCase());
-  const formatAcronyms = (rawTitle.match(/\b(?:[A-Z]{2,6}|BibTeX)\b/g) ?? [])
-    .map((f) => f.toLowerCase())
-    .filter((f) => !["ai", "ui", "ux", "os", "ip", "io", "id", "ok", "no", "or", "to", "us", "uk", "eu", "gb", "mb", "kb", "ms", "hz"].includes(f));
-  const formats = [...new Set([...explicitExts, ...formatAcronyms])];
-  if (/\bimport\b/.test(title) && /\bexport\b/.test(title) && !/\bor\b/.test(title)) {
-    for (const action of [/\bimport(?:s|ed|ing)?\b/, /\bexport(?:s|ed|ing)?\b/]) {
-      const supports = quotes.filter(q => action.test(q) && !/\b(?:no|cannot|can't|unsupported|does not|doesn't)\b/.test(q));
-      if (!supports.length || formats.some(f => !supports.some(q => containsPhrase(q, f)))) {
-        return "Missing direct evidence for both import and export of the required formats.";
-      }
-    }
-  }
-  if (/\blayers?\b/.test(title) && /preserv|lossless|without flatten|retain|editable/.test(title)) {
-    const supportsEditableLayers = !quotes.some(q => /\blayers?\b/.test(q) &&
-      LOSSY_CONVERSION_CONTRADICTION_RE.test(q)) && quotes.some(
-      (q) =>
-        /\blayers?\b/.test(q) &&
-        /preserv|lossless|without flatten|retain|intact|editable/.test(q) &&
-        !/\b(?:not|never|cannot|can't|no)\b/.test(q) &&
-        !LOSSY_CONVERSION_CONTRADICTION_RE.test(q),
-    );
-    if (!supportsEditableLayers) {
-      return "Missing direct evidence that layers remain editable or preserved without flattening.";
-    }
-  }
-
-  if (/\b(?:no|without|zero)\b/.test(title)) {
-    for (const subject of ["telemetry", "generative ai", "cloud account"]) {
-      if (containsPhrase(title, subject) &&
-          /\b(?:no|without|zero)\b[^.;]*$/.test(title.slice(0, title.indexOf(subject))) &&
-          !proven.some((c, i) => c.kind === "negative_exclusion" && quoteExcludesSubject(quotes[i], subject))) {
-        return `Missing direct exclusion evidence for "${subject}".`;
-      }
-    }
-  }
-
-  const pencil = /\b(?:pencil|stylus)\b/;
-  if (pencil.test(title)) {
-    for (const input of [/\bpressure\b/, /\btilt\b/]) {
-      if (input.test(title) && !quotes.some(q => input.test(q))) {
-        return "Missing direct stylus pressure or tilt evidence.";
-      }
-    }
-    if (/latency|input lag/.test(title) && !quotes.some(q =>
-      pencil.test(q) && /latency|lag|response/.test(q) &&
-      extractMeasurementsFromText(q).some(m => m.family === "time"))) {
-      return "Missing direct measured stylus latency evidence.";
-    }
-  }
-  return null;
+export interface PendingEntailmentClaim {
+  claimId: string;
+  requirementTitle: string;
+  clause: string;
+  kind: VerifiedClauseEvidence["kind"];
+  claimedVerdict: "PROVEN" | "DENIED";
+  verbatimQuote: string;
+  leadingContext?: string;
 }
 
-const DENIAL_CUE_RE =
-  /\b(?:no|not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|lack(?:s|ing)?|without|missing|unavailable|discontinued|only\s+(?:supports?|exports?|imports?|available\s+on)|instead\s+of|rather\s+than|fail(?:s|ed)?\s+to|limitation)\b/i;
-
-const POSITIVE_NEGATION_CUE_RE =
-  /\b(?:not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|unavailable|missing|lack(?:s|ing)?)\b|(?<!\bwith\s+)\bno\b(?!\s+(?:limit|limits|cap|caps|restriction|restrictions|watermark|watermarks|lag|latency|delay|loss|ads|fees|subscription|subscriptions|account|accounts|cloud|telemetry|flattening)\b)/i;
-
-const UNSHIPPED_FUTURE_CUE_RE =
-  /\b(?:coming\s+soon|on\s+(?:our|the)\s+roadmap|planned\s+for|not\s+yet|under\s+development|in\s+development|future\s+release|work\s+in\s+progress)\b/i;
-
-const TOPIC_STOPWORDS = new Set([
-  "ability", "allow", "allows", "also", "and", "app", "apps", "based", "best", "built",
-  "capability", "clean", "close", "control", "controls", "data", "direct", "document", "documents",
-  "each", "easy", "edit", "editing", "enable", "enables", "every", "fast", "feature", "features",
-  "file", "files", "for", "format", "formats", "free", "from", "full", "functionality", "good",
-  "handling", "have", "high", "history", "into", "less", "like", "made", "make", "makes",
-  "management", "mandatory", "many", "mode", "more", "most", "must", "native", "need", "needed",
-  "needs", "only", "onto", "open", "option", "options", "other", "over", "paid", "plus",
-  "processing", "provide", "provides", "pure", "read", "real", "rendering", "require", "required",
-  "requires", "sensitivity", "software", "some", "strictly", "such", "support", "supported",
-  "supports", "system", "than", "that", "the", "this", "tool", "tools", "true", "type", "under",
-  "user", "users", "using", "very", "well", "with", "without", "work", "working", "works",
-  "write", "zero",
-]);
-
-const CLAUSE_QUALIFIER_WORDS = new Set([
-  "accurate", "advanced", "automatic", "basic", "complete", "custom", "destructive", "editable",
-  "flexible", "independent", "instant", "intact", "interactive", "keep", "keeping", "live",
-  "local", "lossless", "maintain", "maintaining", "modern", "non", "nondestructive", "offline",
-  "precise", "preserve", "preserved", "preserving", "private", "proper", "reliable", "responsive",
-  "retain", "retained", "retaining", "seamless", "secure", "simple", "smooth", "unlimited",
-]);
-
-const IO_ACTION_WORDS = new Set([
-  "import", "imported", "importing", "imports",
-  "export", "exported", "exporting", "exports",
-  "open", "opened", "opening", "opens",
-  "load", "loaded", "loading", "loads",
-  "read", "reading", "reads",
-  "save", "saved", "saving", "saves",
-  "write", "writes", "writing", "written",
-]);
-
-function extractTopicTokens(text: string): string[] {
-  const raw = text.toLowerCase().match(/(?:\.[a-z0-9]{2,10}\b|\b[a-z0-9]{3,}\b)/g) ?? [];
-  const out: string[] = [];
-  for (const tok of raw) {
-    const clean = tok.replace(/^\./, "");
-    if (TOPIC_STOPWORDS.has(clean)) continue;
-    if (tok.startsWith(".") || clean.length >= 3) {
-      out.push(clean);
-    }
-  }
-  return out;
+export interface EntailmentDecision {
+  decision: "ACCEPT" | "REJECT";
+  reason: string;
 }
 
-function tokenPairMatches(ta: string, tb: string): boolean {
-  if (ta === tb) return true;
-  if (ta.length >= 4 && tb.length >= 4) {
-    if (ta.startsWith(tb) || tb.startsWith(ta)) return true;
-    if (ta.slice(0, 5) === tb.slice(0, 5) && ta.length >= 5 && tb.length >= 5) return true;
-  }
-  return false;
+export interface ValidateAuditEntailmentOptions {
+  /** Populates mechanically-verified PROVEN/DENIED claims for the blind Pass 2b judge. */
+  collectPendingClaims?: PendingEntailmentClaim[];
+  /** Applies blind Pass 2b ACCEPT/REJECT decisions per claimId (omitted claims fail closed). */
+  decisions?: ReadonlyMap<string, EntailmentDecision>;
 }
 
-function topicTokensOverlap(a: readonly string[], b: readonly string[]): boolean {
-  for (const ta of a) {
-    for (const tb of b) {
-      if (tokenPairMatches(ta, tb)) return true;
-    }
-  }
-  return false;
-}
-
-function extractCoreClauseGroups(clauseText: string): string[][] {
-  const normalized = normalizeForQuoteMatch(clauseText).replace(/\bnon-destructive\b/g, "nondestructive");
-  const rawTokens = normalized.match(/(?:\.[a-z0-9]{2,10}\b|[a-z0-9]{3,}(?:\/[a-z0-9]{3,})+|\b[a-z0-9]{3,}\b)/g) ?? [];
-  const groups: string[][] = [];
-  const seen = new Set<string>();
-  for (const raw of rawTokens) {
-    const alts = raw
-      .split("/")
-      .map((part) => part.replace(/^\./, ""))
-      .filter(
-        (clean) =>
-          (raw.startsWith(".") || clean.length >= 3) &&
-          !TOPIC_STOPWORDS.has(clean) &&
-          !CLAUSE_QUALIFIER_WORDS.has(clean) &&
-          !IO_ACTION_WORDS.has(clean),
-      );
-    if (!alts.length) continue;
-    const key = alts.join("|");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    groups.push(alts);
-  }
-  return groups;
-}
-
-function groupMatchesTokens(group: readonly string[], tokens: readonly string[]): boolean {
-  return group.some((alt) => tokens.some((tok) => tokenPairMatches(alt, tok)));
-}
-
-/**
- * Domain-agnostic verification that a verbatim quote offered for a `PROVEN`
- * capability clause actually supports that specific clause (using sibling-clause
- * distinctiveness, universal I/O action symmetry, and a local negation/lossy-
- * conversion contradiction guard) without relying on domain keyword tables.
- */
-export function quoteSupportsCapabilityClause(
-  rawQuote: string,
-  clauseText: string,
-  requirementTitle: string,
-  siblingClauses: readonly string[] = [],
-): { supported: true } | { supported: false; reason: "contradiction" | "missing_coverage" } {
-  const normQuote = normalizeForQuoteMatch(rawQuote);
-  if (!normQuote) return { supported: false, reason: "missing_coverage" };
-
-  const normClause = normalizeForQuoteMatch(clauseText);
-  const wantsImport = IMPORT_ACTION_RE.test(normClause);
-  const wantsExport = EXPORT_ACTION_RE.test(normClause);
-  if (wantsImport && !IMPORT_ACTION_RE.test(normQuote)) {
-    return { supported: false, reason: "missing_coverage" };
-  }
-  if (wantsExport && !EXPORT_ACTION_RE.test(normQuote)) {
-    return { supported: false, reason: "missing_coverage" };
-  }
-
-  const allClauseGroups = extractCoreClauseGroups(clauseText);
-  const siblingTokens = siblingClauses.flatMap((s) =>
-    extractCoreClauseGroups(s).flat(),
+export function buildEntailmentJudgeUserPrompt(claims: readonly PendingEntailmentClaim[]): string {
+  return JSON.stringify(
+    {
+      claims: claims.map((c) => ({
+        claimId: c.claimId,
+        requirementTitle: c.requirementTitle,
+        clause: c.clause,
+        kind: c.kind,
+        claimedVerdict: c.claimedVerdict,
+        verbatimQuote: c.verbatimQuote,
+        ...(c.leadingContext ? { leadingContext: c.leadingContext } : {}),
+      })),
+    },
+    null,
+    2,
   );
-  const distinctiveGroups =
-    siblingTokens.length > 0
-      ? allClauseGroups.filter((g) => !groupMatchesTokens(g, siblingTokens))
-      : allClauseGroups;
-  const requiredGroups = distinctiveGroups.length > 0 ? distinctiveGroups : allClauseGroups;
-
-  const quoteTokens = extractTopicTokens(normQuote);
-  const matchedGroups = requiredGroups.filter((g) => groupMatchesTokens(g, quoteTokens));
-
-  // Segment-local contradiction check runs before coverage threshold so an
-  // explicit contradiction ("all text converted to outlines", "layers retained
-  // as a single flattened image", "cannot import ...") is flagged directly
-  // rather than reported as merely missing evidence.
-  const segments = normQuote
-    .split(/(?:[.!?;]\s+|,\s*(?=(?:but|however|while|whereas|though|although|except|all)\b)|\s+(?=(?:but|however|while|whereas|though|although)\b))/i)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const targetGroups = matchedGroups.length > 0 ? matchedGroups : requiredGroups;
-  const relevantSegments =
-    targetGroups.length > 0
-      ? segments.filter((seg) => {
-          const segTokens = extractTopicTokens(seg);
-          return targetGroups.some((g) => groupMatchesTokens(g, segTokens));
-        })
-      : segments;
-  if (matchedGroups.length > 0 || requiredGroups.length === 0) {
-    const checkSegments = relevantSegments.length > 0 ? relevantSegments : segments;
-    const wantsEditableOrPreserved = EDITABLE_PRESERVATION_INTENT_RE.test(`${clauseText} ${requirementTitle}`);
-    if (wantsEditableOrPreserved && checkSegments.some((seg) => LOSSY_CONVERSION_CONTRADICTION_RE.test(seg))) {
-      return { supported: false, reason: "contradiction" };
-    }
-    if (checkSegments.every((seg) => POSITIVE_NEGATION_CUE_RE.test(seg))) {
-      return { supported: false, reason: "contradiction" };
-    }
-    if (checkSegments.some((seg) => UNSHIPPED_FUTURE_CUE_RE.test(seg))) {
-      return { supported: false, reason: "missing_coverage" };
-    }
-  }
-
-  if (requiredGroups.length > 0) {
-    const needed = Math.max(1, Math.ceil(requiredGroups.length * 0.6));
-    if (matchedGroups.length < needed) {
-      return { supported: false, reason: "missing_coverage" };
-    }
-  }
-
-  return { supported: true };
 }
 
-function extractExplicitFormats(rawText: string): string[] {
-  const exts = (rawText.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.slice(1).toLowerCase());
-  const acronyms = (rawText.match(/\b[A-Z]{2,6}\b/g) ?? [])
-    .map((a) => a.toLowerCase())
-    .filter(
-      (a) =>
-        !["ai", "ui", "ux", "os", "ip", "io", "id", "ok", "no", "or", "to", "us", "uk", "eu", "gb", "mb", "kb", "ms", "hz", "no", "not"].includes(a),
-    );
-  return [...new Set([...exts, ...acronyms])];
-}
-
-/**
- * Verifies that a quote offered for a `DENIED` verdict actually contradicts
- * the clause (preventing unrelated sentences like brush limitations from
- * turning an import requirement into `UNMET`).
- */
-export function quoteContradictsClause(
-  rawQuote: string,
-  clauseText: string,
-  requirementTitle: string,
-  kind: VerifiedClauseEvidence["kind"],
-  excludedSubject: string,
-  bound: NumericBound | null,
-  leadingContext = "",
-): boolean {
-  const normQuote = normalizeForQuoteMatch(rawQuote);
-  if (!normQuote) return false;
-  if (kind === "negative_exclusion") {
-    if (excludedSubject.length < 2 || quoteExcludesSubject(normQuote, excludedSubject)) return false;
-    return normQuote.split(EXCLUSION_CONTRAST_SPLIT_RE).some(segment =>
-      containsPhrase(segment, excludedSubject) &&
-      /\b(?:collects?|sends?|includes?|tracks?|requires?|mandatory|required|enabled|collected|transmitted|uses?)\b/.test(segment));
+export function parseEntailmentJudgments(
+  rawParsed: unknown,
+  expectedClaimIds: readonly string[],
+): Map<string, EntailmentDecision> {
+  if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+    throw new Error("Invalid entailment judgment JSON: expected object");
   }
-  const clause = normalizeForQuoteMatch(clauseText);
-  const topic = extractTopicTokens(clause);
-  const expectedFormats = new Set(extractExplicitFormats(`${clauseText} ${requirementTitle}`));
-  const isImport = IMPORT_ACTION_RE.test(clause);
-  const isExport = EXPORT_ACTION_RE.test(clause);
-  const rawSegments = rawQuote.split(/(?:[.!?;]\s+|\bbut\b|\bhowever\b)/i);
-  const relevantDenial = rawSegments.some((rawSegment) => {
-    const segment = normalizeForQuoteMatch(rawSegment);
-    if (!DENIAL_CUE_RE.test(segment)) return false;
-    if (isImport && !isExport && !IMPORT_ACTION_RE.test(segment)) return false;
-    if (isExport && !isImport && !EXPORT_ACTION_RE.test(segment)) return false;
-    // Block unrelated-format denials (e.g. "Cannot import PSD files" for an .afdesign requirement).
-    const deniedFormats = extractExplicitFormats(rawSegment);
-    if (
-      expectedFormats.size > 0 &&
-      deniedFormats.length > 0 &&
-      !deniedFormats.some((f) => expectedFormats.has(f))
-    ) {
-      return false;
+  const obj = rawParsed as Record<string, unknown>;
+  if (!Array.isArray(obj.decisions)) {
+    throw new Error("Invalid entailment judgment JSON: missing decisions array");
+  }
+  const expected = new Set(expectedClaimIds);
+  const result = new Map<string, EntailmentDecision>();
+  for (const item of obj.decisions) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const claimId = typeof rec.claimId === "string" ? rec.claimId.trim() : "";
+    if (!claimId || !expected.has(claimId) || result.has(claimId)) continue;
+    const decision = rec.decision === "ACCEPT" ? "ACCEPT" : "REJECT";
+    const reason = typeof rec.reason === "string" ? rec.reason.replace(/\s+/g, " ").trim().slice(0, 180) : "";
+    result.set(claimId, { decision, reason });
+  }
+  for (const id of expectedClaimIds) {
+    if (!result.has(id)) {
+      result.set(id, { decision: "REJECT", reason: "Entailment check omitted this claim." });
     }
-    const segTokens = extractTopicTokens(segment);
-    if (topicTokensOverlap(topic, segTokens)) return true;
-    // Allow title-level format/product tokens when the clause uses a shorter alias
-    // (e.g. clause "Import .afdesign files" vs quote "Affinity files aren't supported for import").
-    const titleTokens = extractTopicTokens(requirementTitle);
-    return (isImport || isExport) && topicTokensOverlap(titleTokens, segTokens);
-  });
-  if (kind !== "measured_benchmark" || !bound) return relevantDenial;
-  const target = normalizeMeasurementUnit(bound.unit);
-  if (!target) return false;
-  const count = referenceCount(requirementTitle);
-  if (count !== undefined && referenceCount(normQuote) !== count) return false;
-  if (/\bsearch\b/.test(clause) && !/\b(?:search\w*|query|lookup)\b/.test(normQuote)) return false;
-  if (!topicTokensOverlap(topic, extractTopicTokens(normQuote))) return false;
-  const measured = extractMeasurementsFromText(rawQuote, leadingContext).filter(m => m.family === target.family);
-  if (!measured.length) return relevantDenial;
-  // Failure to establish a bound is not a contradiction. Require evidence
-  // for the complementary bound, preserving strict vs inclusive limits.
-  const opposite = { "<": ">=", "<=": ">", ">": "<=", ">=": "<" } as const;
-  return quoteMatchesNumericBound(rawQuote, { ...bound, operator: opposite[bound.operator] }, leadingContext);
-}
-
-function referenceCount(text: string): number | undefined {
-  const m = /\b(\d[\d,]*)\s*(k)?\s+(?:references?|citations?|records?|items?|entries)\b/i.exec(text);
-  return m ? Number(m[1].replaceAll(",", "")) * (m[2] ? 1000 : 1) : undefined;
+  }
+  return result;
 }
 
 function findQuoteLeadingContext(quote: string | null | undefined, passage: string | null | undefined): string {
@@ -2109,17 +1888,17 @@ export interface AuditCandidateDiagnostic {
   rejections: {
     untrustedSource: number;
     missingQuote: number;
-    missingCoverage: number;
-    contradiction: number;
     numericBound: number;
     exclusionPolarity: number;
+    entailmentRejected: number;
   };
 }
 
 // The manual importer is intentionally forgiving. A verifier response must be a
 // complete audit of the extracted candidates, never a replacement or partial list.
-// Enforces mandatory Pass-0 clauseId coverage, verbatim quote grounding,
-// deterministic numeric bound comparison, and strips third-party directory URLs.
+// Enforces the 5 mechanical invariants deterministically (attribution, verbatim
+// quote existence, mandatory Pass-0 clauseId coverage, unit-normalized numeric
+// math, and state safety) while delegating semantic entailment to Pass 2b.
 export function validateAudit(
   raw: string,
   drafts: AuditDraft[],
@@ -2127,6 +1906,7 @@ export function validateAudit(
   snippets: readonly SearchSnippet[] = [],
   decomposedRequirements?: readonly DecomposedRequirement[],
   diagnosticsOut?: AuditCandidateDiagnostic[],
+  entailmentOptions?: ValidateAuditEntailmentOptions,
 ): AlternativeCandidate[] {
   const obj = JSON.parse(raw);
   const parsed = parseAlternativesImportJson(raw, requirements);
@@ -2218,10 +1998,9 @@ export function validateAudit(
       rejections: {
         untrustedSource: 0,
         missingQuote: 0,
-        missingCoverage: 0,
-        contradiction: 0,
         numericBound: 0,
         exclusionPolarity: 0,
+        entailmentRejected: 0,
       },
     };
 
@@ -2260,11 +2039,11 @@ export function validateAudit(
       const title = requirementTitles.get(cell.requirementKey) ?? "";
       const rawTitle = requirementRawTitles.get(cell.requirementKey) ?? "";
       const specBounds = extractNumericBoundsFromRequirement(rawTitle);
-      const contradictedClauses: string[] = [];
+      const entailmentRejectionReasons: string[] = [];
 
       const verifySingleClause = (
         cl: VerifiedClauseEvidence,
-        siblingClauses: readonly string[],
+        clauseKey: string,
         authoritative?: MandatoryClauseSpec,
       ): VerifiedClauseEvidence => {
         const effectiveClause = authoritative?.clause ?? cl.clause;
@@ -2303,6 +2082,7 @@ export function validateAudit(
         if (cl.verdict === "UNPROVEN") return base;
         const quote = normalizeForQuoteMatch(cl.verbatimQuote ?? "");
         const unproven: VerifiedClauseEvidence = { ...base, verdict: "UNPROVEN" };
+        // Mechanical gate 1: trusted candidate/edition attribution
         const trustedClauseSource = Boolean(
           cl.sourceUrl &&
           isTrustedCandidateSourceUrl(
@@ -2317,6 +2097,7 @@ export function validateAudit(
           diag.rejections.untrustedSource += 1;
           return unproven;
         }
+        // Mechanical gate 2: exact verbatim quote presence in retrieved passage
         const matchedPassage = trustedClauseSource
           ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
           : undefined;
@@ -2325,67 +2106,40 @@ export function validateAudit(
           return unproven;
         }
         const leadingContext = findQuoteLeadingContext(cl.verbatimQuote, matchedPassage);
-        if (cl.verdict === "DENIED") {
-          if (effectiveKind === "negative_exclusion") {
-            if (
-              effectiveSubject.length < 2 ||
-              ![title, normalizeForQuoteMatch(effectiveClause), quote].every((t) => containsPhrase(t, effectiveSubject))
-            ) {
-              diag.rejections.exclusionPolarity += 1;
-              return unproven;
-            }
-          }
-          if (
-            !quoteContradictsClause(
-              cl.verbatimQuote ?? "",
-              effectiveClause,
-              rawTitle,
-              effectiveKind,
-              effectiveSubject,
-              effectiveBound,
-              leadingContext,
-            )
-          ) {
-            diag.rejections.missingCoverage += 1;
-            return unproven;
-          }
-          return base;
-        }
-        if (effectiveKind === "capability" && cl.verdict === "PROVEN") {
-          const support = quoteSupportsCapabilityClause(
-            cl.verbatimQuote ?? "",
-            effectiveClause,
-            rawTitle,
-            siblingClauses,
-          );
-          if (!support.supported) {
-            if (support.reason === "contradiction") {
-              diag.rejections.contradiction += 1;
-              contradictedClauses.push(effectiveClause);
-            } else {
-              diag.rejections.missingCoverage += 1;
-            }
-            return unproven;
-          }
-        }
-        if (effectiveKind === "measured_benchmark" && cl.verdict === "PROVEN") {
-          if (effectiveBound) {
-            if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound, leadingContext)) {
+
+        // Mechanical gate 3: deterministic unit-normalized numeric bounds
+        if (effectiveKind === "measured_benchmark") {
+          if (cl.verdict === "PROVEN") {
+            if (effectiveBound) {
+              if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound, leadingContext)) {
+                diag.rejections.numericBound += 1;
+                return unproven;
+              }
+            } else if (effectiveUnitFamily) {
+              if (!extractMeasurementsFromText(cl.verbatimQuote ?? "", leadingContext).some((m) => m.family === effectiveUnitFamily)) {
+                diag.rejections.numericBound += 1;
+                return unproven;
+              }
+            } else if (!MEASURED_VALUE_WITH_UNIT_RE.test(quote)) {
               diag.rejections.numericBound += 1;
               return unproven;
             }
-          } else if (effectiveUnitFamily) {
-            // Block cross-dimension numbers (e.g. "40 MB download size" proving a "time" latency benchmark).
-            if (!extractMeasurementsFromText(cl.verbatimQuote ?? "", leadingContext).some((m) => m.family === effectiveUnitFamily)) {
-              diag.rejections.numericBound += 1;
-              return unproven;
+          } else if (cl.verdict === "DENIED" && effectiveBound) {
+            const target = normalizeMeasurementUnit(effectiveBound.unit);
+            const measured = target
+              ? extractMeasurementsFromText(cl.verbatimQuote ?? "", leadingContext).filter((m) => m.family === target.family)
+              : [];
+            if (measured.length > 0) {
+              const opposite = { "<": ">=", "<=": ">", ">": "<=", ">=": "<" } as const;
+              if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", { ...effectiveBound, operator: opposite[effectiveBound.operator] }, leadingContext)) {
+                diag.rejections.numericBound += 1;
+                return unproven;
+              }
             }
-          } else if (!MEASURED_VALUE_WITH_UNIT_RE.test(quote)) {
-            // A version, sample count or product number is not a measured value.
-            diag.rejections.numericBound += 1;
-            return unproven;
           }
         }
+
+        // Mechanical gate 4: negative exclusion subject presence & local polarity
         if (effectiveKind === "negative_exclusion") {
           if (
             effectiveSubject.length < 2 ||
@@ -2394,9 +2148,34 @@ export function validateAudit(
             diag.rejections.exclusionPolarity += 1;
             return unproven;
           }
-          // Proving an exclusion requires negation/absence polarity bound to the subject's own local clause.
           if (cl.verdict === "PROVEN" && !quoteExcludesSubject(quote, effectiveSubject)) {
             diag.rejections.exclusionPolarity += 1;
+            return unproven;
+          }
+          if (cl.verdict === "DENIED" && quoteExcludesSubject(quote, effectiveSubject)) {
+            diag.rejections.exclusionPolarity += 1;
+            return unproven;
+          }
+        }
+
+        // Blind Pass 2b entailment audit: collect pending claims or apply judge decisions.
+        const claimId = `C${index}:${cell.requirementKey}:${clauseKey}`;
+        if (entailmentOptions?.collectPendingClaims) {
+          entailmentOptions.collectPendingClaims.push({
+            claimId,
+            requirementTitle: rawTitle,
+            clause: effectiveClause,
+            kind: effectiveKind,
+            claimedVerdict: cl.verdict,
+            verbatimQuote: cl.verbatimQuote ?? "",
+            ...(leadingContext ? { leadingContext } : {}),
+          });
+        }
+        if (entailmentOptions?.decisions) {
+          const judged = entailmentOptions.decisions.get(claimId);
+          if (!judged || judged.decision !== "ACCEPT") {
+            diag.rejections.entailmentRejected += 1;
+            if (judged?.reason) entailmentRejectionReasons.push(judged.reason);
             return unproven;
           }
         }
@@ -2428,14 +2207,10 @@ export function validateAudit(
               sourceUrl: null,
             };
           }
-          const siblings = mandatory.filter((m) => m.clauseId !== spec.clauseId).map((m) => m.clause);
-          return verifySingleClause(ans, siblings, spec);
+          return verifySingleClause(ans, spec.clauseId, spec);
         });
       } else {
-        checked = clauses.map((cl, idx) => {
-          const siblings = clauses.filter((_, j) => j !== idx).map((other) => other.clause);
-          return verifySingleClause(cl, siblings);
-        });
+        checked = clauses.map((cl, idx) => verifySingleClause(cl, cl.clauseId || `idx${idx}`));
       }
 
       const denied = checked.find(cl => cl.verdict === "DENIED");
@@ -2449,10 +2224,6 @@ export function validateAudit(
       }
       const proven = checked.filter(cl => cl.verdict === "PROVEN");
       const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
-      const missingEvidenceReason = cell.status === "MET" && !missing.length ? hasRequiredEvidence(title, rawTitle, proven) : null;
-      if (missingEvidenceReason) {
-        return finalize(unknown(missingEvidenceReason));
-      }
       // Every explicit numeric threshold in the original requirement must be satisfied by at least one proven quote.
       const unsatisfiedSpecBounds = specBounds.filter(
         (sb) => !proven.some((cl) => {
@@ -2460,44 +2231,19 @@ export function validateAudit(
             ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
             : undefined;
           const ctx = findQuoteLeadingContext(cl.verbatimQuote, matched);
-          const quote = normalizeForQuoteMatch(cl.verbatimQuote ?? "");
-          if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb, ctx)) return false;
-          if (normalizeMeasurementUnit(sb.unit)?.family !== "time") return true;
-          // Associate each time limit with its own action, even if two limits
-          // share a unit. A number for startup cannot prove search speed.
-          const actions = title.split(/\s+and\s+|[;]/).filter(part =>
-            extractNumericBoundsFromRequirement(part).some(b =>
-              b.operator === sb.operator && b.value === sb.value && b.unit === sb.unit));
-          for (const part of actions) {
-            if (/\bstartup\b/.test(part) && !/\b(?:startup|start-up|launch)\b/.test(quote)) return false;
-            if (!/\bsearch\b/.test(part)) continue;
-            if (!/\b(?:search(?:es|ing)?|query|lookup)\b/.test(quote) &&
-                !(/\bsearch\s+$/.test(ctx) && /^latency\b/.test(quote))) return false;
-            const count = referenceCount(part);
-            if (count !== undefined) {
-              // Accept an immediately adjoining workload even if the quoted
-              // substring stops at the unit. Never borrow a different sentence.
-              const page = normalizeForQuoteMatch(matched ?? "");
-              const pos = page.indexOf(quote);
-              const suffix = pos < 0 ? "" : page.slice(pos + quote.length).match(
-                /^\s+(?:on|across|for|with)\s+\d[\d,]*\s*k?\s+\w+/,
-              )?.[0] ?? "";
-              if (referenceCount(quote + suffix) !== count) return false;
-            }
-          }
-          return true;
+          return quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb, ctx);
         }),
       );
-      // Do not upgrade a cautious verifier rating or attach a different page to its proof.
+      // Mechanical gate 5: never upgrade a cautious verifier rating or attach an unverified page.
       if (cell.status === "MET" && !missing.length && !unsatisfiedSpecBounds.length && proven.length &&
           (!cell.sourceUrl || proven.some(cl => cl.sourceUrl === cell.sourceUrl))) {
         return finalize({ ...cell, sourceUrl: cell.sourceUrl ?? proven[0].sourceUrl });
       }
-      const contradictionNote = contradictedClauses.length
-        ? `Contradictory quote for: ${contradictedClauses.join("; ")}.`
+      const entailmentNote = entailmentRejectionReasons.length
+        ? entailmentRejectionReasons.join(" ")
         : null;
       const reason =
-        contradictionNote ??
+        entailmentNote ??
         (missing.length
           ? "Unverified clauses: " + missing.map(cl => cl.clause).join("; ") + "."
           : unsatisfiedSpecBounds.length
@@ -3064,6 +2810,49 @@ export function createDiscoveryProviderAdapter(
             geminiResponseSchema: VERIFIER_RESPONSE_SCHEMA,
           },
         );
+        // Mechanical pre-pass: collect only mechanically-valid PROVEN/DENIED claims
+        // (trusted source + verbatim quote + numeric bounds + exclusion polarity).
+        const pendingClaims: PendingEntailmentClaim[] = [];
+        validateAudit(
+          verifiedRaw,
+          drafts,
+          input.requirements,
+          snippets,
+          decomposedRequirements,
+          undefined,
+          { collectPendingClaims: pendingClaims },
+        );
+
+        // Pass 2b (blind entailment judge): runs ONLY when at least one PROVEN or
+        // DENIED claim survived mechanical verification; sees isolated (clause, quote)
+        // pairs with no product names, URLs, or matrix bias.
+        let entailmentDecisions: Map<string, EntailmentDecision> | undefined;
+        let entailmentAccepted = 0;
+        let entailmentRejected = 0;
+        if (pendingClaims.length > 0) {
+          const entailmentRaw = await callConfiguredSpecTextModel(
+            ENTAILMENT_JUDGE_SYSTEM_PROMPT,
+            buildEntailmentJudgeUserPrompt(pendingClaims),
+            verifierAiConfig,
+            fetchImpl,
+            {
+              stage: "entailment",
+              maxOutputTokens: 2048,
+              geminiThinkingLevel: discoveryConfig.verifierThinkingLevel,
+              geminiThinkingBudget: discoveryConfig.verifierThinkingBudget,
+              geminiResponseSchema: ENTAILMENT_JUDGE_RESPONSE_SCHEMA,
+            },
+          );
+          entailmentDecisions = parseEntailmentJudgments(
+            extractJsonObjectFromText(entailmentRaw),
+            pendingClaims.map((c) => c.claimId),
+          );
+          for (const entry of entailmentDecisions.values()) {
+            if (entry.decision === "ACCEPT") entailmentAccepted += 1;
+            else entailmentRejected += 1;
+          }
+        }
+
         const candidateDiagnostics: AuditCandidateDiagnostic[] = [];
         const auditedCandidates = validateAudit(
           verifiedRaw,
@@ -3072,6 +2861,7 @@ export function createDiscoveryProviderAdapter(
           snippets,
           decomposedRequirements,
           candidateDiagnostics,
+          entailmentDecisions ? { decisions: entailmentDecisions } : undefined,
         );
         const candidates = enforceRetrievedSourceUrls(auditedCandidates, snippets).filter((c) => c.url);
         console.info(
@@ -3089,6 +2879,9 @@ export function createDiscoveryProviderAdapter(
             pass0Requirements: decomposedRequirements.length,
             pass0Clauses: decomposedRequirements.reduce((acc, r) => acc + r.clauses.length, 0),
             pass1Drafts: drafts.length,
+            entailmentClaimsChecked: pendingClaims.length,
+            entailmentAccepted,
+            entailmentRejected,
             finalCandidates: candidates.length,
             candidates: candidateDiagnostics,
           }),
