@@ -125,7 +125,7 @@ const DECOMPOSER_SYSTEM_PROMPT = [
   "  * Split bidirectional actions (e.g., import and export, read and write, two-way sync) into separate clauses.",
   "  * Split bundled capabilities or hardware attributes (e.g., pressure, tilt, and low latency; layers and undo/redo) into separate clauses.",
   "  * Split fidelity, scope, or mode qualifiers (e.g., lossless, layer-preserving, offline, local-only) into their own clause when they constrain an action.",
-  "  * Split distinct exclusions (e.g., no telemetry and no mandatory cloud account) into separate `negative_exclusion` clauses, each with `excludedSubject` set to the concise core noun phrase copied from the requirement—omit leading modality/quantifier words like \"mandatory\", \"required\", \"any\", or \"strictly\" (e.g., \"telemetry\", \"cloud account\", \"AI\").",
+  "  * Split distinct exclusions (e.g., no telemetry and no mandatory cloud account) into separate `negative_exclusion` clauses. Keep any obligation qualifier in `clause` (e.g., \"No mandatory cloud account\"), while setting `excludedSubject` to the concise core noun phrase copied from the requirement—omit leading modality/quantifier words like \"mandatory\", \"required\", \"any\", or \"strictly\" (e.g., \"telemetry\", \"cloud account\", \"AI\").",
   "- Set `kind` strictly:",
   "  * `measured_benchmark`: ANY latency, speed, startup time, frame rate, refresh rate, memory, file size, throughput, battery, or percentage target—whether quantitative (\"under 50 ms\", \">= 120 Hz\") or qualitative (\"low latency\", \"fast startup\").",
   "  * `negative_exclusion`: ANY explicit absence/ban requirement (\"no telemetry\", \"no AI\", \"no cloud\", \"no ads\").",
@@ -343,11 +343,13 @@ function recordUsage(
   usage?: TokenCounts,
   queries?: number,
   modelVersion?: unknown,
+  requestedModel?: string,
 ) {
   const count = (n?: number) => Number.isSafeInteger(n) && n! >= 0 ? n : undefined;
-  const model = sanitizeModelVersion(modelVersion);
-  if (usage || model) console.info(JSON.stringify({
-    event: "ai.discovery.usage", stage, model, input: count(usage?.promptTokenCount),
+  const model = sanitizeModelVersion(modelVersion) ?? null;
+  const requested = sanitizeModelVersion(requestedModel);
+  if (usage || model || requested) console.info(JSON.stringify({
+    event: "ai.discovery.usage", stage, model, requestedModel: requested, input: count(usage?.promptTokenCount),
     output: count(usage?.candidatesTokenCount), thinking: count(usage?.thoughtsTokenCount), queries: count(queries),
   }));
 }
@@ -603,7 +605,7 @@ async function callConfiguredSpecTextModel(
       modelVersion?: string;
     };
     if (stage) {
-      recordUsage(stage, data.usageMetadata, undefined, data.modelVersion ?? aiConfig.specModel);
+      recordUsage(stage, data.usageMetadata, undefined, data.modelVersion, aiConfig.specModel);
     }
     const text =
       data.candidates?.[0]?.content?.parts
@@ -1109,7 +1111,7 @@ const MEASUREMENT_SCAN_RE = new RegExp(
 const MEASURED_VALUE_WITH_UNIT_RE =
   /\b\d+(?:[.,]\d+)?\s*(?:[µμumn]?s|(?:milli|micro|nano)?seconds?|sec|fps|[kmg]?hz|[kmgt]?i?b|[kmgt]?bytes?|minutes?|hours?|watts?|[km]?bps|%)(?![\p{L}\p{N}])/iu;
 
-export function extractMeasurementsFromText(text: string): ExtractedMeasurement[] {
+export function extractMeasurementsFromText(text: string, leadingContext = ""): ExtractedMeasurement[] {
   const out: ExtractedMeasurement[] = [];
   MEASUREMENT_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1129,7 +1131,10 @@ export function extractMeasurementsFromText(text: string): ExtractedMeasurement[
     const matchStart = hasAndSeparator
       ? match.index + full.indexOf(secondNumRaw)
       : match.index;
-    const modifier = detectDirectionModifier(text.slice(0, matchStart));
+    const localPrefix = text.slice(0, matchStart);
+    const modifier = detectDirectionModifier(
+      leadingContext && !/[.;!?]/.test(localPrefix) ? `${leadingContext}${localPrefix}` : localPrefix,
+    );
 
     if (effectiveFirstRaw) {
       const firstVal = parseNumericToken(effectiveFirstRaw);
@@ -1169,11 +1174,15 @@ export function extractNumericBoundsFromRequirement(text: string): NumericBound[
  * unknown, no matching measurement appears in the quote, a range endpoint
  * violates the bound, or a directional qualifier contradicts the bound.
  */
-export function quoteMatchesNumericBound(quote: string, bound: NumericBound): boolean {
+export function quoteMatchesNumericBound(
+  quote: string,
+  bound: NumericBound,
+  leadingContext = "",
+): boolean {
   if (!Number.isFinite(bound.value)) return false;
   const boundNorm = normalizeMeasurementUnit(bound.unit);
   if (!boundNorm) return false;
-  const matching = extractMeasurementsFromText(quote).filter((m) => m.family === boundNorm.family);
+  const matching = extractMeasurementsFromText(quote, leadingContext).filter((m) => m.family === boundNorm.family);
   if (matching.length === 0) return false;
 
   const boundBase = bound.value * boundNorm.factor;
@@ -1259,8 +1268,44 @@ export function normalizeExcludedSubject(raw: string): string {
 const EXCLUSION_POLARITY_RE =
   /\b(?:no|not|never|zero|without|none|neither|nor|free\s+of|absence\s+of|does\s+not|doesn't|do\s+not|don't|cannot|can't|won't|will\s+not|excludes?|excluded|omits?|collects?\s+nothing|zero-[\p{L}]+|[\p{L}]+-free)\b/iu;
 
+const EXCLUSION_CONTRAST_SPLIT_RE =
+  /[.;!?]|\s-\s|\b(?:but|however|although|though|while|whereas|yet)\b/i;
+
+const EXCLUSION_AFFIRMATIVE_PREDICATE_RE =
+  /\b(?:(?:is|are)\s+(?:required|mandatory|needed|collected|enabled|included)|requires?|collects?|includes?)\b/i;
+
 export function quoteExpressesExclusion(quote: string): boolean {
   return EXCLUSION_POLARITY_RE.test(normalizeForQuoteMatch(quote));
+}
+
+/**
+ * Verifies that the exclusion polarity attaches to the SAME local clause as
+ * `subject`, preventing unrelated negations (e.g. "We show no ads but a cloud
+ * account is required" or "We show no ads, a cloud account is required") from
+ * proving absence of `subject`.
+ */
+export function quoteExcludesSubject(quote: string, subject: string): boolean {
+  const normQuote = normalizeForQuoteMatch(quote);
+  const normSubject = normalizeExcludedSubject(subject);
+  if (!normQuote || normSubject.length < 2) return false;
+  const segments = normQuote.split(EXCLUSION_CONTRAST_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
+  for (const seg of segments) {
+    if (!containsPhrase(seg, normSubject)) continue;
+    if (!EXCLUSION_POLARITY_RE.test(seg)) continue;
+    const commaParts = seg.split(",").map((s) => s.trim()).filter(Boolean);
+    if (commaParts.length > 1) {
+      const subjectPart = commaParts.find((p) => containsPhrase(p, normSubject));
+      if (
+        subjectPart &&
+        !EXCLUSION_POLARITY_RE.test(subjectPart) &&
+        EXCLUSION_AFFIRMATIVE_PREDICATE_RE.test(subjectPart)
+      ) {
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1394,12 +1439,25 @@ export function parseRequirementDecomposition(
       });
     }
 
-    // Authoritative spec-level numeric bounds: reject any Pass-0 clause that weakens or flips
-    // an explicit threshold stated in the original requirement, and bind omitted single bounds.
+    // Authoritative spec-level numeric bounds: reject Pass-0 bounds that weaken or flip
+    // an explicit threshold stated in the original requirement, while permitting multiple
+    // distinct valid bounds in the same unit family (e.g., startup < 2s AND search < 50ms).
     const reqBounds = extractNumericBoundsFromRequirement(reqRef.title);
     for (const specBound of reqBounds) {
-      for (const cl of clauses) {
-        if (cl.numericBound && isNumericBoundWeakened(cl.numericBound, specBound)) {
+      const specFamily = normalizeMeasurementUnit(specBound.unit)?.family;
+      if (!specFamily) continue;
+      const specBoundsInFamily = reqBounds.filter(
+        (b) => normalizeMeasurementUnit(b.unit)?.family === specFamily,
+      );
+      const clauseBoundsInFamily = clauses
+        .map((c) => c.numericBound)
+        .filter((b): b is NumericBound => Boolean(b && normalizeMeasurementUnit(b.unit)?.family === specFamily));
+      if (clauseBoundsInFamily.length > 0) {
+        if (specBoundsInFamily.length === 1) {
+          if (clauseBoundsInFamily.some((cb) => isNumericBoundWeakened(cb, specBound))) {
+            throw new Error("Invalid requirement decomposition");
+          }
+        } else if (!clauseBoundsInFamily.some((cb) => !isNumericBoundWeakened(cb, specBound))) {
           throw new Error("Invalid requirement decomposition");
         }
       }
@@ -1450,6 +1508,23 @@ export function quoteAppearsInPassage(
   if (quote.length > 260 || normQuote.length < 10 || normQuote.split(" ").length > 25) return false;
   const normPassage = normalizeForQuoteMatch(passage);
   return containsPhrase(normPassage, normQuote);
+}
+
+function findQuoteLeadingContext(quote: string | null | undefined, passage: string | null | undefined): string {
+  if (!quote || !passage) return "";
+  const normQuote = normalizeForQuoteMatch(quote).replace(/^[.,;:!?'"()\[\]]+|[.,;:!?'"()\[\]]+$/g, "");
+  const normPassage = normalizeForQuoteMatch(passage);
+  if (!normQuote || !normPassage) return "";
+  const word = /[\p{L}\p{N}_]/u;
+  for (let i = normPassage.indexOf(normQuote); i >= 0; i = normPassage.indexOf(normQuote, i + 1)) {
+    if (
+      !(word.test(normQuote[0]) && word.test(normPassage[i - 1] ?? "")) &&
+      !(word.test(normQuote.at(-1)!) && word.test(normPassage[i + normQuote.length] ?? ""))
+    ) {
+      return normPassage.slice(Math.max(0, i - 32), i);
+    }
+  }
+  return "";
 }
 
 function containsPhrase(text: string, phrase: string): boolean {
@@ -1653,11 +1728,14 @@ export function validateAudit(
           cl.numericBound ??
           (clauseBounds.length === 1 ? clauseBounds[0] : null) ??
           (effectiveKind === "measured_benchmark" && specBounds.length === 1 ? specBounds[0] : null);
-        // Never allow a weakened Pass-0 or Pass-2 bound to relax an explicit original-spec threshold.
+        // Never allow a weakened Pass-0 or Pass-2 bound to relax a single explicit original-spec threshold in that family.
         if (effectiveBound) {
-          const stricterSpecBound = specBounds.find((sb) => isNumericBoundWeakened(effectiveBound!, sb));
-          if (stricterSpecBound) {
-            effectiveBound = stricterSpecBound;
+          const effFamily = normalizeMeasurementUnit(effectiveBound.unit)?.family;
+          const familySpecBounds = effFamily
+            ? specBounds.filter((sb) => normalizeMeasurementUnit(sb.unit)?.family === effFamily)
+            : [];
+          if (familySpecBounds.length === 1 && isNumericBoundWeakened(effectiveBound, familySpecBounds[0])) {
+            effectiveBound = familySpecBounds[0];
           }
         }
         const effectiveUnitFamily =
@@ -1677,19 +1755,20 @@ export function validateAudit(
         if (cl.verdict === "UNPROVEN") return base;
         const quote = normalizeForQuoteMatch(cl.verbatimQuote ?? "");
         const unproven: VerifiedClauseEvidence = { ...base, verdict: "UNPROVEN" };
-        if (
-          !cl.sourceUrl ||
-          extractCandidateIdentityKey(cl.sourceUrl) !== candIdentity ||
-          !lookupPassage(cl.sourceUrl)?.some((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
-        ) {
+        const matchedPassage =
+          cl.sourceUrl && extractCandidateIdentityKey(cl.sourceUrl) === candIdentity
+            ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
+            : undefined;
+        if (!matchedPassage) {
           return unproven;
         }
+        const leadingContext = findQuoteLeadingContext(cl.verbatimQuote, matchedPassage);
         if (effectiveKind === "measured_benchmark" && cl.verdict === "PROVEN") {
           if (effectiveBound) {
-            if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound)) return unproven;
+            if (!quoteMatchesNumericBound(cl.verbatimQuote ?? "", effectiveBound, leadingContext)) return unproven;
           } else if (effectiveUnitFamily) {
             // Block cross-dimension numbers (e.g. "40 MB download size" proving a "time" latency benchmark).
-            if (!extractMeasurementsFromText(cl.verbatimQuote ?? "").some((m) => m.family === effectiveUnitFamily)) {
+            if (!extractMeasurementsFromText(cl.verbatimQuote ?? "", leadingContext).some((m) => m.family === effectiveUnitFamily)) {
               return unproven;
             }
           } else if (!MEASURED_VALUE_WITH_UNIT_RE.test(quote)) {
@@ -1704,8 +1783,8 @@ export function validateAudit(
           ) {
             return unproven;
           }
-          // Proving an exclusion requires negation/absence polarity (blocks "we collect telemetry" proving "no telemetry").
-          if (cl.verdict === "PROVEN" && !quoteExpressesExclusion(quote)) {
+          // Proving an exclusion requires negation/absence polarity bound to the subject's own local clause.
+          if (cl.verdict === "PROVEN" && !quoteExcludesSubject(quote, effectiveSubject)) {
             return unproven;
           }
         }
@@ -1749,7 +1828,13 @@ export function validateAudit(
       const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
       // Every explicit numeric threshold in the original requirement must be satisfied by at least one proven quote.
       const unsatisfiedSpecBounds = specBounds.filter(
-        (sb) => !proven.some((cl) => quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb)),
+        (sb) => !proven.some((cl) => {
+          const matched = cl.sourceUrl
+            ? lookupPassage(cl.sourceUrl)?.find((p) => quoteAppearsInPassage(cl.verbatimQuote, p))
+            : undefined;
+          const ctx = findQuoteLeadingContext(cl.verbatimQuote, matched);
+          return quoteMatchesNumericBound(cl.verbatimQuote ?? "", sb, ctx);
+        }),
       );
       // Do not upgrade a cautious verifier rating or attach a different page to its proof.
       if (cell.status === "MET" && !missing.length && !unsatisfiedSpecBounds.length && proven.length &&
@@ -1987,7 +2072,7 @@ async function runGeminiGroundedDiscovery(
   });
   const text = parts.map((p, i) => offsets[i] ? p.text : "").join("");
   const meta = first?.groundingMetadata;
-  recordUsage("grounding", data.usageMetadata, meta?.webSearchQueries?.length, data.modelVersion ?? discoveryConfig.model);
+  recordUsage("grounding", data.usageMetadata, meta?.webSearchQueries?.length, data.modelVersion, discoveryConfig.model);
   const suggestions = meta?.searchEntryPoint?.renderedContent;
   const sources = (meta?.groundingChunks ?? []).map(({ web }) => {
     const uri = web?.uri;

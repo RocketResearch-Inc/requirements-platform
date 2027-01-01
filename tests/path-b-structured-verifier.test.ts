@@ -20,6 +20,7 @@ import {
   normalizeExcludedSubject,
   parseRequirementDecomposition,
   quoteAppearsInPassage,
+  quoteExcludesSubject,
   quoteExpressesExclusion,
   quoteMatchesNumericBound,
   resolveGeminiThinkingBudget,
@@ -50,7 +51,8 @@ test("Exa discovery config defaults to 2-pass verified non-transient mode and su
   assert.equal(exa.provider, "exa");
   assert.equal(exa.transientOnly, false);
   assert.equal(exa.verifyClaims, true);
-  assert.equal(exa.verifierModel, "gemini-3.5-flash");
+  // Defaults to aiConfig.specModel (gemini-3.5-flash-lite) unless AI_DISCOVERY_VERIFIER_MODEL is set
+  assert.equal(exa.verifierModel, null);
   assert.match(discoveryProcessorName("exa", { specProvider: "gemini" }), /Exa Search.*Gemini/);
 
   const tavilyVerified = loadAiDiscoveryConfig({
@@ -1145,12 +1147,12 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
       AI_DISCOVERY_ENABLED: "true",
       AI_DISCOVERY_PROVIDER: "exa",
       EXA_API_KEY: "exa-test",
+      AI_DISCOVERY_VERIFIER_MODEL: "gemini-3.8-flash",
       AI_DISCOVERY_VERIFIER_THINKING_LEVEL: "medium",
     },
     { aiConfig: aiCfg },
   );
-  // Defaults automatically to gemini-3.5-flash when AI_SPEC_PROVIDER=gemini
-  assert.equal(discCfg.verifierModel, "gemini-3.5-flash");
+  assert.equal(discCfg.verifierModel, "gemini-3.8-flash");
   assert.equal(discCfg.verifierThinkingLevel, "medium");
 
   const reqs = buildMatrixRequirementRefs([{ title: "Offline export to PDF", priority: "MUST_HAVE" }]);
@@ -1187,7 +1189,7 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
       const idx = seenGeminiCalls.length;
       if (idx === 1) {
         return Response.json({
-          modelVersion: "gemini-3.5-flash-lite-001",
+          // Deliberately omit modelVersion to confirm telemetry logs null (never impersonates requestedModel)
           usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40 },
           candidates: [{
             content: {
@@ -1216,9 +1218,9 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
           }],
         });
       }
-      // Pass 2 returns a Gemini 3.5 thinking part BEFORE the JSON answer part!
+      // Pass 2 returns a Gemini 3.8 thinking part BEFORE the JSON answer part!
       return Response.json({
-        modelVersion: "gemini-3.5-flash-001",
+        modelVersion: "gemini-3.8-flash-001",
         usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 90, thoughtsTokenCount: 120 },
         candidates: [{
           content: {
@@ -1270,15 +1272,15 @@ test("Gemini 3.5 Flash verifier uses thinkingLevel, logs modelVersion, and ignor
     assert.deepEqual(seenGeminiCalls, [
       { model: "gemini-3.5-flash-lite", thinkingConfig: undefined, responseSchema: DECOMPOSER_RESPONSE_SCHEMA },
       { model: "gemini-3.5-flash-lite", thinkingConfig: undefined, responseSchema: CANDIDATE_EXTRACTION_RESPONSE_SCHEMA },
-      { model: "gemini-3.5-flash", thinkingConfig: { thinkingLevel: "medium" }, responseSchema: VERIFIER_RESPONSE_SCHEMA },
+      { model: "gemini-3.8-flash", thinkingConfig: { thinkingLevel: "medium" }, responseSchema: VERIFIER_RESPONSE_SCHEMA },
     ]);
     assert.equal(result.candidates[0].assessments[0].status, "MET");
     assert.deepEqual(
-      loggedUsage.map((u) => [u.stage, u.model]),
+      loggedUsage.map((u) => [u.stage, u.model, u.requestedModel]),
       [
-        ["decomposition", "gemini-3.5-flash-lite-001"],
-        ["extraction", "gemini-3.5-flash-lite-001"],
-        ["verification", "gemini-3.5-flash-001"],
+        ["decomposition", null, "gemini-3.5-flash-lite"],
+        ["extraction", "gemini-3.5-flash-lite-001", "gemini-3.5-flash-lite"],
+        ["verification", "gemini-3.8-flash-001", "gemini-3.8-flash"],
       ],
     );
   } finally {
@@ -1501,13 +1503,20 @@ test("Path B v3 rejects weakened Pass-0 bounds, cross-dimension units (40 MB for
     "UNMET",
   );
 
-  // 4. Core excludedSubject normalization: "No cloud account is required." satisfies "No telemetry or mandatory cloud account"
+  // 4. Core excludedSubject normalization & subject-bound contrast polarity
   assert.equal(normalizeExcludedSubject("mandatory cloud account"), "cloud account");
   assert.equal(normalizeExcludedSubject("strictly any telemetry"), "telemetry");
-  const cloudAccountReq = buildMatrixRequirementRefs([
-    { title: "No telemetry or mandatory cloud account", priority: "MUST_HAVE" },
+  assert.equal(quoteExcludesSubject("No cloud account is required.", "cloud account"), true);
+  assert.equal(quoteExcludesSubject("We show no ads but a cloud account is required.", "cloud account"), false);
+  assert.equal(quoteExcludesSubject("We show no ads, a cloud account is required.", "cloud account"), false);
+  assert.equal(quoteExcludesSubject("We show no ads — a cloud account is required.", "cloud account"), false);
+  assert.equal(quoteExcludesSubject("No telemetry, cloud account, or ads.", "cloud account"), true);
+
+  // Single-clause exclusion: "No cloud account is required." satisfies "No mandatory cloud account"
+  const singleCloudReq = buildMatrixRequirementRefs([
+    { title: "No mandatory cloud account", priority: "MUST_HAVE" },
   ]);
-  const cloudAccountDecomp = parseRequirementDecomposition(
+  const singleCloudDecomp = parseRequirementDecomposition(
     {
       requirements: [
         {
@@ -1518,34 +1527,143 @@ test("Path B v3 rejects weakened Pass-0 bounds, cross-dimension units (40 MB for
         },
       ],
     },
-    cloudAccountReq,
+    singleCloudReq,
   );
-  assert.equal(cloudAccountDecomp[0].clauses[0].excludedSubject, "cloud account");
+  assert.equal(singleCloudDecomp[0].clauses[0].excludedSubject, "cloud account");
   assert.equal(
     auditOne(
-      cloudAccountReq,
-      cloudAccountDecomp,
+      singleCloudReq,
+      singleCloudDecomp,
       "Aster Cite runs locally offline. No cloud account is required.",
       { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "No cloud account is required", sourceUrl: url },
     ),
     "MET",
   );
-  // Still fails closed if quote affirms a cloud account or only denies an unrelated subject
+  // Contrast traps fail closed even though "no" appears earlier in the sentence!
   assert.equal(
     auditOne(
-      cloudAccountReq,
-      cloudAccountDecomp,
-      "A mandatory cloud account is required to sync libraries.",
-      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "A mandatory cloud account is required to sync libraries", sourceUrl: url },
+      singleCloudReq,
+      singleCloudDecomp,
+      "We show no ads but a cloud account is required.",
+      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "We show no ads but a cloud account is required", sourceUrl: url },
     ),
     "UNKNOWN",
   );
   assert.equal(
     auditOne(
-      cloudAccountReq,
-      cloudAccountDecomp,
-      "No telemetry is collected by the desktop client.",
-      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "No telemetry is collected by the desktop client", sourceUrl: url },
+      singleCloudReq,
+      singleCloudDecomp,
+      "We show no ads, a cloud account is required.",
+      { clauseId: "REQ-1.C1", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "We show no ads, a cloud account is required", sourceUrl: url },
+    ),
+    "UNKNOWN",
+  );
+
+  // Compound exclusion: BOTH telemetry AND cloud account clauses must be proven for MET
+  const compoundExclReq = buildMatrixRequirementRefs([
+    { title: "No telemetry or mandatory cloud account", priority: "MUST_HAVE" },
+  ]);
+  const compoundExclDecomp = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            { clauseId: "REQ-1.C1", clause: "No telemetry", kind: "negative_exclusion", excludedSubject: "telemetry", numericBound: null },
+            { clauseId: "REQ-1.C2", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", numericBound: null },
+          ],
+        },
+      ],
+    },
+    compoundExclReq,
+  );
+  const auditCompound = (snippet: string, clauses: Array<Record<string, unknown>>) =>
+    validateAudit(
+      JSON.stringify({
+        schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+        candidates: [
+          {
+            name: "VendorApp",
+            url,
+            urlKind: "official_vendor",
+            summary: "Test app",
+            assessments: [
+              { requirementKey: "REQ-1", status: "MET", evidence: "Documented.", sourceUrl: url, uncertainty: null, clauses },
+            ],
+          },
+        ],
+      }),
+      makeDraft(compoundExclReq),
+      compoundExclReq,
+      [{ title: "VendorApp", url, snippet }],
+      compoundExclDecomp,
+    )[0].assessments[0].status;
+
+  const exclSnippet = "Aster Cite collects zero telemetry. No cloud account is required.";
+  const telemetryClause = { clauseId: "REQ-1.C1", clause: "No telemetry", kind: "negative_exclusion", excludedSubject: "telemetry", verdict: "PROVEN", verbatimQuote: "Aster Cite collects zero telemetry", sourceUrl: url };
+  const cloudClause = { clauseId: "REQ-1.C2", clause: "No mandatory cloud account", kind: "negative_exclusion", excludedSubject: "mandatory cloud account", verdict: "PROVEN", verbatimQuote: "No cloud account is required", sourceUrl: url };
+  assert.equal(auditCompound(exclSnippet, [telemetryClause, cloudClause]), "MET");
+  // Omitting either mandatory clause prevents MET!
+  assert.equal(auditCompound(exclSnippet, [cloudClause]), "UNKNOWN");
+  assert.equal(auditCompound(exclSnippet, [telemetryClause]), "UNKNOWN");
+
+  // 5. Two independent valid time bounds in the same requirement (startup < 2s AND search < 50ms) pass MET!
+  const dualTimeReq = buildMatrixRequirementRefs([
+    { title: "Startup under 2 seconds and search under 50 ms", priority: "MUST_HAVE" },
+  ]);
+  const dualTimeDecomp = parseRequirementDecomposition(
+    {
+      requirements: [
+        {
+          requirementKey: "REQ-1",
+          clauses: [
+            { clauseId: "REQ-1.C1", clause: "Startup under 2 seconds", kind: "measured_benchmark", numericBound: { operator: "<", value: 2, unit: "s" } },
+            { clauseId: "REQ-1.C2", clause: "Search under 50 ms", kind: "measured_benchmark", numericBound: { operator: "<", value: 50, unit: "ms" } },
+          ],
+        },
+      ],
+    },
+    dualTimeReq,
+  );
+  const dualRes = validateAudit(
+    JSON.stringify({
+      schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+      candidates: [
+        {
+          name: "VendorApp",
+          url,
+          urlKind: "official_vendor",
+          summary: "Test app",
+          assessments: [
+            {
+              requirementKey: "REQ-1",
+              status: "MET",
+              evidence: "Measured startup and search times.",
+              sourceUrl: url,
+              uncertainty: null,
+              clauses: [
+                { clauseId: "REQ-1.C1", clause: "Startup under 2 seconds", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Cold startup takes 1.2 seconds on Linux", sourceUrl: url },
+                { clauseId: "REQ-1.C2", clause: "Search under 50 ms", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "Full-text search completes in 12 ms", sourceUrl: url },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    makeDraft(dualTimeReq),
+    dualTimeReq,
+    [{ title: "VendorApp", url, snippet: "Cold startup takes 1.2 seconds on Linux. Full-text search completes in 12 ms." }],
+    dualTimeDecomp,
+  )[0].assessments[0].status;
+  assert.equal(dualRes, "MET");
+
+  // 6. Clipped lower limit: quoting "12 ms on 100k references" from "Search latency is at least 12 ms on 100k references" fails closed!
+  assert.equal(
+    auditOne(
+      latencyReq,
+      weakenedDecomp,
+      "Search latency is at least 12 ms on 100k references.",
+      { clauseId: "REQ-1.C1", clause: "Search latency", kind: "measured_benchmark", verdict: "PROVEN", verbatimQuote: "12 ms on 100k references", sourceUrl: url },
     ),
     "UNKNOWN",
   );

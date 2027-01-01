@@ -181,10 +181,7 @@ export function loadAiDiscoveryConfig(
   const verifyClaims =
     needsSpecSynthesizer &&
     (provider === "exa" || parseOptInBoolean(explicitVerify));
-  const verifierModel = verifyClaims
-    ? (firstNonEmpty(env.AI_DISCOVERY_VERIFIER_MODEL) ??
-        (aiConfig.specProvider === "gemini" ? "gemini-3.5-flash" : null))
-    : null;
+  const verifierModel = verifyClaims ? firstNonEmpty(env.AI_DISCOVERY_VERIFIER_MODEL) : null;
   const verifierThinkingLevel = verifyClaims
     ? parseVerifierThinkingLevel(env.AI_DISCOVERY_VERIFIER_THINKING_LEVEL)
     : null;
