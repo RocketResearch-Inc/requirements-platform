@@ -334,14 +334,9 @@ export function detectIdeaCategory(ideaText: string): IdeaCategoryId {
 }
 
 // Only collapse pure AI exclusions where one rule clearly implies the other.
-// Never merge rules that carry independent obligations (telemetry, training,
-// account sign-in, cloud/offline, pricing, or positive AI requirements).
-const INDEPENDENT_CONSTRAINT_TOPIC =
-  /\b(telemetry|tracking|analytics|training|train\s+on|account|sign[- ]?in|login|cloud|offline|local[- ]first|subscription|pricing|price|open[- ]source|privacy|data\s+collection|require(?:s|d)?\s+(?:generative\s+)?ai|must\s+(?:include|have|support)\s+(?:generative\s+)?ai)\b/i;
-
+// Collapse only complete, recognized rules. Unknown clauses can contain other obligations.
 function aiExclusion(rule: string): "all" | "generative" | "mandatory" | null {
   const text = rule.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!]$/, "");
-  if (INDEPENDENT_CONSTRAINT_TOPIC.test(text)) return null;
   if (
     /^(?:ai[- ]free|(?:no|zero|without) ai(?: features)?(?: anywhere(?: in the app)?)?(?: \(strict zero-ai\))?)$/.test(text)
   ) {
@@ -354,24 +349,11 @@ function aiExclusion(rule: string): "all" | "generative" | "mandatory" | null {
   }
   if (text === "no mandatory ai features, prompts, or bundled ai tools") return "mandatory";
 
-  // Longer custom pure-AI bans (no independent non-AI topic):
-  // e.g. "No AI drawing assistants or prompts. No generative AI anywhere in the app, including optional features and paid add-ons."
-  const forbidsAi =
-    /\b(?:no|zero|without|never\s+(?:include|add|have|use)|strict(?:ly)?\s+(?:no|zero[- ]ai))\b[^.;]*\b(?:generative\s+)?ai\b/.test(
-      text,
-    ) || /\b(?:ai[- ]free|zero[- ]ai)\b/.test(text);
-  if (!forbidsAi) return null;
-
-  const bansOptionalOrEverywhere =
-    /\b(?:anywhere|including\s+optional|not\s+even\s+optional|toggleable|paid\s+add-?ons?|strict\s+zero[- ]ai)\b/.test(
-      text,
-    );
-  const mentionsGeneralAi = /\b(?:no|zero|without)\s+ai\b/.test(text);
-  const mentionsGenerativeAi = /\bgenerative\s+ai\b/.test(text);
-
-  if (mentionsGeneralAi && bansOptionalOrEverywhere) return "all";
-  if (mentionsGenerativeAi) return "generative";
-  if (mentionsGeneralAi) return "all";
+  const clauses = text.split(/[.;]\s*/);
+  const globalBan = /^(?:no|zero|without) generative ai(?: features)? anywhere(?: in the app)?(?:, including optional features(?: and paid add-ons)?)?$/;
+  const specificBan = /^(?:no|without) ai (?:drawing |writing |coding )?(?:assistants?|tools?|prompts?)(?: or prompts?)?$/;
+  if (clauses.some(c => globalBan.test(c)) &&
+      clauses.every(c => globalBan.test(c) || specificBan.test(c))) return "generative";
   return null;
 }
 

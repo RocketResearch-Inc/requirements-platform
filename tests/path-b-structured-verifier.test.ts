@@ -311,3 +311,73 @@ test("Path B Exa multi-query + 2-pass adversarial verifier audits unseen-domain 
   );
   assert.equal(filtered[0].assessments[0].sourceUrl, null);
 });
+
+test("hosted discovery isolates credentials and private content even with permissive flags", () => {
+  const env = {
+    NODE_ENV: "production", PLATFORM_MODE: "hosted", AI_SPEC_PROVIDER: "gemini",
+    AI_SPEC_API_KEY: "model-only", AI_DISCOVERY_API_KEY: "other-vendor",
+    AI_DISCOVERY_ENABLED: "true", AI_ALLOW_PRIVATE_PROJECTS: "true",
+    AI_DISCOVERY_ALLOW_PRIVATE_PROJECTS: "true", AI_DISCOVERY_VERIFY_CLAIMS: "false",
+  };
+  for (const provider of ["mock", "invalid", "exa", "tavily", "brave", "serper"]) {
+    const c = loadAiDiscoveryConfig({ ...env, AI_DISCOVERY_PROVIDER: provider });
+    assert.equal(c.enabled, false);
+    assert.equal(c.apiKey, null);
+    assert.equal(c.allowPrivateProjects, false);
+  }
+  const exa = loadAiDiscoveryConfig({ ...env, AI_DISCOVERY_PROVIDER: "exa", EXA_API_KEY: "only-exa" });
+  assert.equal(exa.apiKey, "only-exa");
+  assert.equal(exa.enabled && exa.requirePro && exa.verifyClaims, true);
+  assert.equal(loadAiDiscoveryConfig(env).apiKey, "model-only");
+});
+
+test("Exa reserves once, refunds failures, and rejects partial, substituted or malformed audits", async () => {
+  const { discoverExternalAlternativeSolutions } = await import("../src/lib/ai/discovery-service.ts");
+  const { loadConfig } = await import("../src/lib/config.ts");
+  const env = { PLATFORM_MODE: "hosted", APP_URL: "https://getreqs.io", AI_SPEC_PROVIDER: "openai",
+    OPENAI_API_KEY: "model", AI_DISCOVERY_ENABLED: "true", AI_DISCOVERY_PROVIDER: "exa", EXA_API_KEY: "search" };
+  const url = "https://docs.example/App?edition=Pro";
+  const plan = { amount: 15, currency: "USD", cadence: "year", isCompleteTotal: true };
+  const candidate = { name: "Library", url, plan, planSourceUrl: url, assessments: [
+    { requirementKey: "REQ-1", status: "MET", sourceUrl: url, evidence: "Offline read and write" }
+  ] };
+  const draft = JSON.stringify({ schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [candidate] });
+  for (const mode of ["success", "no-pages", "bad-json", "timeout", "missing", "renamed", "invented"]) {
+    let searches = 0, calls = 0, reserved = 0, released = 0;
+    const adapter = createDiscoveryProviderAdapter(async (endpoint, init) => {
+      if (String(endpoint).includes("api.exa.ai")) {
+        searches++;
+        assert.equal(new Headers(init?.headers).get("x-api-key"), "search");
+        return Response.json({ results: mode === "no-pages" ? [] : [{ title: "Library", url, highlights: ["Offline read and write, $15/year"] }] });
+      }
+      calls++;
+      let content = draft;
+      if (calls === 2) {
+        if (mode === "timeout") throw new Error("Timeout");
+        if (mode === "bad-json") content = "not JSON";
+        if (mode === "missing") content = JSON.stringify({schemaVersion: ALTERNATIVES_SCHEMA_VERSION, candidates: [{...candidate, assessments: []}]});
+        if (mode === "renamed") content = draft.replace("Library", "Other");
+        if (mode === "invented") content = draft.replace('"sourceUrl":"' + url, '"sourceUrl":"' + url.toLowerCase())
+          .replace('"planSourceUrl":"' + url, '"planSourceUrl":"https://docs.example/price');
+      }
+      return Response.json({choices: [{message: {content}}]});
+    });
+    const result = await discoverExternalAlternativeSolutions({
+      user: { id: "test", role: "USER", accountTier: "PRO", hasActiveProSubscription: true,
+        hasActiveOfficialSubscription: false, email: "test@example.org", emailVerified: new Date() },
+      rawBody: { title: "Citation manager", description: "Manage references offline",
+        visibility: "PUBLIC", requirements: [{ title: "Offline read and write", priority: "MUST_HAVE" }] },
+      config: loadConfig(env), aiConfig: loadAiAssistConfig(env), discoveryConfig: loadAiDiscoveryConfig(env),
+      adapter, consumeQuota: async () => {
+        reserved++;
+        return { ok: true, quota: { remaining: 7, limit: 8, windowDays: 30 }, release: async () => { released++; } };
+      },
+    });
+    const success = mode === "success" || mode === "invented";
+    assert.deepEqual([searches, calls, reserved, released, result.ok], [2, mode === "no-pages" ? 0 : 2, 1, success ? 0 : 1, success], mode);
+    if (result.ok) {
+      assert.equal(result.candidates[0].plan?.isCompleteTotal, mode === "success");
+      assert.equal(result.candidates[0].assessments[0].status, mode === "success" ? "MET" : "UNKNOWN");
+    }
+  }
+});

@@ -25,6 +25,7 @@ import {
   buildInternalCatalogQuery,
   buildMatrixRequirementRefs,
   computeVerificationContextKey,
+  canConfirmObservation,
   extractBudgetFromDescription,
   extractCandidateIdentityKey,
   getCandidateCell,
@@ -36,6 +37,7 @@ import {
   mergeResearchCandidates,
   parseAlternativesImportJson,
   rankAlternativeCandidates,
+  remapAssessments,
   sanitizeExternalHttpsUrl,
   type AlternativeAssessment,
   type AlternativeCandidate,
@@ -242,12 +244,24 @@ export function ExistingSolutionsMatrix({
     [draft.title, draft.description, draft.deliverable, requirements, referenceToolNames, rejectedCandidates],
   );
 
+  const latest = useRef({ candidates, draft });
+  const mounted = useRef(true);
+  useEffect(() => {
+    latest.current = { candidates, draft };
+  }, [candidates, draft]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    setSelectedCell(null);
+  }, [requirements]);
+
   async function handleRunAiWebDiscovery() {
     setAiDiscovering(true);
     setInternalError(null);
     setAiDiscoveryNote(null);
     try {
-      setGroundedDiscovery(null);
       const res = await fetch("/api/ai/discover-solutions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -288,6 +302,7 @@ export function ExistingSolutionsMatrix({
       if (nextPersonal !== undefined || nextShared !== undefined) {
         applyQuotaUpdate(nextPersonal, nextShared);
       }
+      if (!mounted.current) return;
       if (res.ok && json.groundedAnswer) {
         setGroundedDiscovery({
           answer: json.groundedAnswer,
@@ -299,7 +314,12 @@ export function ExistingSolutionsMatrix({
         setInternalError(json.error ?? "External AI discovery scan could not complete.");
         return;
       }
-      onChangeCandidates(mergeResearchCandidates(candidates, json.candidates));
+      const current = latest.current;
+      const incoming = json.candidates.map(c => ({
+        ...c,
+        assessments: remapAssessments(c.assessments, draft.requirements, current.draft.requirements),
+      }));
+      onChangeCandidates(mergeResearchCandidates(current.candidates, incoming));
       setAiDiscoveryNote(
         `Reviewed ${json.candidates.length} documented candidate${json.candidates.length === 1 ? "" : "s"} via ${json.processorLabel ?? aiDiscoveryProcessor ?? "configured AI search"}. Click any cell to verify evidence or mark Requester-confirmed.`,
       );
@@ -428,7 +448,7 @@ export function ExistingSolutionsMatrix({
       url: cleanUrl,
       pricing: trimmedPricing,
       pricingSource: trimmedPricing ? "MANUAL" : undefined,
-      pricingConflict: null,
+      pricingConflict: null, pricingConflictPlan: null, pricingConflictSourceUrl: null,
       summary: newSummary.trim() || null,
       assessments: [],
     });
@@ -495,9 +515,9 @@ export function ExistingSolutionsMatrix({
               ...c,
               pricing: trimmed ? pricingText : null,
               // Clear imported structured plan when user overrides price text manually.
-              plan: null,
+              plan: null, planSourceUrl: null,
               pricingSource: trimmed ? "MANUAL" : undefined,
-              pricingConflict: null,
+              pricingConflict: null, pricingConflictPlan: null, pricingConflictSourceUrl: null,
             }
           : c,
       ),
@@ -512,15 +532,16 @@ export function ExistingSolutionsMatrix({
           return {
             ...c,
             pricing: c.pricingConflict,
-            plan: null,
+            plan: c.pricingConflictPlan ?? null,
+            planSourceUrl: c.pricingConflictSourceUrl ?? null,
             pricingSource: "DOCUMENTED",
-            pricingConflict: null,
+            pricingConflict: null, pricingConflictPlan: null, pricingConflictSourceUrl: null,
           };
         }
         return {
           ...c,
           pricingSource: "MANUAL",
-          pricingConflict: null,
+          pricingConflict: null, pricingConflictPlan: null, pricingConflictSourceUrl: null,
         };
       }),
     );
@@ -739,7 +760,6 @@ export function ExistingSolutionsMatrix({
       {groundedDiscovery && (
         <GroundedSearchResult
           answer={groundedDiscovery.answer}
-          requirements={groundedDiscovery.requirementsSnapshot}
           specChangedSinceSearch={
             JSON.stringify(groundedDiscovery.requirementsSnapshot) !== JSON.stringify(requirements)
           }
@@ -1146,6 +1166,9 @@ export function ExistingSolutionsMatrix({
                                 ? "Unassessed"
                                 : `${entry.verifiedMustMet}/${entry.mustTotal} verified · ${entry.mustMet}/${entry.mustTotal} claimed`}
                           </div>
+                          {entry.candidate.planSourceUrl && (
+                            <a href={entry.candidate.planSourceUrl} rel="noopener noreferrer" target="_blank" className="block text-xs text-sky-300 underline">Pricing source</a>
+                          )}
                           {entry.candidate.plan && (
                             <div className="text-[10px] text-slate-400">
                               {entry.candidate.plan.isCompleteTotal
@@ -1245,6 +1268,9 @@ export function ExistingSolutionsMatrix({
                               </div>
                             </div>
                           )}
+                          {entry.candidate.planSourceUrl && (
+                            <a href={entry.candidate.planSourceUrl} rel="noopener noreferrer" target="_blank" className="block text-xs text-sky-300 underline">Pricing source</a>
+                          )}
                           {entry.candidate.plan && (
                             <div className="text-[10px] text-slate-400">
                               {entry.candidate.plan.isCompleteTotal
@@ -1297,7 +1323,7 @@ export function ExistingSolutionsMatrix({
                         requirementTitle: req.title,
                       });
                       const stale = isCellVerificationStale(cell, currentContextKey, {
-                        candidateUrl: entry.candidate.url,
+                        candidateUrl: entry.candidate.url, pricing: entry.candidate.pricing,
                       });
                       const humanVerified = isCellHumanVerified(cell) && !stale;
                       const substantiated = isCellSubstantiated(cell);
@@ -1350,7 +1376,7 @@ export function ExistingSolutionsMatrix({
             const activeIdentityKey = extractCandidateIdentityKey(activeCandidate.url);
             const activeFlipped = isCellVerdictFlipped(activeAssessment);
             const activeStale = isCellVerificationStale(activeAssessment, activeContextKey, {
-              candidateUrl: activeCandidate.url,
+              candidateUrl: activeCandidate.url, pricing: activeCandidate.pricing,
             });
             const activeHumanSource =
               activeAssessment.source === "REQUESTER_CONFIRMED" ||
@@ -1405,6 +1431,8 @@ export function ExistingSolutionsMatrix({
                         onClick={() =>
                           updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                             status: activeAssessment.verifiedStatus!,
+                            handsOnNotes: activeAssessment.previousObservation?.handsOnNotes ?? activeAssessment.handsOnNotes,
+                            previousObservation: null,
                           })
                         }
                         className="shrink-0 rounded-md border border-slate-600 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-sky-400/50"
@@ -1414,17 +1442,9 @@ export function ExistingSolutionsMatrix({
                     )}
                     <button
                       type="button"
-                      disabled={
-                        activeFlipped &&
-                        Boolean(activeAssessment.previousObservation) &&
-                        (activeAssessment.handsOnNotes?.trim() ?? "") ===
-                          activeAssessment.previousObservation!.handsOnNotes.trim()
-                      }
+                      disabled={!canConfirmObservation(activeAssessment)}
                       title={
-                        activeFlipped &&
-                        Boolean(activeAssessment.previousObservation) &&
-                        (activeAssessment.handsOnNotes?.trim() ?? "") ===
-                          activeAssessment.previousObservation!.handsOnNotes.trim()
+                        !canConfirmObservation(activeAssessment)
                           ? "Update the hands-on observation below so it matches the new verdict before confirming."
                           : undefined
                       }
@@ -1432,6 +1452,7 @@ export function ExistingSolutionsMatrix({
                         updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                           verifiedContextKey: activeContextKey,
                           verifiedStatus: activeAssessment.status,
+                          previousObservation: null,
                           verifiedIdentityKey: activeIdentityKey,
                           verifiedPlan: activeCandidate.pricing?.trim() || null,
                         })
@@ -1464,11 +1485,13 @@ export function ExistingSolutionsMatrix({
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                         status: nextStatus,
                         ...(priorVerifiedStatus ? { verifiedStatus: priorVerifiedStatus } : {}),
-                        ...(wasVerified &&
-                        priorVerifiedStatus &&
+                        ...(priorVerifiedStatus === nextStatus && activeAssessment.previousObservation
+                          ? { handsOnNotes: activeAssessment.previousObservation.handsOnNotes, previousObservation: null }
+                          : {}),
+                        ...(priorVerifiedStatus &&
                         priorVerifiedStatus !== nextStatus &&
                         priorNotes &&
-                        !activeAssessment.previousObservation
+                        activeAssessment.status === priorVerifiedStatus
                           ? {
                               previousObservation: {
                                 status: priorVerifiedStatus,
@@ -1501,14 +1524,10 @@ export function ExistingSolutionsMatrix({
                         source: nextSource,
                         verifiedContextKey:
                           activeAssessment.verifiedContextKey ?? (nextSource !== "DOCUMENTED" ? activeContextKey : null),
-                        verifiedStatus:
-                          nextSource !== "DOCUMENTED"
-                            ? (activeAssessment.verifiedStatus ?? activeAssessment.status)
-                            : null,
-                        verifiedIdentityKey:
-                          nextSource !== "DOCUMENTED"
-                            ? (activeAssessment.verifiedIdentityKey ?? activeIdentityKey)
-                            : null,
+                        ...(nextSource !== "DOCUMENTED" && !activeAssessment.verifiedStatus && activeAssessment.handsOnNotes
+                          ? { verifiedStatus: activeAssessment.status, verifiedIdentityKey: activeIdentityKey,
+                              verifiedPlan: activeCandidate.pricing?.trim() || null }
+                          : {}),
                         handsOnNotes: activeAssessment.handsOnNotes ?? null,
                       });
                     }}
@@ -1533,11 +1552,13 @@ export function ExistingSolutionsMatrix({
                     onChange={(e) =>
                       updateCellAssessment(activeCandidate.id, activeRequirement.key, {
                         handsOnNotes: e.target.value || null,
-                        verifiedContextKey: activeContextKey,
-                        // Never silently confirm a flipped verdict on keystroke — require explicit Confirm click.
-                        ...(activeFlipped ? {} : { verifiedStatus: activeAssessment.status }),
-                        verifiedIdentityKey: activeIdentityKey,
-                        verifiedPlan: activeCandidate.pricing?.trim() || null,
+                        // A pending re-check cannot silently move the original verification to a new context.
+                        ...(activeStale || activeAssessment.verifiedStatus ? {} : {
+                          verifiedStatus: activeAssessment.status,
+                          verifiedContextKey: activeContextKey,
+                          verifiedIdentityKey: activeIdentityKey,
+                          verifiedPlan: activeCandidate.pricing?.trim() || null,
+                        }),
                       })
                     }
                     placeholder="Record what you actually observed in hands-on testing (e.g., opened sample file, verified layer tree editable, exported cleanly)..."

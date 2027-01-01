@@ -482,7 +482,6 @@ export function ProjectAlternativesPanel({
       {answer && (
         <GroundedSearchResult
           answer={answer}
-          requirements={reqRefs}
           dismiss={() => setAnswer(null)}
         />
       )}

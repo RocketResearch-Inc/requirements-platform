@@ -73,6 +73,9 @@ export interface AlternativeCandidate {
   plan?: StructuredCandidatePlan | null;
   pricingSource?: "DOCUMENTED" | "MANUAL";
   pricingConflict?: string | null;
+  pricingConflictPlan?: StructuredCandidatePlan | null;
+  pricingConflictSourceUrl?: string | null;
+  planSourceUrl?: string | null;
   identityNote?: string | null;
   rejected?: boolean;
   rejectionReason?: string | null;
@@ -211,14 +214,21 @@ export function extractCandidateIdentityKey(rawUrl: string | null | undefined): 
       if (idMatch) return `appstore:${idMatch[1]}`;
     }
     if (host === "play.google.com") {
-      const pkg = parsed.searchParams.get("id")?.trim().toLowerCase();
+      const pkg = parsed.searchParams.get("id")?.trim();
       if (pkg) return `playstore:${pkg}`;
     }
     if (host === "github.com" || host === "gitlab.com") {
-      const parts = parsed.pathname.split("/").filter(Boolean).slice(0, 2);
-      if (parts.length === 2) return `${host}:${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
+      const parts = parsed.pathname.split("/").filter(Boolean);
+      if (host === "gitlab.com" && parts.length > 2) {
+        const boundary = parts.indexOf("-");
+        return host + ":" + parts.slice(0, boundary < 0 ? parts.length : boundary).join("/");
+      }
+      if (parts.length >= 2) return `${host}:${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
     }
-    return `host:${host}`;
+    if (["github.com", "gitlab.com", "apps.apple.com", "itunes.apple.com", "play.google.com"].includes(host)) {
+      return "listing:" + parsed.origin + parsed.pathname + parsed.search;
+    }
+    return "host:" + host + (parsed.port ? ":" + parsed.port : "");
   } catch {
     return null;
   }
@@ -230,8 +240,9 @@ export function areCandidateIdentitiesCompatible(
 ): boolean {
   const a = extractCandidateIdentityKey(existingUrl);
   const b = extractCandidateIdentityKey(incomingUrl);
-  if (!a || !b) return true;
-  return a === b;
+  // A URL-less update may supply a price for one known candidate. A newly
+  // identified vendor must never inherit observations from an anonymous row.
+  return !b || a === b;
 }
 
 /**
@@ -266,6 +277,12 @@ export function computeVerificationContextKey(input: {
   ]);
 }
 
+export function canConfirmObservation(cell: AlternativeAssessment): boolean {
+  const normalize = (value?: string | null) => (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return isCellHumanVerified(cell) && (!isCellVerdictFlipped(cell) ||
+    normalize(cell.handsOnNotes) !== normalize(cell.previousObservation?.handsOnNotes));
+}
+
 export function isCellVerdictFlipped(cell: AlternativeAssessment): boolean {
   return Boolean(
     (cell.source === "REQUESTER_CONFIRMED" || cell.source === "COMMUNITY_TESTED") &&
@@ -290,14 +307,14 @@ export function isCellHumanVerified(cell: AlternativeAssessment): boolean {
 export function isCellVerificationStale(
   cell: AlternativeAssessment,
   currentContextKey?: string | null,
-  options?: { candidateUrl?: string | null },
+  options?: { candidateUrl?: string | null; pricing?: string | null },
 ): boolean {
-  if (!isCellHumanVerified(cell)) return false;
   if (isCellVerdictFlipped(cell)) return true;
-  if (cell.verifiedIdentityKey && options?.candidateUrl) {
-    const currentId = extractCandidateIdentityKey(options.candidateUrl);
-    if (currentId && currentId !== cell.verifiedIdentityKey) return true;
-  }
+  if (!isCellHumanVerified(cell)) return false;
+  if (cell.verifiedIdentityKey !== undefined && options && "candidateUrl" in options &&
+      extractCandidateIdentityKey(options.candidateUrl) !== cell.verifiedIdentityKey) return true;
+  if (cell.verifiedPlan !== undefined && options && "pricing" in options &&
+      (options.pricing?.trim() || null) !== cell.verifiedPlan) return true;
   if (!cell.verifiedContextKey || !currentContextKey) return false;
   return cell.verifiedContextKey !== currentContextKey;
 }
@@ -346,22 +363,23 @@ export function parseStructuredCandidatePlan(raw: unknown): StructuredCandidateP
     typeof rec.tierName === "string" ? rec.tierName.replace(/\s+/g, " ").trim().slice(0, 60) || null : null;
 
   if (cadence === "free") {
+    if (rec.amount !== 0) return null;
     return { amount: 0, currency: null, cadence: "free", tierName, isCompleteTotal };
   }
 
   const amount = typeof rec.amount === "number" ? rec.amount : Number.NaN;
-  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) return null;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000 || Math.abs(Math.round(amount * 100) - amount * 100) > 1e-7) return null;
 
   const rawCurrency = typeof rec.currency === "string" ? rec.currency.trim().toUpperCase() : "";
   const currency = VALID_PLAN_CURRENCIES.has(rawCurrency as PlanCurrencyCode)
     ? (rawCurrency as PlanCurrencyCode)
     : null;
-  if (amount > 0 && !currency) return null;
+  if (!currency) return null;
 
   return {
     amount: Math.round(amount * 100) / 100,
-    currency: amount === 0 ? null : currency,
-    cadence: amount === 0 ? "free" : cadence,
+    currency,
+    cadence,
     tierName,
     isCompleteTotal,
   };
@@ -608,7 +626,7 @@ export function scoreAlternativeCandidate(
     const rawHumanVerified = isCellHumanVerified(cell);
     const stale =
       rawHumanVerified &&
-      isCellVerificationStale(cell, ctxKey, { candidateUrl: candidate.url });
+      isCellVerificationStale(cell, ctxKey, { candidateUrl: candidate.url, pricing: candidate.pricing });
     const humanVerified = rawHumanVerified && !stale;
     const substantiated = isCellSubstantiated(cell) && !stale;
     if (humanVerified) {
@@ -1118,7 +1136,8 @@ export function parseAlternativesImportJson(
       url,
       summary: normalizeText(item.summary, 280),
       // Never compare a truncated prefix that might omit a required tier or fee.
-      pricing: rawPricingText ?? (parsedPlan ? formatStructuredPlan(parsedPlan) : null),
+      pricing: parsedPlan ? formatStructuredPlan(parsedPlan) : item.plan != null ? "Unknown (invalid plan)" : rawPricingText,
+      planSourceUrl: parsedPlan ? sanitizeExternalHttpsUrl(item.planSourceUrl) : null,
       plan: parsedPlan,
       pricingSource: "DOCUMENTED",
       pricingConflict: null,
@@ -1361,6 +1380,9 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
     // - A manually confirmed price is preserved and flagged with a visible conflict for resolution.
     let mergedPricing = current.pricing;
     let mergedPlan = current.plan ?? null;
+    let planSourceUrl = current.planSourceUrl ?? null;
+    let conflictPlan = current.pricingConflictPlan ?? null;
+    let conflictSource = current.pricingConflictSourceUrl ?? null;
     let mergedPricingSource = current.pricingSource;
     let mergedPricingConflict = current.pricingConflict ?? null;
     const incomingPrice = next.pricing?.trim() || (next.plan ? formatStructuredPlan(next.plan) : null);
@@ -1369,10 +1391,13 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
       if (!currentPrice || current.pricingSource !== "MANUAL") {
         mergedPricing = incomingPrice;
         mergedPlan = next.plan ?? null;
+        planSourceUrl = next.planSourceUrl ?? null;
         mergedPricingSource = next.pricingSource ?? "DOCUMENTED";
         mergedPricingConflict = null;
       } else if (incomingPrice.toLowerCase() !== currentPrice.toLowerCase()) {
         mergedPricingConflict = incomingPrice;
+        conflictPlan = next.plan ?? null;
+        conflictSource = next.planSourceUrl ?? null;
       } else {
         mergedPricingConflict = null;
       }
@@ -1383,6 +1408,9 @@ export function mergeResearchCandidates(existing: AlternativeCandidate[], incomi
       url: current.url ?? next.url,
       pricing: mergedPricing,
       plan: mergedPlan,
+      planSourceUrl,
+      pricingConflictPlan: mergedPricingConflict ? conflictPlan : null,
+      pricingConflictSourceUrl: mergedPricingConflict ? conflictSource : null,
       pricingSource: mergedPricingSource,
       pricingConflict: mergedPricingConflict,
       summary: next.summary ?? current.summary,

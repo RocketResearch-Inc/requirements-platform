@@ -768,7 +768,7 @@ export function SpecBuilderWorkbench({
       </div>
 
       <ExistingSolutionsMatrix
-        key={resetVersion + JSON.stringify(draft.requirements)}
+        key={resetVersion}
         appName={appName}
         draft={draft}
         candidates={candidates}

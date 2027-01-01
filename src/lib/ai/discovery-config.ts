@@ -84,7 +84,8 @@ export function loadAiDiscoveryConfig(
   env: Record<string, string | undefined> = process.env,
   options?: { allowReadOnlyPreview?: boolean; aiConfig?: AiAssistConfig },
 ): AiDiscoveryConfig {
-  const isProd = env.NODE_ENV === "production";
+  const hosted = env.PLATFORM_MODE === "hosted";
+  const isProd = hosted || env.NODE_ENV === "production";
   const allowReadOnlyPreview =
     options?.allowReadOnlyPreview ?? parseOptInBoolean(env.ALLOW_READ_ONLY_PREVIEW);
   const aiConfig =
@@ -100,21 +101,23 @@ export function loadAiDiscoveryConfig(
         ? "gemini-grounding"
         : null;
 
+  // Hosted switches must never forward another vendor's fallback credential.
+  const genericKey = hosted ? undefined : env.AI_DISCOVERY_API_KEY;
   let apiKey: string | null = null;
   if (provider === "gemini-grounding") {
     apiKey = firstNonEmpty(
-      env.AI_DISCOVERY_API_KEY,
+      genericKey,
       aiConfig.specProvider === "gemini" ? (aiConfig.specApiKey ?? undefined) : undefined,
       env.GEMINI_API_KEY,
     );
   } else if (provider === "exa") {
-    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.EXA_API_KEY);
+    apiKey = firstNonEmpty(env.EXA_API_KEY, genericKey);
   } else if (provider === "tavily") {
-    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.TAVILY_API_KEY);
+    apiKey = firstNonEmpty(env.TAVILY_API_KEY, genericKey);
   } else if (provider === "brave") {
-    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.BRAVE_SEARCH_API_KEY);
+    apiKey = firstNonEmpty(env.BRAVE_SEARCH_API_KEY, genericKey);
   } else if (provider === "serper") {
-    apiKey = firstNonEmpty(env.AI_DISCOVERY_API_KEY, env.SERPER_API_KEY);
+    apiKey = firstNonEmpty(env.SERPER_API_KEY, genericKey);
   }
 
   const needsSpecSynthesizer =
@@ -136,7 +139,7 @@ export function loadAiDiscoveryConfig(
   const dailyAttempts = attemptCap(env.AI_DISCOVERY_DAILY_ATTEMPTS, 12);
   const monthlyLimit = parseMonthlyQuota(env.AI_DISCOVERY_MONTHLY_LIMIT, 8);
   const model =
-    firstNonEmpty(env.AI_DISCOVERY_MODEL) ??
+    (provider === "gemini-grounding" ? firstNonEmpty(env.AI_DISCOVERY_MODEL) : null) ??
     (provider === "gemini-grounding"
       ? (aiConfig.specProvider === "gemini" && aiConfig.specModel
           ? aiConfig.specModel
@@ -144,23 +147,21 @@ export function loadAiDiscoveryConfig(
       : aiConfig.specModel || "mock-discovery-v1");
 
   const allowPrivateProjects =
-    provider !== "gemini-grounding" && !allowReadOnlyPreview &&
+    !hosted && provider !== "gemini-grounding" && !allowReadOnlyPreview &&
     aiConfig.allowPrivateProjects &&
     parseOptInBoolean(env.AI_DISCOVERY_ALLOW_PRIVATE_PROJECTS);
 
   const explicitVerify = env.AI_DISCOVERY_VERIFY_CLAIMS;
   const verifyClaims =
     needsSpecSynthesizer &&
-    (explicitVerify !== undefined
-      ? parseOptInBoolean(explicitVerify)
-      : provider === "exa");
+    (provider === "exa" || parseOptInBoolean(explicitVerify));
 
   return {
     enabled: requested && credentialsReady && dailyAttempts > 0,
     provider,
     apiKey,
     model,
-    requirePro: aiConfig.requirePro || (env.PLATFORM_MODE === "hosted" && provider === "gemini-grounding"),
+    requirePro: hosted || aiConfig.requirePro,
     allowPrivateProjects,
     monthlyLimit,
     dailyAttempts,
