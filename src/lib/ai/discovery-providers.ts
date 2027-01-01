@@ -746,10 +746,10 @@ export function buildExaQueriesFromSpec(input: ExternalDiscoveryInput): [string,
   ].slice(0, 3);
   const topMust = mustReqs[0] ? truncateAtWordBoundary(mustReqs[0].title, 95) : "";
   const docsAndPricing = [
-    truncateAtWordBoundary(input.title.trim(), 70),
-    extensions.join(" "),
-    topMust,
     truncateAtWordBoundary(ctx.platform, 40),
+    topMust,
+    extensions.join(" "),
+    truncateAtWordBoundary(input.title.trim(), 70),
   ]
     .filter(Boolean)
     .join(" ")
@@ -790,7 +790,7 @@ export function buildExaCandidateFollowUpQuery(
   let exclusionSummary = "";
   if (decomposedRequirements && decomposedRequirements.length > 0) {
     for (const reqDecomp of decomposedRequirements) {
-      if (reqDecomp.requirementKey === primaryKey) continue;
+      if (reqDecomp.requirementKey === primaryKey || !mustReqs.some((r) => r.key === reqDecomp.requirementKey)) continue;
       const exclClause = reqDecomp.clauses.find((cl) => cl.kind === "negative_exclusion");
       if (exclClause) {
         exclusionSummary = truncateAtWordBoundary(exclClause.clause, 45);
@@ -799,18 +799,12 @@ export function buildExaCandidateFollowUpQuery(
     }
   }
   if (!exclusionSummary) {
-    const exclusionReq = mustReqs
-      .slice(1)
-      .find((r) =>
-        /^(?:strictly\s+)?(?:no|zero|ai-free)\b|\b(?:no|zero)\s+(?:generative|ai|telemetry|tracking|cloud|account|ads|subscription)\b/i.test(
-          r.title,
-        ),
-      );
+    const exclusionReq = mustReqs.slice(1).find((r) => /^(?:strictly\s+)?(?:no|zero|without)\b/i.test(r.title));
     const secondMust = exclusionReq ?? mustReqs[1];
     exclusionSummary = secondMust ? truncateAtWordBoundary(secondMust.title, 45) : "";
   }
 
-  const base = [`"${name}"`, extensions.join(" "), primaryMust, exclusionSummary]
+  const base = [`"${name}"`, primaryMust, exclusionSummary, extensions.join(" ")]
     .filter(Boolean)
     .join(" ")
     .replace(/\s+/g, " ")
@@ -1115,19 +1109,19 @@ export function enforceRetrievedSourceUrls(
   candidates: AlternativeCandidate[],
   snippets: readonly SearchSnippet[],
 ): AlternativeCandidate[] {
-  const pages = new Set<string>();
+  const passages = new Map<string, string[]>();
   const roots = new Set<string>();
   const snippetTextByPage = new Map<string, string>();
   for (const snippet of snippets) {
     const page = sanitizeExternalHttpsUrl(snippet.url);
     if (!page || !snippet.snippet.trim()) continue;
     const pageKey = page.split("#")[0];
-    pages.add(pageKey);
+    passages.set(pageKey, [...(passages.get(pageKey) ?? []), ...snippet.snippet.split(" ... ")]);
     const prev = snippetTextByPage.get(pageKey) ?? "";
     snippetTextByPage.set(pageKey, `${prev} ${snippet.title} ${snippet.snippet}`.trim());
     if (extractCandidateIdentityKey(page)?.startsWith("host:")) roots.add(new URL(page).origin + "/");
   }
-  const cited = (url?: string | null) => url && pages.has(url.split("#")[0]) ? url : null;
+  const cited = (url?: string | null) => url && passages.has(url.split("#")[0]) ? url : null;
   return candidates.map((cand): AlternativeCandidate => {
     const url = cited(cand.url) ?? (cand.url && roots.has(cand.url) ? cand.url : null);
     const candPassage = url ? snippetTextByPage.get(url.split("#")[0]) : null;
@@ -1148,6 +1142,7 @@ export function enforceRetrievedSourceUrls(
           isTrustedCandidateSourceUrl(cand.name, url, citedUrl, snippetTextByPage.get(citedUrl.split("#")[0]), candPassage)
             ? citedUrl
             : null;
+        let rejectedProof = false;
         const sanitizedClauses = cell.clauseEvidence?.map((cl): AlternativeClauseEvidenceRecord => {
           const clCited = cited(cl.sourceUrl);
           const clTrusted =
@@ -1155,20 +1150,22 @@ export function enforceRetrievedSourceUrls(
             isTrustedCandidateSourceUrl(cand.name, url, clCited, snippetTextByPage.get(clCited.split("#")[0]), candPassage)
               ? clCited
               : null;
-          if (cl.sourceUrl && !clTrusted) {
-            return { ...cl, verdict: "UNPROVEN", quote: null, sourceUrl: null };
+          if (cl.verdict === "UNPROVEN") return { ...cl, quote: null, sourceUrl: null };
+          if (!clTrusted || !passages.get(clTrusted.split("#")[0])?.some((p) => quoteAppearsInPassage(cl.quote, p))) {
+            rejectedProof = true;
+            return { ...cl, verdict: "UNPROVEN", quote: null, sourceUrl: null, reason: null };
           }
           return { ...cl, sourceUrl: clTrusted };
         });
         const clauseField = sanitizedClauses?.length ? { clauseEvidence: sanitizedClauses } : {};
-        if (cell.sourceUrl && !trustedUrl) {
+        if (rejectedProof || (cell.sourceUrl && !trustedUrl)) {
           return {
             ...cell,
             ...clauseField,
             status: "UNKNOWN",
             sourceUrl: null,
             evidence: null,
-            uncertainty: "Unattributed or wrong-edition source URL discarded. Verify directly.",
+            uncertainty: "Unattributed or unsupported passage discarded. Verify directly.",
           };
         }
         if (trustedUrl && cell.evidence?.trim()) return { ...cell, ...clauseField, sourceUrl: trustedUrl };
@@ -1780,6 +1777,7 @@ export interface PendingEntailmentClaim {
 export interface EntailmentDecision {
   decision: "ACCEPT" | "REJECT";
   reason: string;
+  abstained?: boolean;
 }
 
 export interface ValidateAuditEntailmentOptions {
@@ -1827,16 +1825,20 @@ export function parseEntailmentJudgments(
     const claimId = typeof rec.claimId === "string" ? rec.claimId.trim() : "";
     if (!claimId || !expected.has(claimId)) continue;
     if (result.has(claimId)) {
-      result.set(claimId, { decision: "REJECT", reason: "Entailment check returned duplicate decisions." });
+      result.set(claimId, { decision: "REJECT", abstained: true, reason: "Entailment check returned duplicate decisions." });
       continue;
     }
     const decision = rec.decision === "ACCEPT" ? "ACCEPT" : "REJECT";
     const reason = typeof rec.reason === "string" ? rec.reason.replace(/\s+/g, " ").trim().slice(0, 180) : "";
+    if ((rec.decision !== "ACCEPT" && rec.decision !== "REJECT") || !reason) {
+      result.set(claimId, { decision: "REJECT", abstained: true, reason: "Invalid entailment decision." });
+      continue;
+    }
     result.set(claimId, { decision, reason });
   }
   for (const id of expectedClaimIds) {
     if (!result.has(id)) {
-      result.set(id, { decision: "REJECT", reason: "Entailment check omitted this claim." });
+      result.set(id, { decision: "REJECT", abstained: true, reason: "Entailment check omitted this claim." });
     }
   }
   return result;
@@ -2095,6 +2097,8 @@ export function validateAudit(
       }
       // The manual importer preserves history. Provider output cannot create it.
       delete cell.previousObservation;
+      // Only the verified checklist can supply the breakdown, including on early exits.
+      delete cell.clauseEvidence;
       const finalize = (result: typeof cell) => {
         diag.afterVerdicts[result.status] += 1;
         return result;

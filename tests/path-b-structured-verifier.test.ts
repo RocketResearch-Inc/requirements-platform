@@ -2636,6 +2636,11 @@ test("Round 8 fixes: open-world denial rule, multi-page clauseEvidence retention
   const exportedStudio = buildMatrixExportJson({ title: "Studio Spec", requirements: editReq, ranked: rankedStudio });
   assert.equal(exportedStudio.candidates[0].assessments[0].clauseEvidence?.length, 2);
   const reimportedStudio = parseAlternativesImportJson(JSON.stringify(exportedStudio), editReq);
+  const large = JSON.stringify({ ...exportedStudio, title: "x".repeat(65_000) });
+  assert.equal(parseAlternativesImportJson(large, editReq).ok, false);
+  assert.equal(parseAlternativesImportJson(large, editReq, { allowDetailedExport: true }).ok, true);
+  const tooLarge = large.replace("x".repeat(65_000), "ñ".repeat(530_000));
+  assert.equal(parseAlternativesImportJson(tooLarge, editReq, { allowDetailedExport: true }).ok, false);
   assert.ok(reimportedStudio.ok);
   assert.equal(reimportedStudio.candidates[0].assessments[0].clauseEvidence?.length, 2);
   assert.equal(reimportedStudio.candidates[0].assessments[0].clauseEvidence?.[1].sourceUrl, historyUrl);
@@ -2741,4 +2746,62 @@ test("Round 8 fixes: open-world denial rule, multi-page clauseEvidence retention
     "utf8",
   );
   assert.match(matrixSource, /Clause-Level Audit Breakdown/);
+});
+
+test("Round 8 scores absent, duplicate and invalid judgments as abstentions, not correct rejections", async () => {
+  // @ts-expect-error ESM benchmark runner
+  const evaluation = await import("../scripts/eval-entailment-judge.mjs");
+  const truth = new Map(["omit", "dup", "bad"].map(id => [id, evaluation.BUILTIN_BLIND_JUDGE_CASES[0]]));
+  const decisions = parseEntailmentJudgments({ decisions: [
+    { claimId: "dup", decision: "ACCEPT", reason: "yes" },
+    { claimId: "dup", decision: "REJECT", reason: "no" },
+    { claimId: "bad", decision: "OTHER", reason: "invalid" },
+  ] }, [...truth.keys()]);
+  const result = evaluation.scoreJudgeDecisions(decisions, truth);
+  assert.equal(result.abstentions, 3);
+  assert.equal(result.exactMatches, 0);
+  assert.equal(result.accuracy, 0);
+  const batch = evaluation.buildBlindedJudgeBatch([{
+    ...evaluation.BUILTIN_BLIND_JUDGE_CASES[0], name: "Example Studio",
+    verbatimQuote: "EXAMPLE STUDIO imports .ai files", leadingContext: "See https://vendor.example/app",
+  }]);
+  assert.doesNotMatch(batch.promptJson, /example studio|https:|vendor\.example/i);
+  assert.match(batch.promptJson, /imports .ai files/);
+});
+
+test("Round 8 drops unsupported nested proof and does not invent passage verdicts for legacy cells", () => {
+  const url = "https://studio.example/editor";
+  const refs = buildMatrixRequirementRefs([{ title: "Edit layers", priority: "MUST_HAVE" }]);
+  const cell = { requirementKey: "REQ-1", status: "MET" as const, source: "DOCUMENTED" as const,
+    evidence: "Edit layers independently.", sourceUrl: url, uncertainty: null };
+  const candidate = { id: "id", name: "Studio", kind: "EXISTING_PRODUCT" as const, url,
+    pricing: null, summary: null, assessments: [cell] };
+  const legacy = formatMatrixPassagesCsv({ requirements: refs, ranked: rankAlternativeCandidates([candidate], refs) });
+  assert.doesNotMatch(legacy, /,PROVEN,|Edit layers independently/);
+  for (const sourceUrl of [null, "https://unrelated.example/", url]) {
+    const cl = { clause: "Edit layers", verdict: "PROVEN" as const, quote: "Not in the passage", sourceUrl, reason: "Unsupported reason" };
+    const checked = enforceRetrievedSourceUrls([{ ...candidate, assessments: [{ ...cell, clauseEvidence: [cl] }] }],
+      [{ url, title: "Studio", snippet: cell.evidence }])[0].assessments[0];
+    assert.equal(checked.status, "UNKNOWN");
+    assert.equal(checked.clauseEvidence?.[0].verdict, "UNPROVEN");
+    assert.doesNotMatch(JSON.stringify(checked), /Unsupported reason|unrelated\.example|Not in the passage/);
+  }
+});
+
+test("Round 8 reserves query space for the device and mandatory exclusions ahead of optional ones", () => {
+  const requirements = buildMatrixRequirementRefs([
+    { title: "Import .layout .canvas .vector .drawing files with layers retaining independent edits and masks for every object", priority: "MUST_HAVE" },
+    { title: "No account", priority: "NICE_TO_HAVE" },
+    { title: "No external processing", priority: "MUST_HAVE" },
+  ]);
+  const input = { title: "An extremely long product name for professional creative and technical illustrations",
+    description: "- **Platform / device & input:** Linux desktop", deliverable: "App", tags: [], requirements };
+  const [, query] = buildExaQueriesFromSpec(input);
+  assert.match(query, /Linux desktop/);
+  assert.ok(query.length <= 220);
+  const follow = buildExaCandidateFollowUpQuery({ name: "Long product name and several additional words for a studio suite" }, input,
+    requirements.slice(1).map(r => ({ requirementKey: r.key, clauses: [{ clauseId: r.key + ".C1", kind: "negative_exclusion", clause: r.title }] })));
+  assert.match(follow, /No external processing/);
+  assert.doesNotMatch(follow, /No account/);
+  assert.ok(follow.length <= 220);
 });

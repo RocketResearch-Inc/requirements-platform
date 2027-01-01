@@ -13,8 +13,9 @@
  *   GEMINI_API_KEY=... node scripts/eval-entailment-judge.mjs --input path/to/judge.json --thinking low
  */
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import {
   buildEntailmentJudgeUserPrompt,
   ENTAILMENT_JUDGE_RESPONSE_SCHEMA,
@@ -137,11 +138,13 @@ function loadCasesFromJudgeArchive(filePath) {
   for (const [caseIdx, entry] of raw.entries()) {
     const claims = entry?.prompt?.claims;
     if (!Array.isArray(claims) || claims.length === 0) continue;
-    const okSet = new Set(Array.isArray(entry.ok) ? entry.ok : []);
+    if (!Array.isArray(entry.ok) || !entry.ok.every(Number.isInteger)) throw new Error("Missing or invalid archive labels");
+    const okSet = new Set(entry.ok);
     for (const [idx, cl] of claims.entries()) {
       out.push({
         caseId: `archive-${caseIdx + 1}-c${idx + 1}`,
         domain: "archive",
+        name: entry.name,
         requirementTitle: String(cl.requirementTitle ?? ""),
         clause: String(cl.clause ?? ""),
         kind: cl.kind,
@@ -157,26 +160,36 @@ function loadCasesFromJudgeArchive(filePath) {
 }
 
 export function buildBlindedJudgeBatch(cases) {
+  if (!cases.length) throw new Error("No eligible claims");
   const mapped = cases.map((item) => {
+    if (!["PROVEN", "DENIED"].includes(item.claimedVerdict) ||
+        !["capability", "negative_exclusion", "measured_benchmark"].includes(item.kind)) {
+      throw new Error("Invalid claim category");
+    }
+    const name = String(item.name ?? "").trim();
+    const redact = (value) => {
+      const text = value.replace(/https?:\/\/[^\s]+/gi, "[link]");
+      return name ? text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[product]") : text;
+    };
     const opaqueId = `CLM-${randomBytes(6).toString("hex")}`;
     return {
       opaqueId,
       item,
       claim: {
         claimId: opaqueId,
-        requirementTitle: item.requirementTitle,
-        clause: item.clause,
+        requirementTitle: redact(item.requirementTitle),
+        clause: redact(item.clause),
         kind: item.kind,
         claimedVerdict: item.claimedVerdict,
-        verbatimQuote: item.verbatimQuote,
-        ...(item.leadingContext ? { leadingContext: item.leadingContext } : {}),
-        ...(item.trailingContext ? { trailingContext: item.trailingContext } : {}),
+        verbatimQuote: redact(item.verbatimQuote),
+        ...(item.leadingContext ? { leadingContext: redact(item.leadingContext) } : {}),
+        ...(item.trailingContext ? { trailingContext: redact(item.trailingContext) } : {}),
       },
     };
   });
   // Fisher-Yates shuffle using CSPRNG bytes so claim ordering carries zero signal
   for (let i = mapped.length - 1; i > 0; i--) {
-    const j = randomBytes(4).readUInt32BE(0) % (i + 1);
+    const j = randomInt(i + 1);
     [mapped[i], mapped[j]] = [mapped[j], mapped[i]];
   }
   return {
@@ -199,10 +212,13 @@ export function scoreJudgeDecisions(decisions, truthByOpaqueId) {
   for (const [opaqueId, truth] of truthByOpaqueId.entries()) {
     totalClaims += 1;
     const got = decisions.get(opaqueId);
-    const actual = got?.decision ?? "REJECT";
-    if (!got || got.reason === "Entailment check omitted this claim.") {
+    if (!got || got.abstained) {
       abstentions += 1;
+      failures.push({ caseId: truth.caseId, domain: truth.domain, claimedVerdict: truth.claimedVerdict,
+        expected: truth.expected, actual: "ABSTAIN", reason: got?.reason ?? "No decision" });
+      continue;
     }
+    const actual = got.decision;
     if (actual === truth.expected) {
       exactMatches += 1;
       continue;
@@ -270,7 +286,10 @@ async function main() {
     return;
   }
 
-  const apiKey = process.env.GEMINI_API_KEY ?? process.env.AI_SPEC_API_KEY ?? "";
+  if (process.env.AI_SPEC_PROVIDER && process.env.AI_SPEC_PROVIDER !== "gemini" && !process.env.GEMINI_API_KEY) {
+    throw new Error("A Gemini API key is required.");
+  }
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || (process.env.AI_SPEC_PROVIDER === "gemini" && process.env.AI_SPEC_API_KEY?.trim());
   if (!apiKey) {
     throw new Error("Set GEMINI_API_KEY (or pass --dry-run) to execute the blind entailment benchmark.");
   }
@@ -285,8 +304,11 @@ async function main() {
   };
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const start = Date.now();
   const res = await fetch(endpoint, {
     method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(45000),
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: ENTAILMENT_JUDGE_SYSTEM_PROMPT }] },
@@ -295,7 +317,7 @@ async function main() {
     }),
   });
   if (!res.ok) {
-    throw new Error(`Gemini HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    throw new Error(`Gemini HTTP ${res.status}`);
   }
   const data = await res.json();
   const text =
@@ -312,6 +334,7 @@ async function main() {
     JSON.stringify(
       {
         requestedModel: model,
+        elapsedMs: Date.now() - start,
         modelVersion: data.modelVersion ?? null,
         thinkingLevel,
         usage: data.usageMetadata ?? null,
@@ -323,7 +346,7 @@ async function main() {
   );
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

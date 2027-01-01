@@ -31,6 +31,7 @@ import {
   extractBudgetFromDescription,
   extractCandidateIdentityKey,
   formatMatrixExportCsv,
+  formatMatrixPassagesCsv,
   formatMatrixSummaryText,
   getCandidateCell,
   isCellHumanVerified,
@@ -335,6 +336,11 @@ export function ExistingSolutionsMatrix({
   function handleDownloadMatrixCsv() {
     const csv = formatMatrixExportCsv({ requirements, ranked });
     triggerTextDownload(`${getExportFileStem()}.csv`, csv, "text/csv;charset=utf-8");
+  }
+
+  function handleDownloadPassagesCsv() {
+    const csv = formatMatrixPassagesCsv({ requirements, ranked });
+    triggerTextDownload(`${getExportFileStem()}-passages.csv`, csv, "text/csv;charset=utf-8");
   }
 
   async function handleRunAiWebDiscovery() {
@@ -702,7 +708,7 @@ export function ExistingSolutionsMatrix({
   function handleImportJson() {
     setImportError(null);
     setImportWarnings([]);
-    const result = parseAlternativesImportJson(importText, requirements);
+    const result = parseAlternativesImportJson(importText, requirements, { allowDetailedExport: true });
     if (!result.ok) {
       setImportError(result.error);
       return;
@@ -1292,6 +1298,16 @@ export function ExistingSolutionsMatrix({
                 <Download size={11} aria-hidden="true" />
                 Download CSV
               </button>
+              {ranked.some(({ candidate }) => candidate.assessments.some((cell) => cell.clauseEvidence?.length)) && (
+                <button
+                  type="button"
+                  onClick={handleDownloadPassagesCsv}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-semibold text-slate-200 hover:border-sky-400/50"
+                >
+                  <Download size={11} aria-hidden="true" />
+                  Download Passages CSV
+                </button>
+              )}
             </div>
           </div>
 

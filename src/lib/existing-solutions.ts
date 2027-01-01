@@ -1049,12 +1049,18 @@ function normalizeText(value: unknown, maxLen: number): string | null {
 export function parseAlternativesImportJson(
   rawInput: string,
   requirements: readonly MatrixRequirementRef[],
+  options?: { allowDetailedExport?: boolean },
 ): { ok: true; candidates: AlternativeCandidate[]; warnings: string[] } | { ok: false; error: string } {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return { ok: false, error: "Paste JSON output before importing." };
   }
-  if (trimmed.length > 64_000) {
+  if (trimmed.length > 1_048_576 || new TextEncoder().encode(trimmed).byteLength > 1_048_576) {
+    return { ok: false, error: "Matrix JSON exceeds the 1 MiB import limit." };
+  }
+  // Keep the original provider limit. Detailed local matrix exports can include
+  // eight separate passages per assessment and need a larger bounded import.
+  if (trimmed.length > 64_000 && !options?.allowDetailedExport) {
     return { ok: false, error: "Imported JSON exceeds the 64 KB safety limit." };
   }
 
@@ -1073,6 +1079,10 @@ export function parseAlternativesImportJson(
   }
 
   const obj = parsed as Record<string, unknown>;
+  if (trimmed.length > 64_000 && (obj.schemaVersion !== ALTERNATIVES_SCHEMA_VERSION ||
+      typeof obj.exportedAt !== "string" || !Array.isArray(obj.requirements))) {
+    return { ok: false, error: "Only detailed matrix exports can exceed 64 KB." };
+  }
   if (obj.schemaVersion !== undefined && obj.schemaVersion !== ALTERNATIVES_SCHEMA_VERSION) {
     return {
       ok: false,
@@ -1131,16 +1141,18 @@ export function parseAlternativesImportJson(
           const clRec = rawCl as Record<string, unknown>;
           const clauseText = normalizeText(clRec.clause, 160);
           if (!clauseText) continue;
-          const verdict =
-            clRec.verdict === "PROVEN" || clRec.verdict === "DENIED" || clRec.verdict === "UNPROVEN"
+          const quote = normalizeText(clRec.quote, 280);
+          const passageUrl = sanitizeExternalHttpsUrl(clRec.sourceUrl);
+          const verdict = quote && passageUrl && (
+            clRec.verdict === "PROVEN" || clRec.verdict === "DENIED" || clRec.verdict === "UNPROVEN")
               ? clRec.verdict
               : "UNPROVEN";
           clauseEvidence.push({
             clauseId: normalizeText(clRec.clauseId, 40),
             clause: clauseText,
             verdict,
-            quote: normalizeText(clRec.quote, 280),
-            sourceUrl: sanitizeExternalHttpsUrl(clRec.sourceUrl),
+            quote: verdict === "UNPROVEN" ? null : quote,
+            sourceUrl: verdict === "UNPROVEN" ? null : passageUrl,
             reason: normalizeText(clRec.reason, 200),
           });
         }
@@ -1662,10 +1674,10 @@ export function formatMatrixPassagesCsv(input: Omit<MatrixExportInput, "title" |
             cell.status,
             "",
             req.title,
-            cell.status === "MET" ? "PROVEN" : cell.status === "UNMET" ? "DENIED" : "UNPROVEN",
-            cell.evidence ?? "",
-            cell.sourceUrl ?? "",
-            cell.uncertainty ?? "",
+            "",
+            "",
+            "",
+            cell.uncertainty || "No clause-level audit available.",
           ]
             .map(escapeCsvCell)
             .join(","),
