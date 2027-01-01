@@ -37,11 +37,21 @@ export interface AlternativeObservationRecord {
   recordedAt?: string;
 }
 
+export interface AlternativeClauseEvidenceRecord {
+  clauseId?: string | null;
+  clause: string;
+  verdict: "PROVEN" | "DENIED" | "UNPROVEN";
+  quote: string | null;
+  sourceUrl: string | null;
+  reason?: string | null;
+}
+
 export interface AlternativeAssessment {
   requirementKey: string;
   status: AlternativeCellStatus;
   source: AlternativeEvidenceSource;
   evidence: string | null;
+  clauseEvidence?: AlternativeClauseEvidenceRecord[];
   handsOnNotes?: string | null;
   verifiedContextKey?: string | null;
   verifiedStatus?: AlternativeCellStatus | null;
@@ -1039,12 +1049,18 @@ function normalizeText(value: unknown, maxLen: number): string | null {
 export function parseAlternativesImportJson(
   rawInput: string,
   requirements: readonly MatrixRequirementRef[],
+  options?: { allowDetailedExport?: boolean },
 ): { ok: true; candidates: AlternativeCandidate[]; warnings: string[] } | { ok: false; error: string } {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return { ok: false, error: "Paste JSON output before importing." };
   }
-  if (trimmed.length > 64_000) {
+  if (trimmed.length > 1_048_576 || new TextEncoder().encode(trimmed).byteLength > 1_048_576) {
+    return { ok: false, error: "Matrix JSON exceeds the 1 MiB import limit." };
+  }
+  // Keep the original provider limit. Detailed local matrix exports can include
+  // eight separate passages per assessment and need a larger bounded import.
+  if (trimmed.length > 64_000 && !options?.allowDetailedExport) {
     return { ok: false, error: "Imported JSON exceeds the 64 KB safety limit." };
   }
 
@@ -1063,6 +1079,10 @@ export function parseAlternativesImportJson(
   }
 
   const obj = parsed as Record<string, unknown>;
+  if (trimmed.length > 64_000 && (obj.schemaVersion !== ALTERNATIVES_SCHEMA_VERSION ||
+      typeof obj.exportedAt !== "string" || !Array.isArray(obj.requirements))) {
+    return { ok: false, error: "Only detailed matrix exports can exceed 64 KB." };
+  }
   if (obj.schemaVersion !== undefined && obj.schemaVersion !== ALTERNATIVES_SCHEMA_VERSION) {
     return {
       ok: false,
@@ -1114,6 +1134,28 @@ export function parseAlternativesImportJson(
           : "UNKNOWN";
 
         const sourceUrl = sanitizeExternalHttpsUrl(cell.sourceUrl);
+        const rawClauseEvidence = Array.isArray(cell.clauseEvidence) ? cell.clauseEvidence : [];
+        const clauseEvidence: AlternativeClauseEvidenceRecord[] = [];
+        for (const rawCl of rawClauseEvidence.slice(0, 8)) {
+          if (!rawCl || typeof rawCl !== "object" || Array.isArray(rawCl)) continue;
+          const clRec = rawCl as Record<string, unknown>;
+          const clauseText = normalizeText(clRec.clause, 160);
+          if (!clauseText) continue;
+          const quote = normalizeText(clRec.quote, 280);
+          const passageUrl = sanitizeExternalHttpsUrl(clRec.sourceUrl);
+          const verdict = quote && passageUrl && (
+            clRec.verdict === "PROVEN" || clRec.verdict === "DENIED" || clRec.verdict === "UNPROVEN")
+              ? clRec.verdict
+              : "UNPROVEN";
+          clauseEvidence.push({
+            clauseId: normalizeText(clRec.clauseId, 40),
+            clause: clauseText,
+            verdict,
+            quote: verdict === "UNPROVEN" ? null : quote,
+            sourceUrl: verdict === "UNPROVEN" ? null : passageUrl,
+            reason: normalizeText(clRec.reason, 200),
+          });
+        }
         const history = cell.previousObservation as Record<string, unknown> | null;
         const notes = normalizeText(cell.handsOnNotes, 400);
         const importedHandsOnNotes = notes || normalizeText(history?.handsOnNotes, 400);
@@ -1127,6 +1169,7 @@ export function parseAlternativesImportJson(
           // preserved as unverified history requiring explicit reconfirmation.
           source: "DOCUMENTED",
           evidence: normalizeText(cell.evidence, 400),
+          ...(clauseEvidence.length > 0 ? { clauseEvidence } : {}),
           handsOnNotes: null,
           ...(importedHandsOnNotes
             ? {
@@ -1501,7 +1544,15 @@ export function formatMatrixSummaryText(input: MatrixExportInput): string {
         primary && caveat && primary.toLowerCase() !== caveat.toLowerCase()
           ? `${primary} (Caveat: ${caveat})`
           : primary || caveat;
-      const urlSuffix = cell.sourceUrl ? ` [${cell.sourceUrl}]` : "";
+      const allUrls = Array.from(
+        new Set(
+          [
+            cell.sourceUrl,
+            ...(cell.clauseEvidence ?? []).map((cl) => cl.sourceUrl),
+          ].filter((u): u is string => Boolean(u)),
+        ),
+      );
+      const urlSuffix = allUrls.length > 0 ? ` ${allUrls.map((u) => `[${u}]`).join(" ")}` : "";
       lines.push(
         `   - ${req.key} (${tag}) ${req.title}: ${cell.status} (${cell.source})${detail ? ` — ${detail}` : ""}${urlSuffix}`,
       );
@@ -1562,10 +1613,79 @@ export function buildMatrixExportJson(input: MatrixExportInput) {
           } : {}),
           sourceUrl: cell.sourceUrl,
           uncertainty: cell.uncertainty,
+          ...(cell.clauseEvidence?.length ? { clauseEvidence: cell.clauseEvidence } : {}),
         };
       }),
     })),
   };
+}
+
+/**
+ * Formats per-clause / per-passage evidence rows as an RFC-4180 CSV with
+ * spreadsheet formula-injection protection so multi-page evidence and
+ * missing obligations are preserved without truncation.
+ */
+export function formatMatrixPassagesCsv(input: Omit<MatrixExportInput, "title" | "exportedAt">): string {
+  const headers = [
+    "Candidate",
+    "Candidate URL",
+    "Requirement Key",
+    "Requirement",
+    "Cell Status",
+    "Clause ID",
+    "Clause",
+    "Clause Verdict",
+    "Verbatim Quote",
+    "Passage URL",
+    "Reason / Caveat",
+  ];
+  const rows: string[] = [headers.map(escapeCsvCell).join(",")];
+  for (const entry of input.ranked) {
+    const { candidate } = entry;
+    for (const req of input.requirements) {
+      const cell = getCandidateCell(candidate, req.key);
+      if (cell.clauseEvidence && cell.clauseEvidence.length > 0) {
+        for (const cl of cell.clauseEvidence) {
+          rows.push(
+            [
+              candidate.name,
+              candidate.url ?? "",
+              req.key,
+              req.title,
+              cell.status,
+              cl.clauseId ?? "",
+              cl.clause,
+              cl.verdict,
+              cl.quote ?? "",
+              cl.sourceUrl ?? "",
+              cl.reason ?? "",
+            ]
+              .map(escapeCsvCell)
+              .join(","),
+          );
+        }
+      } else {
+        rows.push(
+          [
+            candidate.name,
+            candidate.url ?? "",
+            req.key,
+            req.title,
+            cell.status,
+            "",
+            req.title,
+            "",
+            "",
+            "",
+            cell.uncertainty || "No clause-level audit available.",
+          ]
+            .map(escapeCsvCell)
+            .join(","),
+        );
+      }
+    }
+  }
+  return rows.join("\r\n");
 }
 
 /**
