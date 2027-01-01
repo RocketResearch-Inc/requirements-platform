@@ -2524,4 +2524,112 @@ test("Round 7 fixes: zero hardcoded IDs, attribution stripping on UNKNOWN, domai
   assert.match(matrixSource, /0 fully supported/);
   assert.doesNotMatch(matrixSource, /has evidence for 0\//);
   assert.match(matrixSource, /Unverified imported hands-on history/);
+
+  // 5. Adversarial red-team controls (pre-Round 8 hardening):
+  // - Competitor domain mentioned in a store listing ("Import from https://figma.com") MUST NOT link to figma.com!
+  assert.equal(
+    isTrustedCandidateSourceUrl(
+      "Linearity Curve",
+      linearityStore,
+      "https://www.figma.com/pricing",
+      "Figma pricing and Linearity Curve comparison.",
+      "Linearity Curve on the App Store. Import from https://www.figma.com and switch from figma.com!",
+    ),
+    false,
+  );
+  // - Reciprocal vendor link back to exact immutable store listing ID IS trusted even when store highlight omits footer link!
+  assert.equal(
+    isTrustedCandidateSourceUrl(
+      "Linearity Curve",
+      linearityStore,
+      "https://www.linearity.io/comparison/affinity-designer/",
+      `Linearity Curve vs Affinity Designer. Download on App Store: ${linearityStore}`,
+      "Linearity Curve on the App Store. Vector design on iPad.",
+    ),
+    true,
+  );
+  // - Positive "no limit on ..." phrasing MUST NOT be misflagged as a contradiction!
+  assert.equal(
+    quoteSupportsCapabilityClause(
+      "No limit on vector layers or undo steps.",
+      "Editable vector layers",
+      "Vector layer editing",
+    ).supported,
+    true,
+  );
+  // - Unshipped / roadmap promises ("coming soon") MUST NOT prove a capability!
+  assert.equal(
+    quoteSupportsCapabilityClause(
+      "Non-destructive undo/redo is coming soon and on our roadmap.",
+      "Non-destructive undo/redo",
+      "Vector editing with non-destructive undo/redo",
+    ).supported,
+    false,
+  );
+  // - Unrelated-format denial ("Cannot import PSD files") MUST NOT turn .afdesign import into UNMET!
+  assert.equal(
+    quoteContradictsClause(
+      "Cannot import PSD files.",
+      "Import .afdesign files",
+      "Import .afdesign files with editable layers",
+      "capability",
+      "",
+      null,
+    ),
+    false,
+  );
+  // - Untrusted cell.evidence MUST NOT survive on PARTIAL when cell.sourceUrl points to another product!
+  const partialLeak = validateAudit(
+    JSON.stringify({
+      schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+      candidates: [
+        {
+          name: "Linearity Curve",
+          url: linearityStore,
+          urlKind: "official_store",
+          summary: "iPad vector app",
+          assessments: [
+            {
+              requirementKey: "REQ-1",
+              status: "PARTIAL",
+              evidence: "Graphic for iPad supports vector layers.",
+              sourceUrl: graphicUrl,
+              uncertainty: null,
+              clauses: [
+                { clauseId: "REQ-1.C1", clause: "Vector path and layer editing", kind: "capability", verdict: "PROVEN", verbatimQuote: "Vector design on iPad with paths and layers", sourceUrl: linearityStore },
+                { clauseId: "REQ-1.C2", clause: "Non-destructive undo/redo", kind: "capability", verdict: "UNPROVEN", verbatimQuote: null, sourceUrl: null },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    [wrongProductDraft],
+    req,
+    [
+      { title: "Linearity Curve", url: linearityStore, snippet: "Vector design on iPad with paths and layers." },
+      { title: "Graphic for iPad", url: graphicUrl, snippet: "Graphic for iPad supports vector layers." },
+    ],
+    [{ requirementKey: "REQ-1", clauses: undoClauses }],
+  )[0].assessments[0];
+  assert.equal(partialLeak.status, "PARTIAL");
+  assert.equal(partialLeak.sourceUrl, linearityStore);
+  assert.doesNotMatch(partialLeak.evidence ?? "", /Graphic for iPad/i);
+
+  // - Follow-up query preserves trailing "pricing comparison privacy" even with long names/requirements!
+  const maxLenQuery = buildExaCandidateFollowUpQuery(
+    { name: "Super Long Professional Vector Illustration Studio Deluxe Pro", url: linearityStore },
+    {
+      title: "iPad Vector Illustration",
+      description: "iPadOS app",
+      deliverable: "App",
+      tags: ["vector"],
+      requirements: buildMatrixRequirementRefs([
+        { title: "Import Affinity Designer (.afdesign .svg .pdf .png) documents preserving editable vector paths and layers", priority: "MUST_HAVE" },
+        { title: "Strictly no generative AI tools or mandatory cloud telemetry accounts anywhere", priority: "MUST_HAVE" },
+      ]),
+    },
+  );
+  assert.ok(maxLenQuery.length <= 220);
+  assert.match(maxLenQuery, /pricing comparison privacy$/);
 });

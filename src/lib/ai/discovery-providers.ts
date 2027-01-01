@@ -748,7 +748,8 @@ export function buildExaCandidateFollowUpQuery(
     .replace(/\s+/g, " ")
     .trim();
   const suffix = /\bimport\b/i.test(base) ? "pricing comparison privacy" : "import pricing comparison privacy";
-  return truncateAtWordBoundary(`${base} ${suffix}`, 220);
+  const maxBaseLength = Math.max(40, 220 - suffix.length - 1);
+  return `${truncateAtWordBoundary(base, maxBaseLength)} ${suffix}`.trim();
 }
 
 const EXA_EXCLUDED_DIRECTORY_DOMAINS = [
@@ -944,16 +945,63 @@ const GENERIC_VENDOR_HOSTS = new Set([
   "wikipedia.org",
 ]);
 
-function listingExplicitlyReferencesHost(listingText: string, hostIdentity: string): boolean {
-  const urls = listingText.match(/https:\/\/[^\s<>"')\]}]+/gi) ?? [];
-  for (const rawUrl of urls) {
-    const cleaned = rawUrl.replace(/[.,;:!?]+$/, "");
+function extractRegistrableHostStem(hostDomain: string): string | null {
+  const labels = hostDomain.toLowerCase().replace(/\.$/, "").split(".").filter(Boolean);
+  if (labels.length < 2) return null;
+  const last = labels[labels.length - 1];
+  const secondLast = labels[labels.length - 2];
+  const hasTwoPartTld =
+    labels.length >= 3 &&
+    last.length === 2 &&
+    ["co", "com", "org", "net", "edu", "gov", "ac"].includes(secondLast);
+  return hasTwoPartTld ? labels[labels.length - 3] : secondLast;
+}
+
+const COMPETITOR_CONTEXT_BEFORE_DOMAIN_RE =
+  /\b(?:vs\.?|versus|from|alternative\s+to|switch\s+from|migrate\s+from|import\s+from|like|unlike|compared\s+to|compatible\s+with)\s+(?:https?:\/\/)?$/i;
+
+function listingExplicitlyReferencesHost(
+  listingText: string,
+  hostIdentity: string,
+  candidateName: string,
+): boolean {
+  // 1. Labeled developer / official / homepage / website / support / privacy URL
+  const labeledPattern =
+    /\b(?:developer\s+website|official\s+website|project\s+homepage|homepage|website|privacy\s+policy|support)\s*:?\s*(https:\/\/[^\s<>"')\]}]+)/gi;
+  for (const match of listingText.matchAll(labeledPattern)) {
+    const cleaned = match[1].replace(/[.,;:!?]+$/, "");
     if (extractCandidateIdentityKey(cleaned) === hostIdentity) return true;
   }
+
+  // 2. Brand-anchored non-competitor host mention (e.g. "support@linearity.io" or "https://linearity.io")
   const hostDomain = hostIdentity.replace(/^host:/, "").split(":")[0].toLowerCase().replace(/^www\./, "");
   if (!hostDomain || !hostDomain.includes(".") || GENERIC_VENDOR_HOSTS.has(hostDomain)) return false;
+  const stem = extractRegistrableHostStem(hostDomain);
+  const nameTokens = candidateName.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const concatName = nameTokens.join("");
+  const brandMatchesStem = Boolean(
+    stem &&
+    stem.length >= 4 &&
+    (nameTokens.some((t) => t.length >= 4 && t === stem) || (concatName.length >= 4 && concatName === stem)),
+  );
+  if (!brandMatchesStem) return false;
+
   const escaped = hostDomain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^a-z0-9.-])(?:www\\.)?${escaped}(?:$|[^a-z0-9.-])`, "i").test(listingText);
+  const domainRe = new RegExp(`(?:^|[^a-z0-9.-])(?:https?:\\/\\/)?(?:www\\.)?${escaped}(?:$|[^a-z0-9.-])`, "gi");
+  for (const match of listingText.matchAll(domainRe)) {
+    const before = listingText.slice(Math.max(0, (match.index ?? 0) - 32), match.index ?? 0);
+    if (!COMPETITOR_CONTEXT_BEFORE_DOMAIN_RE.test(before)) return true;
+  }
+  return false;
+}
+
+function vendorExplicitlyLinksToListing(vendorText: string, listingIdentity: string): boolean {
+  const urls = vendorText.match(/https:\/\/[^\s<>"')\]}]+/gi) ?? [];
+  for (const rawUrl of urls) {
+    const cleaned = rawUrl.replace(/[.,;:!?]+$/, "");
+    if (extractCandidateIdentityKey(cleaned) === listingIdentity) return true;
+  }
+  return false;
 }
 
 export function isTrustedCandidateSourceUrl(
@@ -975,9 +1023,12 @@ export function isTrustedCandidateSourceUrl(
   const source = normalizeForQuoteMatch(sourcePassageText);
   const name = normalizeForQuoteMatch(candidateName);
   const listingText = reverse ? sourcePassageText : candidatePassageText;
+  const vendorText = reverse ? candidatePassageText : sourcePassageText;
   if (!listingText || name.length < 4 || !containsPhrase(source, name) ||
       !containsPhrase(normalizeForQuoteMatch(listingText), name)) return false;
-  return listingExplicitlyReferencesHost(listingText, host);
+  if (listingExplicitlyReferencesHost(listingText, host, candidateName)) return true;
+  // Reciprocal check: vendor page links directly back to the exact immutable listing ID/repo.
+  return Boolean(vendorText && vendorExplicitlyLinksToListing(vendorText, listing));
 }
 
 // Fragments are client-side anchors. Preserve path and query case, including store IDs.
@@ -1691,7 +1742,10 @@ const DENIAL_CUE_RE =
   /\b(?:no|not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|lack(?:s|ing)?|without|missing|unavailable|discontinued|only\s+(?:supports?|exports?|imports?|available\s+on)|instead\s+of|rather\s+than|fail(?:s|ed)?\s+to|limitation)\b/i;
 
 const POSITIVE_NEGATION_CUE_RE =
-  /\b(?:not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|unavailable|missing|lack(?:s|ing)?)\b|(?<!\bwith\s+)\bno\b/i;
+  /\b(?:not|never|cannot|can't|aren't|isn't|doesn't|does not|don't|do not|unable|unsupported|unavailable|missing|lack(?:s|ing)?)\b|(?<!\bwith\s+)\bno\b(?!\s+(?:limit|limits|cap|caps|restriction|restrictions|watermark|watermarks|lag|latency|delay|loss|ads|fees|subscription|subscriptions|account|accounts|cloud|telemetry|flattening)\b)/i;
+
+const UNSHIPPED_FUTURE_CUE_RE =
+  /\b(?:coming\s+soon|on\s+(?:our|the)\s+roadmap|planned\s+for|not\s+yet|under\s+development|in\s+development|future\s+release|work\s+in\s+progress)\b/i;
 
 const TOPIC_STOPWORDS = new Set([
   "ability", "allow", "allows", "also", "and", "app", "apps", "based", "best", "built",
@@ -1849,6 +1903,9 @@ export function quoteSupportsCapabilityClause(
     if (checkSegments.every((seg) => POSITIVE_NEGATION_CUE_RE.test(seg))) {
       return { supported: false, reason: "contradiction" };
     }
+    if (checkSegments.some((seg) => UNSHIPPED_FUTURE_CUE_RE.test(seg))) {
+      return { supported: false, reason: "missing_coverage" };
+    }
   }
 
   if (requiredGroups.length > 0) {
@@ -1859,6 +1916,17 @@ export function quoteSupportsCapabilityClause(
   }
 
   return { supported: true };
+}
+
+function extractExplicitFormats(rawText: string): string[] {
+  const exts = (rawText.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.slice(1).toLowerCase());
+  const acronyms = (rawText.match(/\b[A-Z]{2,6}\b/g) ?? [])
+    .map((a) => a.toLowerCase())
+    .filter(
+      (a) =>
+        !["ai", "ui", "ux", "os", "ip", "io", "id", "ok", "no", "or", "to", "us", "uk", "eu", "gb", "mb", "kb", "ms", "hz", "no", "not"].includes(a),
+    );
+  return [...new Set([...exts, ...acronyms])];
 }
 
 /**
@@ -1885,12 +1953,24 @@ export function quoteContradictsClause(
   }
   const clause = normalizeForQuoteMatch(clauseText);
   const topic = extractTopicTokens(clause);
+  const expectedFormats = new Set(extractExplicitFormats(`${clauseText} ${requirementTitle}`));
   const isImport = IMPORT_ACTION_RE.test(clause);
   const isExport = EXPORT_ACTION_RE.test(clause);
-  const relevantDenial = normQuote.split(/(?:[.!?;]\s+|\bbut\b|\bhowever\b)/).some(segment => {
+  const rawSegments = rawQuote.split(/(?:[.!?;]\s+|\bbut\b|\bhowever\b)/i);
+  const relevantDenial = rawSegments.some((rawSegment) => {
+    const segment = normalizeForQuoteMatch(rawSegment);
     if (!DENIAL_CUE_RE.test(segment)) return false;
     if (isImport && !isExport && !IMPORT_ACTION_RE.test(segment)) return false;
     if (isExport && !isImport && !EXPORT_ACTION_RE.test(segment)) return false;
+    // Block unrelated-format denials (e.g. "Cannot import PSD files" for an .afdesign requirement).
+    const deniedFormats = extractExplicitFormats(rawSegment);
+    if (
+      expectedFormats.size > 0 &&
+      deniedFormats.length > 0 &&
+      !deniedFormats.some((f) => expectedFormats.has(f))
+    ) {
+      return false;
+    }
     const segTokens = extractTopicTokens(segment);
     if (topicTokensOverlap(topic, segTokens)) return true;
     // Allow title-level format/product tokens when the clause uses a shorter alias
@@ -2151,6 +2231,7 @@ export function validateAudit(
       const cellSourceTrusted = Boolean(
         resolvedUrl &&
         cell.sourceUrl &&
+        lookupPassage(cell.sourceUrl) &&
         isTrustedCandidateSourceUrl(
           candidate.name,
           resolvedUrl,
@@ -2358,7 +2439,14 @@ export function validateAudit(
       }
 
       const denied = checked.find(cl => cl.verdict === "DENIED");
-      if (denied) return finalize({ ...cell, status: "UNMET" as const, sourceUrl: denied.sourceUrl });
+      if (denied) {
+        return finalize({
+          ...cell,
+          status: "UNMET" as const,
+          sourceUrl: denied.sourceUrl,
+          evidence: cellSourceTrusted ? cell.evidence : (denied.verbatimQuote ?? cell.evidence),
+        });
+      }
       const proven = checked.filter(cl => cl.verdict === "PROVEN");
       const missing = checked.filter(cl => cl.verdict === "UNPROVEN");
       const missingEvidenceReason = cell.status === "MET" && !missing.length ? hasRequiredEvidence(title, rawTitle, proven) : null;
@@ -2424,7 +2512,7 @@ export function validateAudit(
               ...uncertain,
               status: "PARTIAL" as const,
               sourceUrl: proven[0].sourceUrl,
-              evidence: cell.evidence,
+              evidence: cellSourceTrusted ? cell.evidence : (proven[0].verbatimQuote ?? null),
             }
           : uncertain,
       );
