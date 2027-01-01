@@ -126,6 +126,42 @@ export interface RewardDisputeTransitionInput {
   currency: string;
 }
 
+export interface DiscoveryTopupGrantedInput {
+  userId: string;
+  stripeCustomerId: string;
+  checkoutSessionId: string;
+  externalPaymentIntentId: string;
+  amountCents: number;
+  currency: string;
+  creditsGranted: number;
+  grantedAt: Date;
+}
+
+export interface DiscoveryTopupRefundInput {
+  externalPaymentIntentId: string;
+  amountRefundedCents: number;
+  amountCapturedCents: number;
+  currency: string;
+}
+
+export interface DiscoveryTopupDisputeInput {
+  resolution?: "won" | "lost";
+  externalPaymentIntentId: string;
+  amountDisputedCents: number;
+  currency: string;
+}
+
+export interface VerifiedTopupLineItem {
+  priceId: string | null;
+  unitAmountCents: number | null;
+  currency: string | null;
+  quantity: number | null;
+}
+
+export type VerifyTopupCheckoutLineItems = (
+  checkoutSessionId: string,
+) => Promise<{ hasMore: boolean; items: VerifiedTopupLineItem[] }>;
+
 export interface StripeWebhookTransactionContext {
   claimEvent(event: {
     stripeEventId: string;
@@ -137,6 +173,9 @@ export interface StripeWebhookTransactionContext {
   applyRewardFunded(input: RewardFundedTransitionInput): Promise<void>;
   applyRewardRefunded(input: RewardRefundTransitionInput): Promise<void>;
   applyRewardDisputed(input: RewardDisputeTransitionInput): Promise<void>;
+  applyDiscoveryTopupGranted?(input: DiscoveryTopupGrantedInput): Promise<{ applied: boolean }>;
+  applyDiscoveryTopupRefunded?(input: DiscoveryTopupRefundInput): Promise<{ matched: boolean }>;
+  applyDiscoveryTopupDisputed?(input: DiscoveryTopupDisputeInput): Promise<{ matched: boolean }>;
 }
 
 export interface TransactionalWebhookRunner {
@@ -279,8 +318,16 @@ async function dispatchEventWithinTransaction(
   event: StripeWebhookEvent,
   tx: StripeWebhookTransactionContext,
   now: Date,
-  options: { allowBountyPayments: boolean; proOnly?: boolean; expectedProPriceId?: string } = { allowBountyPayments: true },
-): Promise<{ ok: true; staleIgnored?: boolean } | { ok: false; statusCode: 400 | 409 | 501; error: string }> {
+  options: {
+    allowBountyPayments: boolean;
+    proOnly?: boolean;
+    expectedProPriceId?: string;
+    expectedTopupUnitPriceId?: string;
+    topupMinDollars?: number;
+    topupMaxDollars?: number;
+    verifiedLines?: Awaited<ReturnType<VerifyTopupCheckoutLineItems>>;
+  } = { allowBountyPayments: true },
+): Promise<{ ok: true; staleIgnored?: boolean; ignoredReason?: string } | { ok: false; statusCode: 400 | 409 | 501; error: string }> {
   const obj = asRecord(event.data?.object);
   if (!obj) {
     return { ok: false, statusCode: 400, error: `Stripe event "${event.type}" is missing data.object.` };
@@ -330,6 +377,97 @@ async function dispatchEventWithinTransaction(
       }
 
       if (mode === "payment") {
+        const paymentKind = asNonEmptyString(meta?.kind);
+        if (paymentKind === "AI_DISCOVERY_TOPUP") {
+          if (!options.expectedTopupUnitPriceId || !tx.applyDiscoveryTopupGranted) {
+            return {
+              ok: false,
+              statusCode: 501,
+              error: "Discovery credit top-up webhooks are disabled on this deployment.",
+            };
+          }
+          const paymentStatus = asNonEmptyString(obj.payment_status);
+          if (paymentStatus !== "paid") {
+            return {
+              ok: false,
+              statusCode: 501,
+              error: `checkout.session.completed payment_status="${paymentStatus ?? "unknown"}" is not settled paid; not granting credits.`,
+            };
+          }
+          const userId = asNonEmptyString(meta?.userId);
+          const stripeCustomerId = asNonEmptyString(obj.customer);
+          const checkoutSessionId = asNonEmptyString(obj.id);
+          const externalPaymentIntentId = asNonEmptyString(obj.payment_intent);
+          const amountSubtotalCents = asPositiveInt(obj.amount_subtotal);
+          const total = asPositiveInt(obj.amount_total);
+          const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
+          const minDollars = Math.max(5, options.topupMinDollars ?? 5);
+          const maxDollars = Math.min(100, options.topupMaxDollars ?? 100);
+          const quotedRate = asNonEmptyString(meta?.creditsPerDollar);
+          const creditsPerDollar = quotedRate && /^([1-9][0-9]?|100)$/.test(quotedRate) ? Number(quotedRate) : null;
+
+          if (
+            !userId ||
+            !stripeCustomerId ||
+            !checkoutSessionId ||
+            !externalPaymentIntentId ||
+            amountSubtotalCents === null || total === null || total < amountSubtotalCents || !creditsPerDollar ||
+            currency !== "usd"
+          ) {
+            return {
+              ok: false,
+              statusCode: 400,
+              error:
+                "checkout.session.completed (topup) missing required binding fields (userId, customer, id, payment_intent, amount, usd currency).",
+            };
+          }
+          if (
+            amountSubtotalCents % 100 !== 0 ||
+            amountSubtotalCents < minDollars * 100 ||
+            amountSubtotalCents > maxDollars * 100
+          ) {
+            return {
+              ok: false,
+              statusCode: 400,
+              error: `Top-up amount (${amountSubtotalCents} cents) is outside allowed whole-dollar bounds ($${minDollars}-$${maxDollars}).`,
+            };
+          }
+          const dollars = amountSubtotalCents / 100;
+          if (!options.verifiedLines) {
+            return { ok: false, statusCode: 501, error: "Top-up price verification is required." };
+          }
+          {
+            const lineItems = options.verifiedLines;
+            const item = lineItems.items.length === 1 ? lineItems.items[0] : null;
+            if (
+              lineItems.hasMore ||
+              !item ||
+              item.priceId !== options.expectedTopupUnitPriceId ||
+              item.unitAmountCents !== 100 ||
+              item.currency?.toLowerCase() !== "usd" ||
+              item.quantity !== dollars
+            ) {
+              return {
+                ok: false,
+                statusCode: 400,
+                error: "Top-up checkout line items did not match the configured $1 unit price and quantity.",
+              };
+            }
+          }
+
+          await tx.applyDiscoveryTopupGranted({
+            userId,
+            stripeCustomerId,
+            checkoutSessionId,
+            externalPaymentIntentId,
+            amountCents: amountSubtotalCents,
+            currency,
+            creditsGranted: dollars * creditsPerDollar,
+            grantedAt: now,
+          });
+          return { ok: true };
+        }
+
         if (!options.allowBountyPayments) {
           return {
             ok: false,
@@ -450,6 +588,40 @@ async function dispatchEventWithinTransaction(
     }
 
     if (event.type === "charge.refunded") {
+      const paymentIntentId = asNonEmptyString(obj.payment_intent);
+      const amountRefundedCents = asPositiveInt(obj.amount_refunded);
+      const amountCapturedCents = asPositiveInt(obj.amount_captured ?? obj.amount);
+      const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
+      const meta = asRecord(obj.metadata);
+      const isTopupMeta = asNonEmptyString(meta?.kind) === "AI_DISCOVERY_TOPUP";
+
+      if (
+        (isTopupMeta || !options.allowBountyPayments) &&
+        tx.applyDiscoveryTopupRefunded
+      ) {
+        if (!paymentIntentId || amountRefundedCents === null || amountCapturedCents === null || !currency) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: "charge.refunded missing required payment_intent, amount_refunded, amount, or currency.",
+          };
+        }
+        const topupRes = await tx.applyDiscoveryTopupRefunded({
+          externalPaymentIntentId: paymentIntentId,
+          amountRefundedCents,
+          amountCapturedCents,
+          currency,
+        });
+        if (topupRes.matched) return { ok: true };
+        if (isTopupMeta) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: `No top-up purchase found for refunded payment_intent "${paymentIntentId}".`,
+          };
+        }
+      }
+
       if (!options.allowBountyPayments) {
         return {
           ok: false,
@@ -457,10 +629,6 @@ async function dispatchEventWithinTransaction(
           error: "Reward refund webhooks are disabled while paid project rewards are off.",
         };
       }
-      const paymentIntentId = asNonEmptyString(obj.payment_intent);
-      const amountRefundedCents = asPositiveInt(obj.amount_refunded);
-      const amountCapturedCents = asPositiveInt(obj.amount_captured ?? obj.amount);
-      const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
       if (!paymentIntentId || amountRefundedCents === null || amountCapturedCents === null || !currency) {
         return {
           ok: false,
@@ -485,17 +653,57 @@ async function dispatchEventWithinTransaction(
       return { ok: true };
     }
 
-    if (event.type === "charge.dispute.created") {
-      if (!options.allowBountyPayments) {
+    if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
+      const paymentIntentId = asNonEmptyString(obj.payment_intent);
+      const amountDisputedCents = asPositiveInt(obj.amount);
+      const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
+      const meta = asRecord(obj.metadata);
+      const isTopupMeta = asNonEmptyString(meta?.kind) === "AI_DISCOVERY_TOPUP";
+      const missingAppTag = !asNonEmptyString(meta?.app);
+
+      if (
+        (isTopupMeta || !options.allowBountyPayments) &&
+        tx.applyDiscoveryTopupDisputed
+      ) {
+        if (!paymentIntentId || amountDisputedCents === null || !currency) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: "charge.dispute.created missing required payment_intent, amount, or currency.",
+          };
+        }
+        const resolution = event.type === "charge.dispute.closed" ? asNonEmptyString(obj.status) : null;
+        if (event.type === "charge.dispute.closed" && resolution !== "won" && resolution !== "lost" && resolution !== "warning_closed") {
+          return { ok: false, statusCode: 400, error: "Unknown dispute outcome." };
+        }
+        const topupRes = await tx.applyDiscoveryTopupDisputed({
+          ...(resolution ? { resolution: resolution === "lost" ? "lost" as const : "won" as const } : {}),
+          externalPaymentIntentId: paymentIntentId,
+          amountDisputedCents,
+          currency,
+        });
+        if (topupRes.matched) return { ok: true };
+        if (isTopupMeta) {
+          return {
+            ok: false,
+            statusCode: 400,
+            error: `No top-up purchase found for disputed payment_intent "${paymentIntentId}".`,
+          };
+        }
+        if (options.proOnly && missingAppTag) {
+          // An identified top-up dispute can arrive before fulfillment. Retry after the grant.
+          return { ok: false, statusCode: 409, error: "Awaiting discovery credit purchase." };
+        }
+
+      }
+
+      if (!options.allowBountyPayments || event.type === "charge.dispute.closed") {
         return {
           ok: false,
           statusCode: 501,
           error: "Reward dispute webhooks are disabled while paid project rewards are off.",
         };
       }
-      const paymentIntentId = asNonEmptyString(obj.payment_intent);
-      const amountDisputedCents = asPositiveInt(obj.amount);
-      const currency = asNonEmptyString(obj.currency)?.toLowerCase() ?? null;
       if (!paymentIntentId || amountDisputedCents === null || !currency) {
         return {
           ok: false,
@@ -542,6 +750,11 @@ export async function processStripeWebhookEvent(params: {
    */
   requiredAppTag?: string;
   expectedProPriceId?: string;
+  expectedTopupUnitPriceId?: string;
+  identifyTopupIntent?: (id: string) => Promise<boolean>;
+  topupMinDollars?: number;
+  topupMaxDollars?: number;
+  verifyTopupLineItems?: VerifyTopupCheckoutLineItems;
   /** Optional SDK signature verifier (e.g. stripe.webhooks.constructEvent) for live HTTP parity. */
   sdkVerifyEvent?: (rawBody: Buffer, signatureHeader: string, secret: string) => StripeWebhookEvent;
   runner: TransactionalWebhookRunner;
@@ -627,7 +840,11 @@ export async function processStripeWebhookEvent(params: {
     const obj = asRecord(event.data?.object);
     const meta = asRecord(obj?.metadata);
     const appTag = asNonEmptyString(meta?.app);
-    if (appTag !== params.requiredAppTag) {
+    // Disputes may omit Charge.metadata. Continue reconciling purchases after sales stop.
+    const allowUntaggedTopupDispute =
+      (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") &&
+      !appTag && params.requiredAppTag === "getreqs" && params.allowBountyPayments === false;
+    if (appTag !== params.requiredAppTag && !allowUntaggedTopupDispute) {
       return {
         ok: true,
         statusCode: 200,
@@ -640,6 +857,20 @@ export async function processStripeWebhookEvent(params: {
     }
   }
 
+  // Verify with Stripe outside the DB transaction. A network delay must never
+  // hold the event claim or a connection from the small web pool.
+  const object = asRecord(event.data?.object);
+  const metadata = asRecord(object?.metadata);
+  let verifiedLines: Awaited<ReturnType<VerifyTopupCheckoutLineItems>> | undefined;
+  if (event.type === "checkout.session.completed" && object?.mode === "payment" &&
+      object.payment_status === "paid" && metadata?.kind === "AI_DISCOVERY_TOPUP" &&
+      params.expectedTopupUnitPriceId && params.verifyTopupLineItems && asNonEmptyString(object.id)) {
+    try {
+      verifiedLines = await params.verifyTopupLineItems(String(object.id));
+    } catch {
+      return { ok: false, statusCode: 503, retryable: true, error: "Top-up price check unavailable." };
+    }
+  }
   try {
     return await params.runner.runInTransaction(async (tx) => {
       const claim = await tx.claimEvent({
@@ -672,6 +903,10 @@ export async function processStripeWebhookEvent(params: {
         allowBountyPayments: params.allowBountyPayments ?? true,
         proOnly: params.requiredAppTag === "getreqs",
         expectedProPriceId: params.expectedProPriceId,
+        expectedTopupUnitPriceId: params.expectedTopupUnitPriceId,
+        topupMinDollars: params.topupMinDollars,
+        topupMaxDollars: params.topupMaxDollars,
+        verifiedLines,
       });
       if (!dispatched.ok) {
         throw new RollbackSentinelError({
@@ -687,13 +922,28 @@ export async function processStripeWebhookEvent(params: {
         statusCode: 200,
         duplicate: false,
         ...(dispatched.staleIgnored ? { staleIgnored: true } : {}),
+        ...(dispatched.ignoredReason ? { ignoredReason: dispatched.ignoredReason } : {}),
         eventId: event.id,
         eventType: event.type,
-        handled: true,
+        handled: !dispatched.ignoredReason,
       };
     });
   } catch (err) {
     if (err instanceof RollbackSentinelError) {
+      // An untagged dispute may be for a separate app or may precede our checkout
+      // event. Resolve only unmatched intents, outside the rolled-back transaction.
+      const intent = asNonEmptyString(object?.payment_intent);
+      if (err.outcome.statusCode === 409 && event.type.startsWith("charge.dispute.") &&
+          !metadata?.app && intent && params.identifyTopupIntent) {
+        try {
+          if (!(await params.identifyTopupIntent(intent))) {
+            return { ok: true, statusCode: 200, duplicate: false, handled: false,
+              ignoredReason: "other_app", eventId: event.id, eventType: event.type };
+          }
+        } catch {
+          return { ok: false, statusCode: 503, retryable: true, error: "Payment binding unavailable." };
+        }
+      }
       return err.outcome;
     }
     const message = params.requiredAppTag ? "Subscription transaction failed." :

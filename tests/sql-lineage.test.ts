@@ -10,8 +10,8 @@ test("SQL and invitation launchers require every reviewed migration in order", (
   const block = script.match(/const requiredMigrations = \[([^\]]*)\];/);
   assert.ok(block);
   const reviewed = Array.from(block[1].matchAll(/"(\d{14}_[a-z0-9_]+)"/g), m=>m[1]);
-  assert.equal(folders.length, 17);
-  assert.equal(folders.at(-1), "20261231020000_project_alternatives");
+  assert.equal(folders.length, 18);
+  assert.equal(folders.at(-1), "20270101010000_ai_discovery_credit_topups");
   assert.deepEqual(reviewed, folders);
   assert.match(script,/assert\.deepEqual\(migrations, requiredMigrations,/);
   assert.match(readFileSync(new URL("qualify-invitations.mjs", files), "utf8"),

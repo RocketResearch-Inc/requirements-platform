@@ -200,12 +200,14 @@ export async function enforcePerUserMonthlyQuota(
     }) ?? quotaLimiter(daily, maxRequests, day).check(daily, now);
     if (!global.allowed) {
       await release();
+      if (global.saturated) return unavailable();
       return {
         ok: false,
         response: Response.json(
           {
             error: "Shared daily AI capacity reached. Your personal allowance was not charged. Try again after the next reset.",
             scope: "shared",
+            quota: { remaining: Math.min(limit, decision.remaining + 1), limit, windowDays: 30 },
             sharedQuota: {
               remaining: 0,
               limit: maxRequests,

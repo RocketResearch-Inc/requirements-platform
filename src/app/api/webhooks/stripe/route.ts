@@ -47,13 +47,17 @@ export async function POST(request: Request) {
     );
   }
 
-  const [{ default: Stripe }, { createPrismaWebhookRunner }, { db }] = await Promise.all([
+  const [{ default: Stripe }, { createPrismaWebhookRunner }, { db }, { loadDiscoveryTopupConfig }] = await Promise.all([
     import("stripe"),
     import("../../../../lib/billing/stripe-webhook-prisma.ts"),
     import("../../../../lib/db.ts"),
+    import("../../../../lib/billing/topup-config.ts"),
   ]);
 
   const stripe = new Stripe(secretKey);
+  const topupConfig = loadDiscoveryTopupConfig(process.env, {
+    proBillingEnabled: config.proBillingEnabled,
+  });
   // Support both standard secret keys (sk_live_/sk_test_) and restricted keys (rk_live_/rk_test_).
   const isLiveKey = secretKey.startsWith("sk_live_") || secretKey.startsWith("rk_live_");
   const outcome = await processStripeWebhookEvent({
@@ -65,7 +69,30 @@ export async function POST(request: Request) {
     allowLiveMode: isLiveKey,
     allowBountyPayments: config.bountyPayoutsEnabled,
     requiredAppTag: "getreqs",
+    identifyTopupIntent: async (id) => {
+      const payment = await stripe.paymentIntents.retrieve(id);
+      return payment.metadata.app === "getreqs" && payment.metadata.kind === "AI_DISCOVERY_TOPUP";
+    },
     expectedProPriceId: process.env.STRIPE_PRO_PRICE_ID?.trim(),
+    ...(topupConfig.enabled && topupConfig.unitPriceId
+      ? {
+          expectedTopupUnitPriceId: topupConfig.unitPriceId,
+          topupMinDollars: topupConfig.minDollars,
+          topupMaxDollars: topupConfig.maxDollars,
+          verifyTopupLineItems: async (sessionId: string) => {
+            const list = await stripe.checkout.sessions.listLineItems(sessionId, { limit: 2 });
+            return {
+              hasMore: Boolean(list.has_more),
+              items: list.data.map((item) => ({
+                priceId: item.price?.id ?? null,
+                unitAmountCents: item.price?.unit_amount ?? null,
+                currency: item.price?.currency ?? item.currency ?? null,
+                quantity: item.quantity ?? null,
+              })),
+            };
+          },
+        }
+      : {}),
     sdkVerifyEvent: (rawBuf, sig, secret) =>
       stripe.webhooks.constructEvent(rawBuf, sig, secret) as unknown as StripeWebhookEvent,
     runner: createPrismaWebhookRunner(db),

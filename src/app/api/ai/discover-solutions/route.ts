@@ -1,8 +1,13 @@
 import { NextResponse } from "next/server";
 import { loadAiAssistConfig } from "@/lib/ai/config";
 import { loadAiDiscoveryConfig } from "@/lib/ai/discovery-config";
+import {
+  createPrismaDiscoveryCreditRepo,
+  reserveDiscoveryAllowance,
+} from "@/lib/ai/discovery-credits";
 import { discoverExternalAlternativeSolutions } from "@/lib/ai/discovery-service";
 import { canAccessAiPilot } from "@/lib/ai/pilot";
+import { canBuyDiscoveryCredits, loadDiscoveryTopupConfig, toPublicTopupConfig } from "@/lib/billing/topup-config";
 import { isProMemberActive } from "@/lib/entitlements";
 import { getCurrentEntitlementUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -10,7 +15,11 @@ import { publicFeedWhere } from "@/lib/feed-selection";
 import { getConfig } from "@/lib/config";
 import { validateSameOriginMutation } from "@/lib/csrf-origin";
 import { readBoundedJsonBody } from "@/lib/request-body";
-import { enforcePerUserMonthlyQuota, enforceWriteRateLimit, peekPerUserMonthlyQuota } from "@/lib/write-rate-limit";
+import {
+  enforcePerUserMonthlyQuota,
+  enforceWriteRateLimit,
+  peekPerUserMonthlyQuota,
+} from "@/lib/write-rate-limit";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
@@ -69,8 +78,18 @@ export async function GET() {
       maxRequests: discoveryConfig.monthlyLimit,
       dailyAttempts: discoveryConfig.dailyAttempts,
     });
+    const creditRepo = createPrismaDiscoveryCreditRepo(db);
+    const bonusCredits = await creditRepo.getBonusCredits(user.id);
+    const topupConfig = loadDiscoveryTopupConfig(process.env, {
+      proBillingEnabled: canBuyDiscoveryCredits(config, user),
+    });
     return NextResponse.json(
-      { quota: snap.personal, sharedQuota: snap.shared },
+      {
+        quota: snap.personal,
+        sharedQuota: snap.shared,
+        bonusCredits,
+        topup: toPublicTopupConfig(topupConfig),
+      },
       { status: 200, headers: NO_STORE_HEADERS },
     );
   } catch {
@@ -161,9 +180,14 @@ export async function POST(request: Request) {
     }
     rawBody = { ...project, existingCandidateNames: project.alternatives.map(item => item.name) };
   }
+  const creditRepo = createPrismaDiscoveryCreditRepo(db);
+  const topupConfig = loadDiscoveryTopupConfig(process.env, {
+    proBillingEnabled: canBuyDiscoveryCredits(config, user),
+  });
   let quotaBlockMeta: {
     scope?: "personal" | "shared";
     sharedQuota?: { remaining: number; limit: number; resetAt?: string };
+    bonusCredits?: number;
   } = {};
   const outcome = await discoverExternalAlternativeSolutions({
     user,
@@ -172,42 +196,37 @@ export async function POST(request: Request) {
     aiConfig,
     discoveryConfig,
     consumeQuota: async () => {
-      const monthly = await enforcePerUserMonthlyQuota({
-        bucket: "ai-discovery-monthly",
+      const reserved = await reserveDiscoveryAllowance({
         userId: user.id,
-        maxRequests: discoveryConfig.monthlyLimit,
-        dailyAttempts: discoveryConfig.dailyAttempts,
-        featureLabel: "External Solution Discovery",
+        monthlyLimit: discoveryConfig.monthlyLimit,
+        allowPaidCredit: request.headers.get("X-Use-Discovery-Credit") === "1",
+        enforceMonthly: () =>
+          enforcePerUserMonthlyQuota({
+            bucket: "ai-discovery-monthly",
+            userId: user.id,
+            maxRequests: discoveryConfig.monthlyLimit,
+            dailyAttempts: discoveryConfig.dailyAttempts,
+            featureLabel: "External Solution Discovery",
+          }),
+        creditRepo,
       });
-      if (!monthly.ok) {
-        const body = (await monthly.response.json().catch(() => ({}))) as {
-          error?: string;
-          scope?: "personal" | "shared";
-          quota?: { remaining: number; limit: number; windowDays: number; resetAt?: string };
-          sharedQuota?: { remaining: number; limit: number; resetAt?: string };
-        };
+      if (!reserved.ok) {
         quotaBlockMeta = {
-          ...(body.scope ? { scope: body.scope } : {}),
-          ...(body.sharedQuota ? { sharedQuota: body.sharedQuota } : {}),
+          ...(reserved.scope ? { scope: reserved.scope } : {}),
+          ...(reserved.sharedQuota ? { sharedQuota: reserved.sharedQuota } : {}),
+          ...(typeof reserved.bonusCredits === "number" ? { bonusCredits: reserved.bonusCredits } : {}),
         };
         return {
           ok: false,
-          statusCode: monthly.response.status === 503 ? 503 : 429,
-          error:
-            body.error ??
-            `Monthly External Solution Discovery allowance reached (${discoveryConfig.monthlyLimit} per 30 days).`,
-          quota: body.quota,
+          statusCode: reserved.statusCode,
+          error: reserved.error,
+          quota: reserved.quota,
         };
       }
       return {
         ok: true,
-        release: monthly.release,
-        quota: {
-          remaining: monthly.remaining,
-          limit: monthly.limit,
-          windowDays: 30,
-          resetAt: new Date(monthly.resetAtMs).toISOString(),
-        },
+        release: reserved.release,
+        quota: reserved.quota,
       };
     },
   });
@@ -220,6 +239,10 @@ export async function POST(request: Request) {
         ...(outcome.quota ? { quota: outcome.quota } : {}),
         ...(quotaBlockMeta.scope ? { scope: quotaBlockMeta.scope } : {}),
         ...(quotaBlockMeta.sharedQuota ? { sharedQuota: quotaBlockMeta.sharedQuota } : {}),
+        ...(typeof quotaBlockMeta.bonusCredits === "number"
+          ? { bonusCredits: quotaBlockMeta.bonusCredits }
+          : {}),
+        topup: toPublicTopupConfig(topupConfig),
       },
       { status: outcome.statusCode, headers: NO_STORE_HEADERS },
     );
@@ -231,6 +254,7 @@ export async function POST(request: Request) {
     maxRequests: discoveryConfig.monthlyLimit,
     dailyAttempts: discoveryConfig.dailyAttempts,
   }).catch(() => null);
+  const bonusCredits = await creditRepo.getBonusCredits(user.id).catch(() => null);
 
   return NextResponse.json(
     {
@@ -242,6 +266,8 @@ export async function POST(request: Request) {
       transientOnly: outcome.transientOnly,
       ...(snapshot ? { quota: snapshot.personal, sharedQuota: snapshot.shared }
         : outcome.quota ? { quota: outcome.quota } : {}),
+      ...(typeof bonusCredits === "number" ? { bonusCredits } : {}),
+      topup: toPublicTopupConfig(topupConfig),
     },
     { status: 200, headers: NO_STORE_HEADERS },
   );
