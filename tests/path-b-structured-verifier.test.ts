@@ -41,6 +41,7 @@ import {
   buildMatrixRequirementRefs,
   evaluateCandidateBudgetFit,
   formatMatrixExportCsv,
+  formatMatrixPassagesCsv,
   formatMatrixSummaryText,
   formatStructuredPlan,
   parseAlternativesImportJson,
@@ -2545,4 +2546,199 @@ test("Round 7 preserves unverified history through another JSON round trip", () 
     assert.equal(ranked[0].verifiedMustMet, 0);
     data = buildMatrixExportJson({ title: "Example", ranked, requirements });
   }
+});
+
+test("Round 8 fixes: open-world denial rule, multi-page clauseEvidence retention, Pass-0 exclusion follow-ups, passages CSV, and blind judge benchmark", async () => {
+  // 1. Open-world DENIED rule + non-destructive property rule present in judge prompt
+  assert.match(ENTAILMENT_JUDGE_SYSTEM_PROMPT, /OPEN-WORLD RULE/i);
+  assert.match(ENTAILMENT_JUDGE_SYSTEM_PROMPT, /Undo\/Redo button alone does not prove non-destructive/i);
+
+  // 2. Multi-page MET (Control #24) retains quotes & URLs from BOTH official pages in evidence, clauseEvidence, Copy Summary, JSON round-trip, and Passages CSV
+  const editReq = buildMatrixRequirementRefs([
+    { title: "Layer editing with non-destructive undo/redo", priority: "MUST_HAVE" },
+  ]);
+  const editDecomp = [
+    {
+      requirementKey: "REQ-1",
+      clauses: [
+        { clauseId: "REQ-1.C1", clause: "Independent layer editing", kind: "capability" as const },
+        { clauseId: "REQ-1.C2", clause: "Non-destructive undo/redo", kind: "capability" as const },
+      ],
+    },
+  ];
+  const editorUrl = "https://studio.example/editor";
+  const historyUrl = "https://studio.example/history";
+  const studioSnippets = [
+    { title: "Studio Editor", url: editorUrl, snippet: "Edit layers independently with full vector controls." },
+    { title: "Studio History", url: historyUrl, snippet: "Non-destructive undo and redo history across every stroke." },
+  ];
+  const studioDraft = {
+    id: "st1",
+    name: "StudioApp",
+    kind: "EXISTING_PRODUCT" as const,
+    url: editorUrl,
+    urlKind: "official_vendor",
+    pricing: null,
+    summary: "Vector studio",
+    assessments: [{ requirementKey: "REQ-1", status: "UNKNOWN" as const, source: "DOCUMENTED" as const, evidence: null, sourceUrl: null, uncertainty: null }],
+  };
+  const studioAuditRaw = JSON.stringify({
+    schemaVersion: ALTERNATIVES_SCHEMA_VERSION,
+    candidates: [
+      {
+        name: "StudioApp",
+        url: editorUrl,
+        urlKind: "official_vendor",
+        summary: "Vector studio",
+        assessments: [
+          {
+            requirementKey: "REQ-1",
+            status: "MET",
+            evidence: "Supports layers and undo.",
+            sourceUrl: editorUrl,
+            uncertainty: null,
+            clauses: [
+              { clauseId: "REQ-1.C1", clause: "Independent layer editing", kind: "capability", verdict: "PROVEN", verbatimQuote: "Edit layers independently with full vector controls", sourceUrl: editorUrl },
+              { clauseId: "REQ-1.C2", clause: "Non-destructive undo/redo", kind: "capability", verdict: "PROVEN", verbatimQuote: "Non-destructive undo and redo history across every stroke", sourceUrl: historyUrl },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const studioDecisions = new Map([
+    ["C0:REQ-1:REQ-1.C1", { decision: "ACCEPT" as const, reason: "Explicitly documents independent layer editing." }],
+    ["C0:REQ-1:REQ-1.C2", { decision: "ACCEPT" as const, reason: "Explicitly documents non-destructive undo/redo." }],
+  ]);
+  const auditedStudio = validateAudit(
+    studioAuditRaw,
+    [studioDraft],
+    editReq,
+    studioSnippets,
+    editDecomp,
+    undefined,
+    { decisions: studioDecisions },
+  );
+  const studioCell = auditedStudio[0].assessments[0];
+  assert.equal(studioCell.status, "MET");
+  // BOTH pages' quotes survive in evidence AND BOTH URLs survive in clauseEvidence!
+  assert.match(studioCell.evidence ?? "", /Edit layers independently/);
+  assert.match(studioCell.evidence ?? "", /Non-destructive undo and redo history/);
+  assert.equal(studioCell.clauseEvidence?.length, 2);
+  assert.equal(studioCell.clauseEvidence?.[0].sourceUrl, editorUrl);
+  assert.equal(studioCell.clauseEvidence?.[1].sourceUrl, historyUrl);
+
+  // Copy Summary includes BOTH distinct URLs; JSON export round-trips clauseEvidence; Passages CSV emits 2 rows
+  const rankedStudio = rankAlternativeCandidates(auditedStudio, editReq);
+  const summaryMulti = formatMatrixSummaryText({ title: "Studio Spec", requirements: editReq, ranked: rankedStudio });
+  assert.match(summaryMulti, /\[https:\/\/studio\.example\/editor\] \[https:\/\/studio\.example\/history\]/);
+
+  const exportedStudio = buildMatrixExportJson({ title: "Studio Spec", requirements: editReq, ranked: rankedStudio });
+  assert.equal(exportedStudio.candidates[0].assessments[0].clauseEvidence?.length, 2);
+  const reimportedStudio = parseAlternativesImportJson(JSON.stringify(exportedStudio), editReq);
+  assert.ok(reimportedStudio.ok);
+  assert.equal(reimportedStudio.candidates[0].assessments[0].clauseEvidence?.length, 2);
+  assert.equal(reimportedStudio.candidates[0].assessments[0].clauseEvidence?.[1].sourceUrl, historyUrl);
+
+  const passagesCsv = formatMatrixPassagesCsv({ requirements: editReq, ranked: rankedStudio });
+  const csvLines = passagesCsv.split("\r\n");
+  assert.equal(csvLines.length, 3); // header + 2 clause passage rows
+  assert.match(csvLines[1], /REQ-1\.C1.*https:\/\/studio\.example\/editor/);
+  assert.match(csvLines[2], /REQ-1\.C2.*https:\/\/studio\.example\/history/);
+
+  // enforceRetrievedSourceUrls strips untrusted URLs inside clauseEvidence too
+  const tamperedClause = enforceRetrievedSourceUrls(
+    [
+      {
+        ...auditedStudio[0],
+        assessments: [
+          {
+            ...studioCell,
+            clauseEvidence: [
+              { clauseId: "REQ-1.C1", clause: "Independent layer editing", verdict: "PROVEN", quote: "Fake", sourceUrl: "https://other-vendor.example/page", reason: null },
+            ],
+          },
+        ],
+      },
+    ],
+    studioSnippets,
+  );
+  assert.equal(tamperedClause[0].assessments[0].clauseEvidence?.[0].sourceUrl, null);
+  assert.equal(tamperedClause[0].assessments[0].clauseEvidence?.[0].verdict, "UNPROVEN");
+
+  // Deduplicated uncertainty reason when multiple claims are omitted by judge
+  const omittedAll = validateAudit(
+    studioAuditRaw,
+    [studioDraft],
+    editReq,
+    studioSnippets,
+    editDecomp,
+    undefined,
+    { decisions: parseEntailmentJudgments({ decisions: [] }, ["C0:REQ-1:REQ-1.C1", "C0:REQ-1:REQ-1.C2"]) },
+  )[0].assessments[0];
+  assert.equal(omittedAll.status, "UNKNOWN");
+  assert.equal(omittedAll.uncertainty, "Entailment check omitted this claim.");
+
+  // 3. Pass-0 negative_exclusion drives follow-up query instead of accidentally matching "without flattening"
+  const trialCReqs = buildMatrixRequirementRefs([
+    { title: "Open existing Affinity Designer (.afdesign) files directly on iPad retaining editable layers", priority: "MUST_HAVE" },
+    { title: "Save and reopen projects locally without flattening layers", priority: "MUST_HAVE" },
+    { title: "No generative AI features anywhere in the application", priority: "MUST_HAVE" },
+  ]);
+  const trialCDecomp = [
+    { requirementKey: "REQ-1", clauses: [{ clauseId: "REQ-1.C1", clause: "Open .afdesign files", kind: "capability" as const }] },
+    { requirementKey: "REQ-2", clauses: [{ clauseId: "REQ-2.C1", clause: "Save locally without flattening layers", kind: "capability" as const }] },
+    { requirementKey: "REQ-3", clauses: [{ clauseId: "REQ-3.C1", clause: "No generative AI features", kind: "negative_exclusion" as const, excludedSubject: "generative ai" }] },
+  ];
+  const trialCInput = {
+    title: "iPad Vector Illustration",
+    description: "- **Platform / device & input:** iPad with Apple Pencil",
+    deliverable: "iPadOS app",
+    tags: ["vector"],
+    requirements: trialCReqs,
+  };
+  const followUpWithDecomp = buildExaCandidateFollowUpQuery(
+    { name: "Linearity Curve", url: "https://www.linearity.io/curve/" },
+    trialCInput,
+    trialCDecomp,
+  );
+  assert.match(followUpWithDecomp, /No generative AI features/i);
+  assert.doesNotMatch(followUpWithDecomp, /without flattening/i);
+
+  // Even without Pass-0 decomposition, fallback skips "without flattening" and picks REQ-3!
+  const followUpFallback = buildExaCandidateFollowUpQuery(
+    { name: "Linearity Curve", url: "https://www.linearity.io/curve/" },
+    trialCInput,
+  );
+  assert.match(followUpFallback, /No generative AI/i);
+  assert.doesNotMatch(followUpFallback, /without flattening/i);
+
+  // Initial Exa Query #2 focuses cleanly on Must-Have #1 + extensions without clipping mid-word
+  const [, exaQ2] = buildExaQueriesFromSpec(trialCInput);
+  assert.match(exaQ2, /\.afdesign/);
+  assert.match(exaQ2, /official features documentation pricing$/);
+
+  // 4. Standalone blind judge benchmark helper strips labels/expected answers and scores errors accurately
+  // @ts-expect-error ESM CLI script without .d.ts declaration file
+  const evalMod = await import("../scripts/eval-entailment-judge.mjs");
+  const blinded = evalMod.buildBlindedJudgeBatch(evalMod.BUILTIN_BLIND_JUDGE_CASES);
+  assert.equal(blinded.claims.length, evalMod.BUILTIN_BLIND_JUDGE_CASES.length);
+  assert.doesNotMatch(blinded.promptJson, /"expected"|"caseId"|"domain"|denial-triad/);
+  assert.ok(blinded.claims.every((c: { claimId: string }) => /^CLM-[0-9a-f]{12}$/.test(c.claimId)));
+
+  const perfectMap = new Map<string, { decision: "ACCEPT" | "REJECT"; reason: string }>();
+  for (const [opaqueId, truth] of blinded.truthByOpaqueId.entries()) {
+    perfectMap.set(opaqueId, { decision: truth.expected, reason: "Verified." });
+  }
+  const perfectScore = evalMod.scoreJudgeDecisions(perfectMap, blinded.truthByOpaqueId);
+  assert.equal(perfectScore.accuracy, 1);
+  assert.equal(perfectScore.falsePasses, 0);
+  assert.equal(perfectScore.falseDenials, 0);
+
+  // Verify UI wires Clause-Level Audit Breakdown in ExistingSolutionsMatrix.tsx
+  const matrixSource = readFileSync(
+    path.join(process.cwd(), "src/components/ExistingSolutionsMatrix.tsx"),
+    "utf8",
+  );
+  assert.match(matrixSource, /Clause-Level Audit Breakdown/);
 });

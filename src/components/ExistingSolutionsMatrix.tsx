@@ -1835,6 +1835,57 @@ export function ExistingSolutionsMatrix({
                   )}
                 </div>
               </div>
+
+              {activeAssessment.clauseEvidence && activeAssessment.clauseEvidence.length > 0 && (
+                <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#07090e] p-3">
+                  <p className="text-[11px] font-semibold text-slate-200">
+                    Clause-Level Audit Breakdown ({activeAssessment.clauseEvidence.length})
+                  </p>
+                  <ul className="space-y-1.5 text-[11px]">
+                    {activeAssessment.clauseEvidence.map((cl, idx) => (
+                      <li
+                        key={`${cl.clauseId ?? idx}-${cl.clause}`}
+                        className="rounded border border-slate-800/80 bg-[#0d111a] px-2.5 py-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-slate-200">
+                            {cl.clauseId ? <span className="mr-1.5 font-mono text-[10px] text-slate-500">{cl.clauseId}</span> : null}
+                            {cl.clause}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              cl.verdict === "PROVEN"
+                                ? "bg-emerald-400/15 text-emerald-300"
+                                : cl.verdict === "DENIED"
+                                  ? "bg-rose-400/15 text-rose-300"
+                                  : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {cl.verdict}
+                          </span>
+                        </div>
+                        {cl.quote && (
+                          <p className="mt-1 text-slate-300">&ldquo;{cl.quote}&rdquo;</p>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                          <span>{cl.reason || (cl.verdict === "UNPROVEN" ? "Missing direct supporting passage." : "")}</span>
+                          {sanitizeExternalHttpsUrl(cl.sourceUrl) && (
+                            <a
+                              href={sanitizeExternalHttpsUrl(cl.sourceUrl)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-sky-300 hover:underline"
+                            >
+                              Source
+                              <ExternalLink size={10} aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
             );
           })()}
