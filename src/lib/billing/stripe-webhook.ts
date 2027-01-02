@@ -614,10 +614,11 @@ async function dispatchEventWithinTransaction(
         });
         if (topupRes.matched) return { ok: true };
         if (isTopupMeta) {
+          // A tagged refund can arrive before checkout.session.completed; ask Stripe to retry.
           return {
             ok: false,
-            statusCode: 400,
-            error: `No top-up purchase found for refunded payment_intent "${paymentIntentId}".`,
+            statusCode: 409,
+            error: `Awaiting discovery credit purchase for refunded payment_intent "${paymentIntentId}".`,
           };
         }
       }
@@ -684,10 +685,11 @@ async function dispatchEventWithinTransaction(
         });
         if (topupRes.matched) return { ok: true };
         if (isTopupMeta) {
+          // A tagged dispute can arrive before checkout.session.completed; ask Stripe to retry.
           return {
             ok: false,
-            statusCode: 400,
-            error: `No top-up purchase found for disputed payment_intent "${paymentIntentId}".`,
+            statusCode: 409,
+            error: `Awaiting discovery credit purchase for disputed payment_intent "${paymentIntentId}".`,
           };
         }
         if (options.proOnly && missingAppTag) {

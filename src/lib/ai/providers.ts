@@ -80,18 +80,66 @@ const PROJECT_PIXEL_GRID_SYSTEM_PROMPT = [
   "Rules: Every row MUST have length 32 and use ONLY keys declared in palette. Fill 35-70% of the canvas with a bold, centered subject with clear dark outlines, shading, and crisp highlights. Zero text or letters inside the art.",
 ].join("\n");
 
+function extractBalancedJsonObjects(text: string): string[] {
+  const candidates: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        candidates.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return candidates;
+}
+
 export function extractJsonObjectFromText(rawText: string): unknown {
   const trimmed = rawText.trim();
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (fenceMatch?.[1] ?? trimmed).trim();
+  for (const match of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    const block = match[1]?.trim();
+    if (!block) continue;
+    try {
+      const parsed = JSON.parse(block);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // Try next block or fallback scanner below.
+    }
+  }
 
   try {
-    return JSON.parse(candidate);
+    return JSON.parse(trimmed);
   } catch {
-    const firstBrace = candidate.indexOf("{");
-    const lastBrace = candidate.lastIndexOf("}");
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    for (const candidate of extractBalancedJsonObjects(trimmed)) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      } catch {
+        // Ignore stray prose braces like "{offline CLI}" and keep scanning.
+      }
     }
     throw new Error("AI response did not contain a valid JSON object.");
   }
@@ -132,7 +180,10 @@ export function normalizeExpandedSpecOutput(
     const dedupeKey = reqTitle.toLowerCase();
     if (seenReqTitles.has(dedupeKey)) continue;
     seenReqTitles.add(dedupeKey);
-    const rawPriority = typeof rec.priority === "string" ? rec.priority.trim().toUpperCase() : "";
+    const rawPriority =
+      typeof rec.priority === "string"
+        ? rec.priority.trim().toUpperCase().replace(/[\s-]+/g, "_")
+        : "";
     if (rawPriority !== "NICE_TO_HAVE" && rawPriority !== "MUST_HAVE") throw new Error("Unknown priority");
     const priority = rawPriority;
     requirements.push({ title: reqTitle, priority });

@@ -99,7 +99,7 @@ const INTERVIEW_SYSTEM_PROMPT = [
   "- Core concrete capabilities or a real-world hands-on verification test (targetField: \"capabilities\" or \"deliverable\").",
   "Rules for answer options (suggestedChips):",
   `- For triedTools, ask only which tools were used. Each option must be one tool name or category, 2 to ${MAX_TOOL_NAME_LENGTH} characters, without commas, semicolons or explanations. Ask why a tool fell short separately using shortcomings.`,
-  "- Keep every option atomic and unambiguous: NEVER bundle unrelated features with 'or', NEVER mix raster and vector formats as one claim, and NEVER combine generative AI exclusions with telemetry into a single option.",
+  "- Keep every option atomic and unambiguous: NEVER bundle unrelated features with 'or', NEVER mix incompatible format classes as one claim, and NEVER combine generative AI exclusions with telemetry into a single option.",
   "- Do NOT invent brand names, budgets, or AI constraints that the user did not mention or imply.",
   "- Keep questions approachable for both technical and non-technical users. Never ask for private secrets or personal data.",
   "Exact JSON shape:",
@@ -700,6 +700,7 @@ async function callConfiguredSpecTextModel(
     body: JSON.stringify({
       ...(isAzure ? {} : { model: aiConfig.specModel }),
       temperature: 0.2,
+      max_tokens: maxOutputTokens,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: systemPrompt },
@@ -717,15 +718,31 @@ async function callConfiguredSpecTextModel(
   return text;
 }
 
+/**
+ * Extracts standalone file-extension tokens (e.g. `.md`, `.sarif`, `.wav`,
+ * `.step`, `.afdesign`) while ignoring URL hostnames (`.com`, `.io`), runtime
+ * names (`Node.js`), abbreviations (`e.g.`), and version numbers (`22.14`).
+ */
+export function extractFileExtensionTokens(text: string, maxCount: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /(?:^|[\s([{"'/,;:*])(\.[a-z][a-z0-9]{1,9})(?=$|[\s)\]}"'/,;:!?])/gi;
+  for (const match of text.matchAll(re)) {
+    const ext = match[1].toLowerCase();
+    if (seen.has(ext)) continue;
+    seen.add(ext);
+    out.push(ext);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
 export function buildSearchQueryFromSpec(input: ExternalDiscoveryInput): string {
   const ctx = extractStructuredSpecContext(input.description);
-  const exts = Array.from(
-    new Set(
-      [input.title, input.description, ...input.requirements.map((r) => r.title)]
-        .join(" ")
-        .match(/\.[a-z][a-z0-9]{1,9}\b/gi) ?? [],
-    ),
-  ).slice(0, 3);
+  const exts = extractFileExtensionTokens(
+    [input.title, input.description, ...input.requirements.map((r) => r.title)].join(" "),
+    3,
+  );
   const parts = [
     input.title.trim(),
     ctx.platform.slice(0, 50),
@@ -741,9 +758,7 @@ export function buildExaQueriesFromSpec(input: ExternalDiscoveryInput): [string,
   const ctx = extractStructuredSpecContext(input.description);
   const mustReqs = input.requirements.filter((r) => r.priority === "MUST_HAVE");
   const allReqText = mustReqs.map((r) => r.title).join(" ");
-  const extensions = [
-    ...new Set((allReqText.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.toLowerCase())),
-  ].slice(0, 3);
+  const extensions = extractFileExtensionTokens(allReqText, 3);
   const topMust = mustReqs[0] ? truncateAtWordBoundary(mustReqs[0].title, 95) : "";
   const docsAndPricing = [
     truncateAtWordBoundary(ctx.platform, 40),
@@ -778,9 +793,7 @@ export function buildExaCandidateFollowUpQuery(
   const name = truncateAtWordBoundary(candidate.name.replace(/["\r\n]+/g, " "), 60);
   const mustReqs = input.requirements.filter((r) => r.priority === "MUST_HAVE");
   const allReqText = mustReqs.map((r) => r.title).join(" ");
-  const extensions = [
-    ...new Set((allReqText.match(/\.[a-z0-9]{2,10}\b/gi) ?? []).map((e) => e.toLowerCase())),
-  ].slice(0, 4);
+  const extensions = extractFileExtensionTokens(allReqText, 4);
   const primaryMust = mustReqs[0] ? truncateAtWordBoundary(mustReqs[0].title, 55) : "";
 
   // Prefer a genuine Pass-0 negative_exclusion clause (e.g. "No generative AI",
@@ -809,7 +822,7 @@ export function buildExaCandidateFollowUpQuery(
     .join(" ")
     .replace(/\s+/g, " ")
     .trim();
-  const suffix = /\bimport\b/i.test(base) ? "pricing comparison privacy" : "import pricing comparison privacy";
+  const suffix = "documentation pricing comparison privacy";
   const maxBaseLength = Math.max(40, 220 - suffix.length - 1);
   return `${truncateAtWordBoundary(base, maxBaseLength)} ${suffix}`.trim();
 }
@@ -1979,11 +1992,17 @@ export function validateAudit(
   diagnosticsOut?: AuditCandidateDiagnostic[],
   entailmentOptions?: ValidateAuditEntailmentOptions,
 ): AlternativeCandidate[] {
-  const obj = JSON.parse(raw);
-  const parsed = parseAlternativesImportJson(raw, requirements);
+  const extracted = extractJsonObjectFromText(raw);
+  if (!extracted || typeof extracted !== "object" || Array.isArray(extracted)) {
+    throw new Error("Incomplete discovery audit");
+  }
+  const obj = extracted as { schemaVersion?: unknown; candidates?: unknown[] };
+  const canonicalRaw = JSON.stringify(obj);
+  const parsed = parseAlternativesImportJson(canonicalRaw, requirements);
   if (
     !parsed.ok ||
     obj.schemaVersion !== ALTERNATIVES_SCHEMA_VERSION ||
+    !Array.isArray(obj.candidates) ||
     obj.candidates.length !== drafts.length ||
     parsed.candidates.length !== drafts.length
   ) {
@@ -2544,10 +2563,10 @@ async function runGeminiGroundedDiscovery(
         "For EVERY product, write the product name cleanly on its own line—NEVER add guessed, uncertain, or slash-separated '(by ...)' developer names. Only include a publisher name if verified verbatim on the official App Store, Play Store, or vendor site.",
         "For EVERY product, include exactly ONE 'Plan & Price:' line (NEVER duplicate 'Plan & Price:' twice) stating the official vendor or App Store/Play Store price, currency, billing period, and required tier—or 'Plan & Price: Unknown' if official pricing was not confirmed. Never cite a third-party review blog or another product's domain for pricing.",
         "For each requirement, write '- REQ-N (MUST): Status - Reason' or '- REQ-N (NICE): Status - Reason', preserving the exact priority (MUST or NICE) from the input—NEVER put Met, Partial, Unmet, or Unknown inside the parentheses. Assign exactly ONE status (Met, Partial, Unmet, or Unknown), ALWAYS include a brief concrete reason stating what the official source establishes or what remains unverified, and do not invent bracket markers like [1.1.7]; citations are attached automatically.",
-        "Evaluate every requirement independently: require a direct official source covering the EXACT required action on the target platform and edition before marking Met, AND require official evidence before marking Unmet. Export-only listings NEVER prove bidirectional import and export. An omission from a brief App Store listing or summary format list is NOT proof of Unmet—keep omitted capabilities Unknown unless an official vendor page explicitly denies support. Never use one generic homepage citation or privacy-label silence to pass strict AI/telemetry exclusions, startup speed, or drawing feel.",
-        "For compound requirements (such as low-latency + pressure, layers + undo/redo, or lossless SVG/PNG/PDF round-trips), check every decisive part separately and withhold Met if any part lacks official evidence (for example, Metal acceleration does not establish startup speed, Apple Pencil support alone does not establish low latency or pressure, and native saving alone does not prove lossless round-trip fidelity).",
+        "Evaluate every requirement independently: require a direct official source covering the EXACT required action on the target platform and edition before marking Met, AND require official evidence before marking Unmet. Export-only listings NEVER prove bidirectional import and export. An omission from a brief App Store listing or summary format list is NOT proof of Unmet—keep omitted capabilities Unknown unless an official vendor page explicitly denies support. Never use one generic homepage citation or privacy-label silence to pass strict exclusion, performance, or usability requirements.",
+        "For compound requirements (such as performance + hardware input, data structure + non-destructive history, or lossless multi-format round-trips), check every decisive part separately and withhold Met if any part lacks official evidence (for example, marketing claims like 'fast' or hardware acceleration do not establish measured latency or startup time, basic device compatibility does not prove specific sensor or fidelity guarantees, and saving in a native format does not prove lossless round-trip interchange).",
         "When a product offers both a free tier and a paid Pro tier, state what the free tier covers and whether the requested task actually requires the paid tier. Never silently turn a flexible budget target into a hard cutoff.",
-        "Default missing, ambiguous, subjective (clean UI, startup speed, drawing feel), or unverified claims to Unknown, and add a brief 'Still needs hands-on check:' line per product.",
+        "Default missing, ambiguous, subjective (UI feel, unmeasured speed, workflow ergonomics), or unverified claims to Unknown, and add a brief 'Still needs hands-on check:' line per product.",
         "Evaluate plan pricing separately from AI or privacy exclusions. Never claim personal testing or requester confirmation.",
       ].join(" ") }] },
       contents: [{ role: "user", parts: [{ text: buildDiscoveryUserPrompt(input) }] }],

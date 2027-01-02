@@ -74,7 +74,9 @@ export async function POST(request: Request) {
       return payment.metadata.app === "getreqs" && payment.metadata.kind === "AI_DISCOVERY_TOPUP";
     },
     expectedProPriceId: process.env.STRIPE_PRO_PRICE_ID?.trim(),
-    ...(topupConfig.enabled && topupConfig.unitPriceId
+    // Keep server-side top-up fulfillment active whenever STRIPE_TOPUP_UNIT_PRICE_ID
+    // is configured, even while new sales are paused via AI_DISCOVERY_TOPUP_SALES_ENABLED=false.
+    ...(topupConfig.fulfillmentEnabled && topupConfig.unitPriceId
       ? {
           expectedTopupUnitPriceId: topupConfig.unitPriceId,
           topupMinDollars: topupConfig.minDollars,
