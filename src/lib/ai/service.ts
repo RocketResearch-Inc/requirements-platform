@@ -312,7 +312,9 @@ export async function expandProjectSpecDraft(params: {
     return {
       ok: false,
       statusCode: 502,
-      error: "AI spec assistant could not expand your draft right now. Please try again or edit manually.",
+      error:
+        "AI spec assistant could not expand your draft right now. Please try again or edit manually." +
+        (release ? " Your monthly allowance was not charged." : ""),
     };
   }
 }

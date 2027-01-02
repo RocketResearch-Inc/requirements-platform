@@ -46,12 +46,14 @@ function makeProUser(overrides: Partial<EntitlementUser> = {}): EntitlementUser 
   };
 }
 
-test("topup-config defaults to 10 credits/$1, $5 min, $100 max and stays OFF without valid STRIPE_TOPUP_UNIT_PRICE_ID", () => {
+test("topup-config defaults to 10 credits/$1, $5 min, $100 max, keeps sales default-OFF until AI_DISCOVERY_TOPUP_SALES_ENABLED=true, and keeps fulfillment active", () => {
   const off = loadDiscoveryTopupConfig({
     BILLING_PROVIDER: "stripe",
     LIVE_BILLING_ENABLED: "true",
   });
   assert.equal(off.enabled, false);
+  assert.equal(off.salesEnabled, false);
+  assert.equal(off.fulfillmentEnabled, false);
   assert.equal(off.unitPriceId, null);
   assert.equal(off.creditsPerDollar, 10);
   assert.equal(off.minDollars, 5);
@@ -61,18 +63,35 @@ test("topup-config defaults to 10 credits/$1, $5 min, $100 max and stays OFF wit
     BILLING_PROVIDER: "stripe",
     LIVE_BILLING_ENABLED: "true",
     STRIPE_TOPUP_UNIT_PRICE_ID: "prod_not_a_price",
+    AI_DISCOVERY_TOPUP_SALES_ENABLED: "true",
   });
   assert.equal(badPrice.enabled, false);
+  assert.equal(badPrice.salesEnabled, false);
+  assert.equal(badPrice.fulfillmentEnabled, false);
+
+  // Price configured without sales flag -> sales paused (default OFF), server fulfillment still ON!
+  const pausedSales = loadDiscoveryTopupConfig({
+    BILLING_PROVIDER: "stripe",
+    LIVE_BILLING_ENABLED: "true",
+    STRIPE_TOPUP_UNIT_PRICE_ID: "price_topup_unit_1usd",
+  });
+  assert.equal(pausedSales.enabled, false);
+  assert.equal(pausedSales.salesEnabled, false);
+  assert.equal(pausedSales.fulfillmentEnabled, true);
+  assert.equal(pausedSales.unitPriceId, "price_topup_unit_1usd");
 
   const on = loadDiscoveryTopupConfig({
     BILLING_PROVIDER: "stripe",
     LIVE_BILLING_ENABLED: "true",
     STRIPE_TOPUP_UNIT_PRICE_ID: "price_topup_unit_1usd",
+    AI_DISCOVERY_TOPUP_SALES_ENABLED: "true",
     AI_DISCOVERY_TOPUP_CREDITS_PER_DOLLAR: "10",
     AI_DISCOVERY_TOPUP_MIN_DOLLARS: "5",
     AI_DISCOVERY_TOPUP_MAX_DOLLARS: "75",
   });
   assert.equal(on.enabled, true);
+  assert.equal(on.salesEnabled, true);
+  assert.equal(on.fulfillmentEnabled, true);
   assert.equal(on.unitPriceId, "price_topup_unit_1usd");
   assert.equal(on.maxDollars, 75);
 
@@ -84,11 +103,18 @@ test("topup-config defaults to 10 credits/$1, $5 min, $100 max and stays OFF wit
   assert.equal(validateTopupDollarAmount("abc", on).ok, false);
 });
 
-test("startDiscoveryTopupCheckout enforces Pro membership, $5 minimum, whole dollars, and safe returnPath", async () => {
+test("startDiscoveryTopupCheckout enforces sales flag, Pro membership, $5 minimum, whole dollars, and safe returnPath", async () => {
+  const pausedConfig = loadDiscoveryTopupConfig({
+    BILLING_PROVIDER: "stripe",
+    LIVE_BILLING_ENABLED: "true",
+    STRIPE_TOPUP_UNIT_PRICE_ID: "price_unit_1usd",
+    AI_DISCOVERY_TOPUP_SALES_ENABLED: "false",
+  });
   const topupConfig = loadDiscoveryTopupConfig({
     BILLING_PROVIDER: "stripe",
     LIVE_BILLING_ENABLED: "true",
     STRIPE_TOPUP_UNIT_PRICE_ID: "price_unit_1usd",
+    AI_DISCOVERY_TOPUP_SALES_ENABLED: "true",
   });
   const config = { proBillingEnabled: true, appUrl: "https://getreqs.io" };
   const capturedCheckouts: Array<Record<string, unknown>> = [];
@@ -116,6 +142,19 @@ test("startDiscoveryTopupCheckout enforces Pro membership, $5 minimum, whole dol
       return { url: "https://billing.stripe.com/portal" };
     },
   };
+
+  // Sales paused (default-off flag) blocks new Checkout sessions with 503 even when STRIPE_TOPUP_UNIT_PRICE_ID is set
+  const pausedBlocked = await startDiscoveryTopupCheckout({
+    user: makeProUser(),
+    dollars: 5,
+    config,
+    topupConfig: pausedConfig,
+    repo,
+    gateway,
+  });
+  assert.equal(pausedBlocked.ok, false);
+  if (!pausedBlocked.ok) assert.equal(pausedBlocked.statusCode, 503);
+  assert.equal(capturedCheckouts.length, 0);
 
   // Free user blocked with 403
   const freeBlocked = await startDiscoveryTopupCheckout({
@@ -591,4 +630,247 @@ test("discovery sales require discovery access and respect the $100 hard ceiling
   const cfg = loadDiscoveryTopupConfig({ AI_DISCOVERY_TOPUP_MAX_DOLLARS: "500" });
   assert.equal(validateTopupDollarAmount(101, cfg).ok, false);
   assert.deepEqual(validateTopupDollarAmount(100, cfg), { ok: true, dollars: 100, amountCents: 10000, credits: 1000 });
+});
+
+test("paused-sales webhook fulfillment handles $5 min purchase, out-of-order 409 retries, duplicate delivery, $1 partial refund, remaining $4 refund, and dispute reordering", async () => {
+  const secret = "whsec_paused_sales_secret";
+  const now = new Date(1_767_225_600 * 1000);
+  const processed = new Set<string>();
+  const purchases = new Map<
+    string,
+    {
+      sessionId: string;
+      paymentIntentId: string;
+      amountCents: number;
+      creditsGranted: number;
+      creditsRefunded: number;
+      creditsRevoked: number;
+      disputed: boolean;
+      disputeClosed: boolean;
+    }
+  >();
+  let bonusBalance = 0;
+
+  // Simulate paused sales (AI_DISCOVERY_TOPUP_SALES_ENABLED=false) with STRIPE_TOPUP_UNIT_PRICE_ID retained
+  const pausedTopup = loadDiscoveryTopupConfig({
+    BILLING_PROVIDER: "stripe",
+    LIVE_BILLING_ENABLED: "true",
+    STRIPE_TOPUP_UNIT_PRICE_ID: "price_unit_1usd",
+    AI_DISCOVERY_TOPUP_SALES_ENABLED: "false",
+  });
+  assert.equal(pausedTopup.salesEnabled, false);
+  assert.equal(pausedTopup.fulfillmentEnabled, true);
+
+  const runner: TransactionalWebhookRunner = {
+    async runInTransaction(fn) {
+      const tx: StripeWebhookTransactionContext = {
+        async claimEvent({ stripeEventId }) {
+          return processed.has(stripeEventId) ? "ALREADY_PROCESSED" : "CLAIMED";
+        },
+        async markProcessed(stripeEventId) {
+          processed.add(stripeEventId);
+        },
+        async applySubscriptionState() {
+          return { applied: true };
+        },
+        async applyRewardFunded() {},
+        async applyRewardRefunded() {},
+        async applyRewardDisputed() {},
+        async applyDiscoveryTopupGranted(input: DiscoveryTopupGrantedInput) {
+          if (purchases.has(input.checkoutSessionId)) return { applied: false };
+          purchases.set(input.checkoutSessionId, {
+            sessionId: input.checkoutSessionId,
+            paymentIntentId: input.externalPaymentIntentId,
+            amountCents: input.amountCents,
+            creditsGranted: input.creditsGranted,
+            creditsRefunded: 0,
+            creditsRevoked: 0,
+            disputed: false,
+            disputeClosed: false,
+          });
+          bonusBalance += input.creditsGranted;
+          return { applied: true };
+        },
+        async applyDiscoveryTopupRefunded(input: DiscoveryTopupRefundInput) {
+          const found = [...purchases.values()].find((p) => p.paymentIntentId === input.externalPaymentIntentId);
+          if (!found) return { matched: false };
+          const nextRefunded = Math.max(
+            found.creditsRefunded,
+            Math.ceil((input.amountRefundedCents * found.creditsGranted) / input.amountCapturedCents),
+          );
+          const nextRevoked = found.disputed ? found.creditsGranted : nextRefunded;
+          const delta = Math.max(0, nextRevoked - found.creditsRevoked);
+          found.creditsRefunded = nextRefunded;
+          found.creditsRevoked = nextRevoked;
+          bonusBalance = Math.max(0, bonusBalance - delta);
+          return { matched: true };
+        },
+        async applyDiscoveryTopupDisputed(input: DiscoveryTopupDisputeInput) {
+          const found = [...purchases.values()].find((p) => p.paymentIntentId === input.externalPaymentIntentId);
+          if (!found) return { matched: false };
+          if (found.disputeClosed) return { matched: true };
+          const prevRevoked = found.creditsRevoked;
+          found.disputed = input.resolution !== "won";
+          found.disputeClosed = Boolean(input.resolution);
+          const nextRevoked = found.disputed ? found.creditsGranted : found.creditsRefunded;
+          const delta = nextRevoked - prevRevoked;
+          found.creditsRevoked = nextRevoked;
+          bonusBalance = Math.max(0, bonusBalance - delta);
+          return { matched: true };
+        },
+      };
+      return fn(tx);
+    },
+  };
+
+  const deliver = (rawBody: string, extra = {}) =>
+    processStripeWebhookEvent({
+      rawBody,
+      signatureHeader: signStripe(rawBody, secret),
+      webhookSecret: secret,
+      liveBillingEnabled: true,
+      expectedLivemode: false,
+      allowBountyPayments: false,
+      requiredAppTag: "getreqs",
+      expectedProPriceId: "price_pro_annual",
+      ...(pausedTopup.fulfillmentEnabled && pausedTopup.unitPriceId
+        ? {
+            expectedTopupUnitPriceId: pausedTopup.unitPriceId,
+            topupMinDollars: pausedTopup.minDollars,
+            topupMaxDollars: pausedTopup.maxDollars,
+            verifyTopupLineItems: async () => ({
+              hasMore: false,
+              items: [{ priceId: "price_unit_1usd", unitAmountCents: 100, currency: "usd", quantity: 5 }],
+            }),
+          }
+        : {}),
+      runner,
+      now,
+      ...extra,
+    });
+
+  // 1. Out-of-order tagged refund arriving BEFORE checkout.session.completed returns retryable 409 (not 400!)
+  const partial1UsdRefund = JSON.stringify({
+    id: "evt_paused_refund_1usd",
+    type: "charge.refunded",
+    created: 1_767_225_601,
+    livemode: false,
+    data: {
+      object: {
+        payment_intent: "pi_min_5usd",
+        amount_refunded: 100,
+        amount_captured: 500,
+        currency: "usd",
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
+      },
+    },
+  });
+  const earlyRefund = await deliver(partial1UsdRefund);
+  assert.equal(earlyRefund.ok, false);
+  if (!earlyRefund.ok) assert.equal(earlyRefund.statusCode, 409);
+  assert.equal(processed.has("evt_paused_refund_1usd"), false);
+
+  // 2. Out-of-order tagged dispute arriving BEFORE checkout.session.completed also returns retryable 409
+  const taggedDispute = JSON.stringify({
+    id: "evt_paused_dispute_early",
+    type: "charge.dispute.created",
+    created: 1_767_225_601,
+    livemode: false,
+    data: {
+      object: {
+        payment_intent: "pi_min_5usd",
+        amount: 500,
+        currency: "usd",
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId: "user_pro_1" },
+      },
+    },
+  });
+  const earlyDispute = await deliver(taggedDispute);
+  assert.equal(earlyDispute.ok, false);
+  if (!earlyDispute.ok) assert.equal(earlyDispute.statusCode, 409);
+
+  // 3. In-flight $5 minimum purchase (5 x $1 unit Price) fulfills +50 credits while sales are paused
+  const minCheckout = JSON.stringify({
+    id: "evt_paused_checkout_5usd",
+    type: "checkout.session.completed",
+    created: 1_767_225_600,
+    livemode: false,
+    data: {
+      object: {
+        id: "cs_min_5usd",
+        mode: "payment",
+        payment_status: "paid",
+        customer: "cus_bound_1",
+        payment_intent: "pi_min_5usd",
+        amount_subtotal: 500,
+        amount_total: 500,
+        currency: "usd",
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
+      },
+    },
+  });
+  const grantRes = await deliver(minCheckout);
+  assert.equal(grantRes.ok, true);
+  assert.equal(bonusBalance, 50);
+
+  // 4. Duplicate delivery of checkout.session.completed is idempotent
+  const dupRes = await deliver(minCheckout);
+  assert.equal(dupRes.ok, true);
+  if (dupRes.ok) assert.equal(dupRes.duplicate, true);
+  assert.equal(bonusBalance, 50);
+
+  // 5. Retried $1 partial refund revokes 10 credits (50 -> 40)
+  const ref1Res = await deliver(partial1UsdRefund);
+  assert.equal(ref1Res.ok, true);
+  assert.equal(bonusBalance, 40);
+
+  // 6. Dispute holds remaining 40 credits (40 -> 0), then closing dispute as "won" restores non-refunded 40 credits!
+  const dispCreated = await deliver(taggedDispute);
+  assert.equal(dispCreated.ok, true);
+  assert.equal(bonusBalance, 0);
+
+  const dispWon = JSON.stringify({
+    id: "evt_paused_dispute_won",
+    type: "charge.dispute.closed",
+    created: 1_767_225_605,
+    livemode: false,
+    data: {
+      object: {
+        payment_intent: "pi_min_5usd",
+        amount: 500,
+        currency: "usd",
+        status: "won",
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", userId: "user_pro_1" },
+      },
+    },
+  });
+  const dispWonRes = await deliver(dispWon);
+  assert.equal(dispWonRes.ok, true);
+  assert.equal(bonusBalance, 40);
+
+  // 7. Remaining $4 refund (cumulative 500/500 cents) revokes final 40 credits (40 -> 0, never negative)
+  const fullRefund = JSON.stringify({
+    id: "evt_paused_refund_full",
+    type: "charge.refunded",
+    created: 1_767_225_606,
+    livemode: false,
+    data: {
+      object: {
+        payment_intent: "pi_min_5usd",
+        amount_refunded: 500,
+        amount_captured: 500,
+        currency: "usd",
+        metadata: { app: "getreqs", kind: "AI_DISCOVERY_TOPUP", creditsPerDollar: "10", userId: "user_pro_1" },
+      },
+    },
+  });
+  const fullRefRes = await deliver(fullRefund);
+  assert.equal(fullRefRes.ok, true);
+  assert.equal(bonusBalance, 0);
+
+  // Verify webhook route wires fulfillmentEnabled (not salesEnabled) and ProMembershipPanel surfaces retained lapsed-Pro balance
+  const webhookRouteSrc = readFileSync(path.join(process.cwd(), "src/app/api/webhooks/stripe/route.ts"), "utf8");
+  assert.match(webhookRouteSrc, /topupConfig\.fulfillmentEnabled && topupConfig\.unitPriceId/);
+  const panelSrc = readFileSync(path.join(process.cwd(), "src/components/ProMembershipPanel.tsx"), "utf8");
+  assert.match(panelSrc, /retained discovery bonus/);
 });

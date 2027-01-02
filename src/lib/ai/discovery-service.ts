@@ -452,7 +452,7 @@ export async function discoverExternalAlternativeSolutions(params: {
       ok: false,
       statusCode: 502,
       error: refunded
-        ? "External solution discovery could not complete right now. Your monthly allowance was not charged."
+        ? "External solution discovery could not complete right now. Your discovery credit was restored."
         : "External solution discovery could not complete right now. Please try again shortly.",
     };
   }

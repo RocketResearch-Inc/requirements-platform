@@ -341,6 +341,7 @@ export async function startDiscoveryTopupCheckout(params: {
   }
   if (
     !params.config.proBillingEnabled ||
+    !params.topupConfig.salesEnabled ||
     !params.topupConfig.enabled ||
     !params.topupConfig.unitPriceId ||
     !params.gateway.createTopupCheckoutSession

@@ -362,6 +362,12 @@ export function ProMembershipPanel({
               </button>
             )}
           </div>
+          {discoveryBonusCredits > 0 && (
+            <div className="rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-[11px] text-emerald-200">
+              You have <strong>{discoveryBonusCredits}</strong> retained discovery bonus{" "}
+              {discoveryBonusCredits === 1 ? "credit" : "credits"} on this account. Renew Pro to use them.
+            </div>
+          )}
           <ul className="grid gap-2 pt-1 text-slate-300 sm:grid-cols-2">
             <li className="rounded-lg border border-slate-800 bg-[#111725] p-3">
               <strong className="block text-slate-100">Saved Multi-Tag Feed Filters</strong>

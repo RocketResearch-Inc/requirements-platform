@@ -21,7 +21,12 @@ export function canBuyDiscoveryCredits(
 }
 
 export interface DiscoveryTopupConfig {
+  /** Whether UI purchase controls and new Checkout sessions are enabled (requires explicit sales flag). */
   enabled: boolean;
+  /** Explicit alias for `enabled`: gates UI and new top-up Checkout creation (default OFF). */
+  salesEnabled: boolean;
+  /** Whether server webhooks should still verify and fulfill in-flight paid top-up sessions. */
+  fulfillmentEnabled: boolean;
   unitPriceId: string | null;
   creditsPerDollar: number;
   minDollars: number;
@@ -33,6 +38,12 @@ export interface PublicDiscoveryTopupConfig {
   creditsPerDollar: number;
   minDollars: number;
   maxDollars: number;
+}
+
+function parseOptInBoolean(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "true" || normalized === "1" || normalized === "yes";
 }
 
 function parseBoundedInt(
@@ -61,12 +72,16 @@ export function loadDiscoveryTopupConfig(
       env.LIVE_BILLING_ENABLED?.trim().toLowerCase() === "true");
   const rawPriceId = env.STRIPE_TOPUP_UNIT_PRICE_ID?.trim() || null;
   const unitPriceId = isValidStripePriceId(rawPriceId) ? rawPriceId : null;
+  const fulfillmentEnabled = Boolean(proBillingEnabled && unitPriceId);
+  const salesEnabled = Boolean(fulfillmentEnabled && parseOptInBoolean(env.AI_DISCOVERY_TOPUP_SALES_ENABLED));
   const creditsPerDollar = parseBoundedInt(env.AI_DISCOVERY_TOPUP_CREDITS_PER_DOLLAR, 10, 1, 100);
   const minDollars = parseBoundedInt(env.AI_DISCOVERY_TOPUP_MIN_DOLLARS, 5, 5, 100);
   const maxDollars = parseBoundedInt(env.AI_DISCOVERY_TOPUP_MAX_DOLLARS, 100, minDollars, 100);
 
   return {
-    enabled: Boolean(proBillingEnabled && unitPriceId),
+    enabled: salesEnabled,
+    salesEnabled,
+    fulfillmentEnabled,
     unitPriceId,
     creditsPerDollar,
     minDollars,
